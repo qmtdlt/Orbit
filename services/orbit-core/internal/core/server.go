@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
@@ -27,6 +28,7 @@ type Archive interface {
 	Catalog(context.Context) (*history.Catalog, error)
 	Read(context.Context, string) ([]history.Message, error)
 	Follow(context.Context, string, string) (history.Batch, error)
+	OpenWriter(context.Context, string) (history.Writer, error)
 }
 type Server struct {
 	archive   Archive
@@ -34,6 +36,8 @@ type Server struct {
 	public    string
 	adminHost string
 	slots     chan struct{}
+	writeMu   sync.Mutex
+	writers   map[string]*writeSession
 }
 
 func New(archive Archive, stateFile, public, adminHost string) (*Server, error) {
@@ -45,7 +49,7 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2)}, nil
+	return &Server{archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), writers: make(map[string]*writeSession)}, nil
 }
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -104,6 +108,10 @@ func (s *Server) Admin() http.Handler {
 		send(w, 200, map[string]any{"devices": devices, "pending": pending, "public": s.public})
 	})
 	m.HandleFunc("POST /invite", func(w http.ResponseWriter, r *http.Request) {
+		// Clients send either an empty POST or an empty JSON object.
+		if r.ContentLength != 0 && !body(w, r, &struct{}{}) {
+			return
+		}
 		link := s.public + "/#pair=" + s.p.inviteNew()
 		png, err := qrcode.Encode(link, qrcode.Medium, 256)
 		if err != nil {
@@ -131,12 +139,16 @@ func (s *Server) Admin() http.Handler {
 		if !body(w, r, &b) {
 			return
 		}
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
 		if err := s.p.revoke(b.ID); err != nil {
 			problem(w, 409, "撤销失败，请刷新后重试")
 			return
 		}
+		s.dropDeviceWriters(b.ID)
 		send(w, 200, true)
 	})
+	m.HandleFunc("POST /prompt-permission", s.promptPermission)
 	return secure(m, "http://"+s.adminHost, s.adminHost)
 }
 func (s *Server) Public() http.Handler {
@@ -175,12 +187,21 @@ func (s *Server) Public() http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /v1/host", func(w http.ResponseWriter, r *http.Request) {
 		name, _ := os.Hostname()
-		send(w, 200, map[string]string{"name": name, "agent": "Codex", "mode": "read-only"})
+		cookie, _ := r.Cookie(cookieName)
+		d, _ := s.p.device(cookie.Value)
+		mode := "read-only"
+		if d.CanPrompt {
+			mode = "prompt"
+		}
+		send(w, 200, map[string]string{"name": name, "agent": "Codex", "mode": mode, "deviceId": d.ID})
 	})
 	api.HandleFunc("GET /v1/projects", s.library)
 	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
 	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)
 	api.HandleFunc("POST /v1/sessions/{sid}/updates", s.library)
+	api.HandleFunc("POST /v1/sessions/{sid}/takeover", s.takeover)
+	api.HandleFunc("POST /v1/sessions/{sid}/prompts", s.prompt)
+	api.HandleFunc("POST /v1/sessions/{sid}/release", s.release)
 	m.Handle("/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || !s.p.valid(c.Value) {
@@ -223,11 +244,15 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			}
 			// A device may have been revoked while the adapter was reading.
 			device, _ := r.Cookie(cookieName)
-			if !s.p.valid(device.Value) {
+			d, valid := s.p.device(device.Value)
+			if !valid {
 				problem(w, 401, "请重新配对这台设备")
 				return
 			}
-			send(w, 200, batch)
+			send(w, 200, struct {
+				history.Batch
+				Writer writerStatus `json:"writer"`
+			}{batch, s.writerState(id, d)})
 			return
 		}
 		msgs, err := s.archive.Read(ctx, id)

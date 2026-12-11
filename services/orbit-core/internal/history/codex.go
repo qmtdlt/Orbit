@@ -46,6 +46,41 @@ type Reader struct {
 	idle    *readAdapter
 }
 
+type Writer interface {
+	Prompt(text, key string) (string, error)
+	Busy() bool
+	Done() <-chan struct{}
+	Close()
+}
+
+var ErrMissingSession = errors.New("session missing from catalog")
+
+func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {
+	cat, err := r.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	session, ok := cat.Sessions[id]
+	if !ok {
+		return nil, ErrMissingSession
+	}
+	for _, project := range cat.Projects {
+		if project.ID == session.Project {
+			c, err := r.open(ctx)
+			if err != nil {
+				return nil, err
+			}
+			w, err := c.Resume(id, project.Path)
+			if err != nil {
+				c.Close()
+				return nil, err
+			}
+			return w, nil
+		}
+	}
+	return nil, ErrMissingSession
+}
+
 func (r *Reader) open(ctx context.Context) (*acp.Client, error) {
 	c, err := acp.Start(ctx, r.Command)
 	if err != nil {

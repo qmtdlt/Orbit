@@ -6,7 +6,7 @@ Orbit 意为「轨道」。在 Orbit 里，主力电脑保存代码、运行 AI 
 
 ## 架构与文档
 
-Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，打开 Codex 会话就能自动跟读电脑已保存的新问答。锁屏或断网后回到页面，会从上次读到的位置补齐。[手机验收与 Windows 启动方法](docs/development/orbit-core-mobile-reader.md)
+Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可以自动跟读 Codex 会话，锁屏或断网后回到页面会补齐新问答。在电脑管理页为手机开启「允许提问」，还可以接手电脑已释放的会话，问完再交还电脑。[手机验收与 Windows 启动方法](docs/development/orbit-core-mobile-reader.md)
 
 - [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
 - [Orbit 架构方案](docs/architecture/orbit-architecture.html)包含架构图、Core 模块职责、协议、恢复策略、验收目标和开发阶段。可从本地或 Codespaces 下载后用浏览器阅读。

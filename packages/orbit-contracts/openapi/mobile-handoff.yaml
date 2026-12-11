@@ -1,0 +1,96 @@
+openapi: 3.1.0
+info:
+  title: Orbit 手机会话接续
+  version: 1.0.0
+security:
+  - device: []
+paths:
+  /v1/sessions/{id}/takeover:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 用已获电脑发送授权的设备接手原会话。同一设备重复接手返回已有状态。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: 当前写入状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Writer'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/prompts:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [lease, requestId, text]
+              properties:
+                lease: {type: string}
+                requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$', description: 每条新提问使用唯一编号。重试沿用原编号和正文。}
+                text: {type: string, minLength: 1, description: 最多 32768 个 UTF-8 字节。}
+      responses:
+        '200':
+          description: 提问已插入，通过 updates 读取后续回复
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messageId]
+                properties:
+                  messageId: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/release:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [lease]
+              properties:
+                lease: {type: string}
+      responses:
+        '200':
+          description: 写入适配器已退出
+          content:
+            application/json:
+              schema: {type: boolean, const: true}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    device: {type: apiKey, in: cookie, name: __Host-orbit-device, description: POST 还要求与 Core 配置一致的 Origin。}
+  parameters:
+    session: {in: path, name: id, required: true, schema: {type: string}}
+  schemas:
+    Writer:
+      description: updates 响应也包含此结构，字段名为 writer。仅向持有设备返回 lease。
+      type: object
+      required: [state]
+      properties:
+        state: {enum: [readOnly, available, occupied, opening, ready, busy]}
+        lease: {type: string}
+  responses:
+    Error:
+      description: '400 请求无效，401 未配对，403 无发送权限或来源无效，404 未找到，409 占用或接手已失效，502 适配器失败。'
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              code: {type: string, description: 接手时 Codex 仍持有会话会返回 thread_active_writer，可稍后重试。}

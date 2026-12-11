@@ -7,12 +7,14 @@ let invite = initial;
 let generation = 0;
 let paired = false;
 let follow = null;
+let hostName = "";
+let deviceId = "";
 async function api(path, data, signal) {
   const res = await fetch(path, data === undefined ? {signal} : {
     method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(data), signal
   });
   const result = await res.json();
-  if (!res.ok) throw Object.assign(new Error(result.error || "请求失败"), {status:res.status});
+  if (!res.ok) throw Object.assign(new Error(result.error || "请求失败"), {status:res.status, code:result.code});
   return result;
 }
 function show(text) { if (el("status").textContent !== text) el("status").textContent = text; }
@@ -49,11 +51,12 @@ async function start() {
   el("retry").hidden = true;
   try {
     const host = await api("/v1/host");
-    paired=true; el("claim").hidden=true; document.querySelector(".mode").textContent=host.name+" · 只读";
+    paired=true; el("claim").hidden=true; hostName=host.name; deviceId=host.deviceId || "";
+    document.querySelector(".mode").textContent=hostName+(host.mode==="prompt"?" · 可提问":" · 只读");
     await browse();
   } catch(err) {
     if(err.status!==401){fail(err);return}
-    paired=false; content.replaceChildren();el("heading").textContent="连接到电脑";el("back").hidden=true;
+    paired=false; content.replaceChildren();el("writer").hidden=true;el("question").value="";el("heading").textContent="连接到电脑";el("back").hidden=true;
     document.querySelector(".mode").textContent="只读工作区";
     const saved=sessionStorage.getItem("orbit-request");
     if (saved && !invite) {
@@ -65,8 +68,120 @@ async function start() {
   }
 }
 
+function displayWriter(view) {
+  const state = view.writer?.state;
+  el("writer").hidden = !state;
+  if (!state) return;
+  const owned = state === "ready" || state === "busy";
+  document.querySelector(".mode").textContent = hostName + (state === "readOnly" ? " · 只读" : " · 可提问");
+  el("compose").hidden = !owned;
+  el("take").hidden = owned;
+  el("take").textContent = view.waitUntil ? "取消等待" : "接着问";
+  el("take").disabled = !view.waitUntil && (view.working || state === "opening" || state === "occupied");
+  el("release").disabled = view.working || state === "busy";
+  el("send").disabled = view.working || state === "busy";
+  el("question").readOnly = view.working || !!view.pending;
+  el("send").textContent = view.pending ? "重试同一条" : "发送";
+  const hints = {opening:"正在接手…", occupied:"另一台设备正在使用这个会话。", busy:"Codex 正在回复…"};
+  el("write-note").textContent = view.waitUntil ? "等待电脑释放会话，释放后会自动打开输入框。" :
+    view.note || hints[state] || (view.pending ? "上次发送尚未确认，可以用原编号重试。" : "");
+}
+
+function stopWaiting(view, note) {
+  view.waitUntil = 0;
+  view.note = note;
+}
+
+function cancelTakeover(view, note) {
+  stopWaiting(view, note);
+  view.takeRequest?.abort();
+  view.takeRequest = null;
+  displayWriter(view);
+}
+
+async function writeAction(action) {
+  const view = follow;
+  if (!view?.writer || view.working) return;
+  if (action === "takeover" && view.writer.state === "readOnly") {
+    view.note = "请在电脑的 Orbit 设备管理页，为这台手机点「允许提问」。";
+    displayWriter(view);
+    return;
+  }
+  const body = action === "takeover" ? {} : {lease:view.writer.lease};
+  view.working = true;
+  view.note = action === "takeover" ? "正在检查能否接手…" : "";
+  view.revision++;
+  const request = new AbortController();
+  if (action === "takeover") view.takeRequest = request;
+  const timeout = setTimeout(() => request.abort(), 90000);
+  try {
+    if (action === "prompts") {
+      if (!view.pending) {
+        const text = el("question").value.trim();
+        if (!text) return;
+        const pending = {requestId:crypto.randomUUID(), text};
+        sessionStorage.setItem(view.storage, JSON.stringify(pending));
+        view.pending = pending;
+      }
+      Object.assign(body, view.pending);
+    }
+    displayWriter(view);
+    const result = await api(view.base + "/" + action, body, request.signal);
+    if (action === "prompts") {
+      const stored = JSON.parse(sessionStorage.getItem(view.storage) || "null");
+      if (stored?.requestId === body.requestId) sessionStorage.removeItem(view.storage);
+      view.pending = null;
+      // The user may have reopened this same session while the receipt was in flight.
+      if (follow !== view && follow?.storage === view.storage && follow.pending?.requestId === body.requestId) {
+        follow.pending = null;
+        el("question").value = "";
+        displayWriter(follow);
+      }
+    }
+    if (view !== follow) return;
+    if (action === "takeover") {
+      if (view.takeRequest !== request) return;
+      stopWaiting(view, "");
+      view.writer = result;
+    }
+    if (action === "release") view.writer = {state:"available"};
+    if (action === "prompts") {
+      el("question").value = "";
+      view.note = "已发送。";
+    }
+  } catch (err) {
+    if (view !== follow) return;
+    if (action === "takeover" && view.takeRequest !== request) return;
+    if (action === "takeover" && err.status === 409 && err.code === "thread_active_writer") {
+      const now = Date.now();
+      if (!view.waitUntil) view.waitUntil = now + 90000;
+      view.retryAfter = now + 5000;
+    } else {
+      stopWaiting(view, err.status ? err.message : "连接中断，请恢复连接后重试。");
+    }
+  } finally {
+    clearTimeout(timeout);
+    view.working = false;
+    if (action === "takeover") view.takeRequest = null;
+    view.revision++;
+    if (view === follow) {
+      displayWriter(view);
+      syncFollow();
+    }
+  }
+}
+el("take").onclick = () => {
+  if (!follow?.waitUntil) return writeAction("takeover");
+  cancelTakeover(follow, "已取消等待，继续跟读。");
+};
+el("release").onclick = () => writeAction("release");
+el("compose").onsubmit = e => {e.preventDefault(); writeAction("prompts");};
+
 function pauseFollow() {
   if (!follow) return;
+  if (follow.waitUntil || follow.takeRequest) {
+    cancelTakeover(follow, "已暂停接手，点「接着问」可继续。");
+  }
   clearTimeout(follow.timer);
   if (follow.request) follow.request.abort();
   follow.request = null;
@@ -107,11 +222,22 @@ async function syncFollow() {
     return;
   }
   const request = new AbortController();
+  const revision = view.revision;
   view.request = request;
   const timeout = setTimeout(() => request.abort(), 110000);
   try {
     const batch = await api(view.path, {cursor: view.cursor}, request.signal);
     if (view !== follow || view.request !== request) return;
+    if (!view.working && revision === view.revision) {
+      if (view.writer?.state === "readOnly" && batch.writer?.state !== "readOnly") view.note = "";
+      view.writer = batch.writer;
+      if (view.waitUntil && view.writer?.state !== "available") stopWaiting(view, "");
+      if (view.waitUntil && Date.now() >= view.waitUntil) {
+        stopWaiting(view, "电脑仍持有会话。可以再等一轮；若要立即交接，请在持有会话的 CLI 中退出后再试。");
+      }
+      displayWriter(view);
+      if (view.waitUntil && Date.now() >= view.retryAfter) writeAction("takeover");
+    }
     applyBatch(view, batch);
     show("跟读中 · 自动显示电脑已保存的消息");
     view.delay = 3000;
@@ -120,12 +246,14 @@ async function syncFollow() {
     if (err.status === 401) {
       follow = null;
       paired = false;
+      el("writer").hidden=true;el("question").value="";
       content.replaceChildren();
       await start();
       return;
     }
     if (err.status === 404) {
       follow = null;
+      el("writer").hidden=true;
       content.replaceChildren();
       fail(err);
       return;
@@ -154,6 +282,8 @@ function wakeFollow() {
 async function browse() {
   pauseFollow();
   follow = null;
+  el("writer").hidden=true;
+  el("question").value="";
   const seq=++generation;
   const [project,session]=location.hash.slice(1).split("/").map(x=>x||"");
   el("back").hidden=!project; el("retry").hidden=true;content.replaceChildren();
@@ -161,8 +291,12 @@ async function browse() {
   show("正在从本机 Codex 读取…");
   try {
     if (session) {
-      follow = {path: "/v1/sessions/"+session+"/updates", cursor: "", articles: new Map(),
-        loaded: false, delay: 3000, timer: null, request: null};
+      const base = "/v1/sessions/"+session;
+      const storage = "orbit-pending:"+deviceId+":"+session;
+      const pending = JSON.parse(sessionStorage.getItem(storage) || "null");
+      if (pending) el("question").value = pending.text;
+      follow = {base, storage, pending, path: base+"/updates", cursor: "", articles: new Map(),
+        loaded: false, delay: 3000, timer: null, request: null, revision:0, working:false, note:""};
       await syncFollow();
       return;
     }

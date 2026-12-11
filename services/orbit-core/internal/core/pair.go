@@ -28,9 +28,10 @@ func secret(n int) string {
 func digest(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 type Device struct {
-	ID    string    `json:"id"`
-	Name  string    `json:"name"`
-	Until time.Time `json:"until"`
+	CanPrompt bool      `json:"canPrompt,omitempty"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Until     time.Time `json:"until"`
 }
 type request struct {
 	ID    string    `json:"id"`
@@ -101,10 +102,28 @@ func (p *pairs) live() map[string]Device {
 	return next
 }
 func (p *pairs) valid(token string) bool {
+	_, ok := p.device(token)
+	return ok
+}
+func (p *pairs) device(token string) (Device, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d, ok := p.devices[digest(token)]
-	return ok && time.Now().Before(d.Until)
+	return d, ok && time.Now().Before(d.Until)
+}
+
+func (p *pairs) allowPrompt(id string, allow bool) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := p.live()
+	for key, d := range next {
+		if d.ID == id {
+			d.CanPrompt = allow
+			next[key] = d
+			return p.save(next)
+		}
+	}
+	return errors.New("unknown device")
 }
 func (p *pairs) inviteNew() string {
 	p.mu.Lock()

@@ -13,7 +13,7 @@ class Element {
   replaceChildren(...nodes) { this.children = nodes; }
 }
 
-test("mobile reader resumes in order and ignores abandoned requests", async () => {
+function mobilePage() {
   const nodes = new Map();
   const element = id => {
     if (!nodes.has(id)) nodes.set(id, new Element());
@@ -31,22 +31,33 @@ test("mobile reader resumes in order and ignores abandoned requests", async () =
   const queries = [];
   const timers = new Set();
   const response = (value, status = 200) => ({ok: status === 200, status, json: async () => value});
-  let authorized = true;
+  const access = {authorized:true};
   const fetch = async (url, options) => {
-    if (url === "/v1/host") return response({name: "PC"}, authorized ? 200 : 401);
+    if (url === "/v1/host") return response({name: "PC"}, access.authorized ? 200 : 401);
     return new Promise(resolve => {
-      queries.push({url, cursor: JSON.parse(options.body).cursor, resolve, signal: options.signal});
+      const body = JSON.parse(options.body);
+      queries.push({url, body, cursor: body.cursor, resolve, signal: options.signal});
     });
   };
+  const stored = new Map();
+  let now = 100000;
+  const advance = ms => { now += ms; };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "web/mobile.js"), "utf8"), {
     document, navigator, window: {...events, innerHeight: 600, scrollY: 0, scrollTo() {}},
-    location, URLSearchParams, AbortController, fetch, sessionStorage: {getItem: () => null},
+    location, URLSearchParams, AbortController, fetch, crypto: require("node:crypto"),
+    Date: class extends Date { static now() { return now; } },
+    sessionStorage: {getItem:key=>stored.get(key),setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)},
     setTimeout: fn => { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
   const texts = () => element("content").children.map(article => article.lastChild.data);
   const answer = (id, text, append = false) => ({id, text, role: "assistant", append});
   const batch = (cursor, reset, changes) => response({cursor, reset, changes});
+  return {flush, element, queries, response, batch, answer, timers, texts, document, handlers, navigator, location, access, advance};
+}
+
+test("mobile reader resumes in order and ignores abandoned requests", async () => {
+  const {flush, element, queries, response, batch, answer, timers, texts, document, handlers, navigator, location, access} = mobilePage();
   await flush();
   assert.equal(queries[0].cursor, "");
   queries[0].resolve(batch("A", true, [answer("q", "question")]));
@@ -91,10 +102,93 @@ test("mobile reader resumes in order and ignores abandoned requests", async () =
   await flush();
   assert.deepEqual(texts(), ["new session"]);
   handlers.online();
-  authorized = false;
+  access.authorized = false;
   queries[7].resolve(response({}, 401));
   await flush();
   assert.deepEqual(texts(), []);
   assert.equal(element("heading").textContent, "连接到电脑");
   assert.equal(timers.size, 0);
 });
+
+test("a lost send receipt keeps the same question and request ID", async () => {
+  const {flush,element,queries,response} = mobilePage();
+  await flush();
+  const poll = state => response({cursor:"A",reset:false,changes:[],writer:{state,lease:"owned"}});
+  queries[0].resolve(poll("available"));
+  await flush();
+  element("take").onclick();
+  assert.ok(queries[1].url.endsWith("/takeover"));
+  queries[1].resolve(response({state:"ready",lease:"owned"}));
+  await flush();
+  queries[2].resolve(poll("ready"));
+  await flush();
+  assert.equal(element("compose").hidden,false);
+  element("question").value = "hello";
+  element("compose").onsubmit({preventDefault(){}});
+  const first = queries[3];
+  assert.ok(first.url.endsWith("/prompts") && first.body.requestId);
+  first.resolve(response({error:"response lost"},502));
+  await flush();
+  queries[4].resolve(poll("ready"));
+  await flush();
+  assert.equal(element("question").readOnly,true);
+  element("compose").onsubmit({preventDefault(){}});
+  assert.deepEqual(queries[5].body, first.body);
+  queries[5].resolve(response({messageId:"one"}));
+  await flush();
+  assert.equal(element("question").value,"");
+  queries[6].resolve(poll("busy"));
+  await flush();
+  assert.equal(element("release").disabled,true);
+});
+
+test("takeover waits for actual release while following the original chat", async () => {
+  const {flush,element,queries,response,handlers,advance} = mobilePage();
+  const available = () => response({cursor:"c",changes:[],writer:{state:"available"}});
+  await flush();
+  queries[0].resolve(available());
+  await flush();
+  element("take").onclick();
+  queries[1].resolve(response({code:"thread_active_writer",error:"occupied"},409));
+  await flush();
+  assert.equal(element("take").textContent,"取消等待");
+  queries[2].resolve(available());
+  await flush();
+  assert.equal(queries.length,3);
+  advance(6000);
+  handlers.online();
+  queries[3].resolve(available());
+  await flush();
+  assert.equal(queries[4].url,"/v1/sessions/one/takeover");
+  queries[4].resolve(response({state:"ready",lease:"original"}));
+  await flush();
+  assert.equal(element("compose").hidden,false);
+  assert.equal(queries.filter(q => q.url.endsWith("/prompts")).length,0);
+});
+
+for (const end of ["cancel","hidden","timeout","other conflict"]) {
+  test("takeover stops retrying: " + end, async () => {
+    const {flush,element,queries,response,handlers,advance,document} = mobilePage();
+    const available = () => response({cursor:"c",changes:[],writer:{state:"available"}});
+    await flush();
+    queries[0].resolve(available());
+    await flush();
+    element("take").onclick();
+    queries[1].resolve(response({code:end==="other conflict" ? undefined : "thread_active_writer",error:"occupied"},409));
+    await flush();
+    queries[2].resolve(available());
+    await flush();
+    if (end==="cancel") element("take").onclick();
+    if (end==="hidden") {
+      document.hidden=true;
+      handlers.visibilitychange();
+      document.hidden=false;
+    }
+    advance(end==="timeout" ? 91000 : 10000);
+    handlers.online();
+    queries[3].resolve(available());
+    await flush();
+    assert.equal(queries.filter(q=>q.url.endsWith("/takeover")).length,1);
+    assert.equal(element("take").textContent,"接着问");
+  });
+}

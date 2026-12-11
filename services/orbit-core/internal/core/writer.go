@@ -1,0 +1,283 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
+)
+
+const writerIdle = 5 * time.Minute
+
+var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
+
+type writeSession struct {
+	owner, lease               string
+	client                     history.Writer
+	cancel                     context.CancelFunc
+	stop, closed               chan struct{}
+	lastSeen, until            time.Time
+	operating                  bool
+	lastKey, lastHash, receipt string
+}
+type writerStatus struct {
+	State string `json:"state"`
+	Lease string `json:"lease,omitempty"`
+}
+
+func (s *Server) promptPermission(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		ID    string
+		Allow *bool
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	if b.Allow == nil {
+		problem(w, 400, "缺少权限设置")
+		return
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.p.allowPrompt(b.ID, *b.Allow); err != nil {
+		problem(w, 409, "权限更新失败")
+		return
+	}
+	if !*b.Allow {
+		s.dropDeviceWriters(b.ID)
+	}
+	send(w, 200, true)
+}
+
+// Called under writeMu so a revoked device cannot race a new admission.
+func (s *Server) dropDeviceWriters(owner string) {
+	for id, v := range s.writers {
+		if v.owner == owner {
+			s.stopWriter(id, v)
+		}
+	}
+}
+func (s *Server) stopWriter(id string, v *writeSession) {
+	if s.writers[id] != v {
+		return
+	}
+	delete(s.writers, id)
+	close(v.stop)
+	if v.operating {
+		v.cancel()
+	}
+}
+func (s *Server) writerState(id string, d Device) writerStatus {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if !d.CanPrompt {
+		return writerStatus{State: "readOnly"}
+	}
+	v := s.writers[id]
+	if v == nil {
+		return writerStatus{State: "available"}
+	}
+	if v.owner != d.ID {
+		return writerStatus{State: "occupied"}
+	}
+	v.lastSeen = time.Now()
+	if v.client == nil {
+		return writerStatus{State: "opening"}
+	}
+	if v.operating || v.client.Busy() {
+		return writerStatus{"busy", v.lease}
+	}
+	return writerStatus{"ready", v.lease}
+}
+func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (Device, bool) {
+	cookie, err := r.Cookie(cookieName)
+	if err == nil {
+		d, ok := s.p.device(cookie.Value)
+		if ok {
+			if d.CanPrompt {
+				return d, true
+			}
+			problem(w, 403, "请先在电脑设备管理页允许这台设备提问")
+			return Device{}, false
+		}
+	}
+	problem(w, 401, "请重新配对这台设备")
+	return Device{}, false
+}
+func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
+	var b struct{}
+	if !body(w, r, &b) {
+		return
+	}
+	id := r.PathValue("sid")
+	s.writeMu.Lock()
+	d, ok := s.authorized(w, r)
+	if !ok {
+		s.writeMu.Unlock()
+		return
+	}
+	if v := s.writers[id]; v != nil {
+		s.writeMu.Unlock()
+		if v.owner != d.ID {
+			problem(w, 409, "另一台设备正在使用这个会话")
+			return
+		}
+		send(w, 200, s.writerState(id, d))
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	v := &writeSession{owner: d.ID, lease: secret(18), cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: d.Until, operating: true}
+	s.writers[id] = v
+	s.writeMu.Unlock()
+
+	timer := time.AfterFunc(75*time.Second, cancel)
+	stopDisconnect := context.AfterFunc(r.Context(), cancel)
+	client, err := s.archive.OpenWriter(ctx, id)
+	connected := stopDisconnect()
+	timer.Stop()
+	s.writeMu.Lock()
+	v.operating = false
+	if err != nil || !connected || r.Context().Err() != nil || ctx.Err() != nil || s.writers[id] != v || time.Now().After(v.until) {
+		s.stopWriter(id, v)
+		s.writeMu.Unlock()
+		if client != nil {
+			client.Close()
+		}
+		cancel()
+		close(v.closed)
+		switch {
+		case errors.Is(err, acp.ErrActiveWriter):
+			send(w, http.StatusConflict, map[string]string{"code": "thread_active_writer", "error": "电脑仍持有这个会话。CLI 切换对话后，释放写入权可能需要一点时间。"})
+		case errors.Is(err, history.ErrMissingSession):
+			problem(w, 404, "找不到该会话")
+		default:
+			problem(w, 502, "接手失败，请检查权限和电脑上的 Codex")
+		}
+		return
+	}
+	v.client = client
+	s.writeMu.Unlock()
+	go s.watchWriter(id, v)
+	send(w, 200, s.writerState(id, d))
+}
+func (s *Server) watchWriter(id string, v *writeSession) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	defer close(v.closed)
+	defer v.cancel()
+	defer v.client.Close()
+	for {
+		select {
+		case <-v.stop:
+			return
+		case <-v.client.Done():
+			s.writeMu.Lock()
+			s.stopWriter(id, v)
+			s.writeMu.Unlock()
+			return
+		case now := <-ticker.C:
+			s.writeMu.Lock()
+			if now.After(v.until) || (!v.operating && !v.client.Busy() && now.Sub(v.lastSeen) > writerIdle) {
+				s.stopWriter(id, v)
+			}
+			s.writeMu.Unlock()
+		}
+	}
+}
+
+// Lock held by caller. A lease distinguishes delayed requests from a previous takeover.
+func (s *Server) owned(w http.ResponseWriter, r *http.Request, lease string) *writeSession {
+	d, ok := s.authorized(w, r)
+	if !ok {
+		return nil
+	}
+	v := s.writers[r.PathValue("sid")]
+	if v == nil || v.owner != d.ID || v.client == nil || v.lease != lease {
+		problem(w, 409, "请先点「接着问」，再重试")
+		return nil
+	}
+	v.lastSeen = time.Now()
+	return v
+}
+func (s *Server) release(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Lease string }
+	if !body(w, r, &b) {
+		return
+	}
+	s.writeMu.Lock()
+	v := s.owned(w, r, b.Lease)
+	if v == nil {
+		s.writeMu.Unlock()
+		return
+	}
+	if v.operating || v.client.Busy() {
+		s.writeMu.Unlock()
+		problem(w, 409, "请等当前回复完成再交还")
+		return
+	}
+	s.stopWriter(r.PathValue("sid"), v)
+	s.writeMu.Unlock()
+	<-v.closed
+	send(w, 200, true)
+}
+func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Lease, Text, RequestID string }
+	if !readBody(w, r, &b, 128<<10) {
+		return
+	}
+	if strings.TrimSpace(b.Text) == "" || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
+		problem(w, 400, "问题为空、过长或缺少发送编号")
+		return
+	}
+	id := r.PathValue("sid")
+	s.writeMu.Lock()
+	v := s.owned(w, r, b.Lease)
+	if v == nil {
+		s.writeMu.Unlock()
+		return
+	}
+	hash := digest(b.Text)
+	if v.lastKey == b.RequestID && v.lastHash != hash {
+		s.writeMu.Unlock()
+		problem(w, 409, "同一发送编号不能修改正文")
+		return
+	}
+	if v.lastKey == b.RequestID && v.receipt != "" {
+		receipt := v.receipt
+		s.writeMu.Unlock()
+		send(w, 200, map[string]string{"messageId": receipt})
+		return
+	}
+	if v.operating || v.client.Busy() {
+		s.writeMu.Unlock()
+		problem(w, 409, "当前正在回复，请稍后重试")
+		return
+	}
+	v.operating = true
+	v.lastKey, v.lastHash, v.receipt = b.RequestID, hash, ""
+	s.writeMu.Unlock()
+
+	// Finish admission even if the HTTP reply is lost. ACP's durable message key
+	// is scoped to the device and session and survives a new adapter process.
+	timer := time.AfterFunc(75*time.Second, v.cancel)
+	receipt, err := v.client.Prompt(b.Text, v.owner+"-"+b.RequestID)
+	timer.Stop()
+	s.writeMu.Lock()
+	v.operating = false
+	v.receipt = receipt
+	v.lastSeen = time.Now()
+	if err != nil {
+		s.stopWriter(id, v)
+	}
+	s.writeMu.Unlock()
+	if err != nil {
+		problem(w, 502, "发送结果待确认。重新接手后可重试同一条。")
+		return
+	}
+	send(w, 200, map[string]string{"messageId": receipt})
+}

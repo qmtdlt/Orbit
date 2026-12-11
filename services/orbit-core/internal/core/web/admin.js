@@ -23,7 +23,13 @@ async function refresh(){
       const title=document.createElement("strong");title.textContent=d.name;
       const button=document.createElement("button");button.className="quiet";button.textContent="撤销访问";
       button.onclick=async()=>{try{await api("/revoke",{id:d.id});await refresh()}catch(e){status(e.message)}};
-      card.append(title,button);el("devices").append(card);
+      const permission=document.createElement("button");
+      permission.textContent=d.canPrompt?"关闭提问权限":"允许提问";
+      permission.onclick=async()=>{
+        try{await api("/prompt-permission",{id:d.id,allow:!d.canPrompt});await refresh()}catch(e){status(e.message)}
+      };
+      const actions=document.createElement("div");actions.className="actions";actions.append(permission,button);
+      card.append(title,actions);el("devices").append(card);
     }
   }
 }

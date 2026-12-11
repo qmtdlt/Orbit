@@ -1,0 +1,6 @@
+{
+  "takeoverResponse": {"state": "ready", "lease": "example-lease"},
+  "promptRequest": {"lease": "example-lease", "requestId": "4ff9a122-452b-4f67-b350-e555e9ad9a56", "text": "继续上一轮的问题。"},
+  "promptResponse": {"messageId": "example-message"},
+  "releaseRequest": {"lease": "example-lease"}
+}

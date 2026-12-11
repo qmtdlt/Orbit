@@ -108,7 +108,9 @@
 <tr><td>GET /v1/projects/{id}/sessions</td><td>按项目和 Agent 分页查询</td></tr>
 <tr><td>POST /v1/sessions</td><td>创建或显式恢复已知会话</td></tr>
 <tr><td>GET /v1/sessions/{id}/events</td><td>按 cursor 获取历史事件 / 快照</td></tr>
-<tr><td>POST /v1/sessions/{id}/prompts</td><td>提交 prompt，返回 requestId / turnId</td></tr>
+<tr><td>POST /v1/sessions/{id}/takeover</td><td>电脑授权的设备接手原会话，成功后取得 lease。写入者占用时返回 409。</td></tr>
+<tr><td>POST /v1/sessions/{id}/prompts</td><td>携带 lease、requestId 与正文发送提问，返回已插入的 messageId。重试沿用同一 requestId。</td></tr>
+<tr><td>POST /v1/sessions/{id}/release</td><td>回复结束后释放写入适配器。只读跟读可继续。</td></tr>
 <tr><td>POST /v1/sessions/{id}/cancel</td><td>取消当前 turn，不关闭主机</td></tr>
 <tr><td>POST /v1/approvals/{id}/resolve</td><td>提交 Agent 提供的审批选项</td></tr>
 <tr><td>GET /v1/artifacts/{id}</td><td>授权读取资源，支持范围和类型限制</td></tr>
