@@ -13,6 +13,8 @@ Orbit Core 在主机上托管会话。Orbit Desktop（Windows、macOS）和 Orbi
 
 ## 云端开发
 
-[在 GitHub Codespaces 中打开 Orbit](https://codespaces.new/qmtdlt/Orbit?quickstart=1)。选择 `main` 分支后创建工作区。项目处于设计阶段，第一项工程验证是用 Orbit ACP Probe 在已有 Agent 登录和历史会话的主机上测试恢复能力。云端 Linux 容器适合开发 Go 后台、渲染包及契约测试。iOS 模拟器和签名构建需要 macOS 与 Xcode。
+[在 GitHub Codespaces 中打开 Orbit](https://codespaces.new/qmtdlt/Orbit?quickstart=1)。选择 `main` 分支后创建工作区。进入 `services/orbit-core/` 可运行 `go test ./...`。Orbit ACP Probe 已在 Windows 主机验证 Codex 与 Antigravity 的历史会话发现和恢复。[实测结果与复现命令](docs/validation/orbit-acp-compatibility.md)
+
+云端 Linux 容器适合开发 Go 后台、渲染包及契约测试。带已有登录和会话的验证在对应主机执行。iOS 模拟器和签名构建需要 macOS 与 Xcode。
 
 提交后将改动推送到 GitHub。下次换设备时，从[我的 Codespaces](https://github.com/codespaces) 打开已有工作区，即可接着开发。
