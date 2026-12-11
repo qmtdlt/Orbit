@@ -1,6 +1,6 @@
 # Orbit 文档索引
 
-[Orbit 架构方案 v1.1](architecture/orbit-architecture.html) 是当前设计基线。用浏览器打开 HTML 可查看完整图表。第 03 节定义 Orbit Core 的 Go 包，第 06 节描述 Orbit API，第 13 节列出开发阶段，第 15、16 节汇总组件命名和目录规划。
+[Orbit 架构方案 v1.2](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0001](decisions/0001-orbit-relay.md) 记录首版选择阿里云中转的原因、隐私边界及验收条件。
 
 ## 组件与源码位置
 
@@ -13,7 +13,7 @@
 | Orbit Mobile | `apps/orbit-mobile/ios/`、`apps/orbit-mobile/android/` | iPhone 与 iPad 共用 SwiftUI 工程，Android 使用 Compose 工程。两端分别管理导航、凭据、输入及重连。 |
 | Orbit Renderer | `packages/orbit-renderer/` | 将会话内容渲染为 Markdown、代码和 Diff 等视图。桌面嵌入组件，移动端加载本地 Web 资源。 |
 | Orbit Contracts | `packages/orbit-contracts/` | 跨端契约的权威定义。`openapi/` 存 Orbit API 的 HTTP 定义，`schemas/` 存 WSS 事件和渲染桥消息，`fixtures/` 存共享样例。 |
-| Orbit Relay | `services/orbit-relay/` | 后续可选的加密流量中继。会话执行、审批和持久化仍由 Core 负责。 |
+| Orbit Relay | `services/orbit-relay/` | 首版阿里云中转服务。接受双方的出站 WSS 连接，按路由标识转发密文。会话执行、审批和持久化由 Core 负责。 |
 | Orbit ACP Probe | `services/orbit-core/cmd/orbit-acp-probe/` | P0 验证工具，与 Core 共用 Go 模块及 ACP 实现，记录各 Agent 的能力与恢复结果。 |
 
 **Orbit API** 是 Core 向客户端提供的 HTTPS/WSS 接口。Core 实现接口，Contracts 保存定义。**ACP** 是 Core 与本机 Agent 之间的外部协议。API 路径沿用 `/v1/…`，协议方法、事件名和外部命令保留原拼写，如 `session/prompt`、`message.delta`、`codex-acp` 和 `agy acp`。
@@ -28,7 +28,7 @@
 | --- | --- | --- |
 | 项目入口与云端开发入口 | `README.md` | 让首次进入仓库的人能找到方案并打开开发环境。 |
 | 当前设计与架构图 | `docs/architecture/` | 整体方案使用固定文件名 `orbit-architecture.html`。专题可用 `orbit-core-session-recovery.md`。 |
-| 架构决策（ADR） | `docs/decisions/` | 跨组件约束或技术取舍确定时，用递增编号记录背景、选择及后果，例如 `0001-session-writer.md`。 |
+| 架构决策（ADR） | `docs/decisions/` | 跨组件约束或技术取舍确定时，用递增编号记录背景、选择及后果。首份为 `0001-orbit-relay.md`。 |
 | 开发与调试 | `docs/development/` | 记录可复现的构建、启动、调试步骤，例如 `orbit-core-local-setup.md`。 |
 | 验证记录 | `docs/validation/` | P0 首份记录为 `orbit-acp-compatibility.md`，按 Agent、版本、系统和场景填写实际结果。 |
 | 发布与运维 | `docs/operations/` | 组件可发布后，记录安装、自启、升级及回滚，例如 `orbit-core-upgrade.md`。 |

@@ -6,7 +6,7 @@ Orbit 意为「轨道」。在 Orbit 里，主力电脑保存代码、运行 AI 
 
 ## 架构与文档
 
-Orbit Core 在主机上托管会话。Orbit Desktop（Windows、macOS）和 Orbit Mobile（iOS、iPadOS、Android）通过 Orbit API 连接同一个 Core。首版使用局域网或私有 VPN，Orbit Relay 是后续可选的中继服务。
+Orbit Core 在主机上托管会话。首版远程访问采用阿里云 Orbit Relay：Core 主动保持 WSS 连接，已配对的 Orbit Desktop 和 Orbit Mobile 通过 Relay 访问同一个 Core。业务内容在客户端与 Core 之间端到端加密。该链路已定案，待实现。[首版网络决策与验收条件](docs/decisions/0001-orbit-relay.md)
 
 - [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
 - [Orbit 架构方案](docs/architecture/orbit-architecture.html)包含架构图、Core 模块职责、协议、恢复策略、验收目标和开发阶段。可从本地或 Codespaces 下载后用浏览器阅读。
