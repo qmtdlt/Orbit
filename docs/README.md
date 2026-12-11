@@ -4,7 +4,7 @@
 
 ## 组件与源码位置
 
-采用单仓库。Orbit ACP Probe 及其使用的 ACP 客户端已落地，其他组件按下表规划。[P0 本机兼容性记录](validation/orbit-acp-compatibility.md)包含实测版本、结果和复现命令。
+采用单仓库。Orbit ACP Probe、Core 的 Codex 只读接口、电脑配对页及手机浏览器阅读页已实现。[手机验收与接口说明](development/orbit-core-mobile-reader.md) · [P0 本机兼容性记录](validation/orbit-acp-compatibility.md)
 
 | 名称 | 计划路径（相对仓库根） | 边界 |
 | --- | --- | --- |

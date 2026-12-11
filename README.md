@@ -6,7 +6,7 @@ Orbit 意为「轨道」。在 Orbit 里，主力电脑保存代码、运行 AI 
 
 ## 架构与文档
 
-Orbit Core 在家里的主机上托管会话。首版使用 Tailscale 私有网络（tailnet）：手机使用 Orbit 时手动开启 Tailscale，已配对的客户端通过 HTTPS/WSS 访问 Core 的 tailnet 地址。这条链路独立于用户的阿里云服务器，待完成手机真机验收。[首版网络决策与验收条件](docs/decisions/0002-tailscale.md)
+Orbit Core 运行在家里的主机上。当前只读版本支持手机打开 Tailscale、扫码并在电脑确认后，经私网 HTTPS 选择项目、打开已有 Codex 聊天。[手机验收与 Windows 启动方法](docs/development/orbit-core-mobile-reader.md)
 
 - [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
 - [Orbit 架构方案](docs/architecture/orbit-architecture.html)包含架构图、Core 模块职责、协议、恢复策略、验收目标和开发阶段。可从本地或 Codespaces 下载后用浏览器阅读。

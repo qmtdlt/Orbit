@@ -70,11 +70,7 @@ func initialize(c *acp.Client, version int) (features, error) {
 	return f, nil
 }
 
-type session struct {
-	ID      string `json:"sessionId"`
-	Cwd     string `json:"cwd"`
-	Updated string `json:"updatedAt"`
-}
+type session = acp.SessionInfo
 
 func key(id string) string {
 	sum := sha256.Sum256([]byte(id))
@@ -100,41 +96,15 @@ type report struct {
 
 func discover(c *acp.Client, cwd string, r *report) (map[string]session, error) {
 	byID := map[string]session{}
-	seen := map[string]bool{}
-	params := map[string]any{}
-	if cwd != "" {
-		params["cwd"] = cwd
-	}
-	for {
-		var page struct {
-			Sessions []session `json:"sessions"`
-			Next     *string   `json:"nextCursor"`
-		}
-		if err := c.Call("session/list", params, &page, nil); err != nil {
-			return nil, err
-		}
-		if page.Sessions == nil {
-			return nil, errors.New("session/list missing sessions")
-		}
+	err := c.ListSessions(cwd, func(page []session) {
 		r.Pages++
-		for _, s := range page.Sessions {
-			if s.ID == "" {
-				return nil, errors.New("list entry missing sessionId")
-			}
+		for _, s := range page {
 			s.Cwd = localDirectory(s.Cwd)
 			byID[s.ID] = s
 		}
 		r.Sessions = len(byID)
-		if page.Next == nil {
-			break
-		}
-		if seen[*page.Next] {
-			return nil, errors.New("repeated pagination cursor")
-		}
-		seen[*page.Next] = true
-		params["cursor"] = *page.Next
-	}
-	return byID, nil
+	})
+	return byID, err
 }
 
 // agy on Windows lists drive paths as /C:/project. Only strip the extra

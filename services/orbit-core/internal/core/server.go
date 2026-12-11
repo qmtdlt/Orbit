@@ -1,0 +1,238 @@
+package core
+
+import (
+	"context"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
+	qrcode "github.com/skip2/go-qrcode"
+)
+
+//go:embed web/*
+var web embed.FS
+
+const cookieName = "__Host-orbit-device"
+
+type Archive interface {
+	Catalog(context.Context) (*history.Catalog, error)
+	Read(context.Context, string) ([]history.Message, error)
+}
+type Server struct {
+	archive   Archive
+	p         *pairs
+	public    string
+	adminHost string
+	slots     chan struct{}
+}
+
+func New(archive Archive, stateFile, public, adminHost string) (*Server, error) {
+	u, err := url.Parse(public)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("public URL must be an HTTPS origin")
+	}
+	p, err := loadPairs(stateFile)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2)}, nil
+}
+
+func send(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func problem(w http.ResponseWriter, status int, msg string) {
+	send(w, status, map[string]string{"error": msg})
+}
+func body(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		problem(w, 400, "请求格式无效")
+		return false
+	}
+	return true
+}
+func secure(mux *http.ServeMux, origin, adminHost string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src data: 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		if adminHost != "" && r.Host != adminHost {
+			problem(w, 403, "仅限本机管理页")
+			return
+		}
+		if r.Method == "POST" && r.Header.Get("Origin") != origin {
+			problem(w, 403, "来源校验失败")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+func asset(name, mime string) http.HandlerFunc {
+	data, err := web.ReadFile("web/" + name)
+	if err != nil {
+		panic(err)
+	}
+	return func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Type", mime); w.Write(data) }
+}
+func (s *Server) Admin() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /{$}", asset("admin.html", "text/html; charset=utf-8"))
+	m.HandleFunc("GET /style.css", asset("style.css", "text/css"))
+	m.HandleFunc("GET /admin.js", asset("admin.js", "text/javascript"))
+	m.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
+		devices, pending := s.p.state()
+		send(w, 200, map[string]any{"devices": devices, "pending": pending, "public": s.public})
+	})
+	m.HandleFunc("POST /invite", func(w http.ResponseWriter, r *http.Request) {
+		link := s.public + "/#pair=" + s.p.inviteNew()
+		png, err := qrcode.Encode(link, qrcode.Medium, 256)
+		if err != nil {
+			problem(w, 500, "二维码生成失败")
+			return
+		}
+		send(w, 200, map[string]string{"link": link, "image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)})
+	})
+	m.HandleFunc("POST /decision", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			ID      string
+			Approve bool
+		}
+		if !body(w, r, &b) {
+			return
+		}
+		if err := s.p.decide(b.ID, b.Approve); err != nil {
+			problem(w, 409, "确认失败，请刷新后重试")
+			return
+		}
+		send(w, 200, true)
+	})
+	m.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ ID string }
+		if !body(w, r, &b) {
+			return
+		}
+		if err := s.p.revoke(b.ID); err != nil {
+			problem(w, 409, "撤销失败，请刷新后重试")
+			return
+		}
+		send(w, 200, true)
+	})
+	return secure(m, "http://"+s.adminHost, s.adminHost)
+}
+func (s *Server) Public() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /{$}", asset("mobile.html", "text/html; charset=utf-8"))
+	m.HandleFunc("GET /style.css", asset("style.css", "text/css"))
+	m.HandleFunc("GET /mobile.js", asset("mobile.js", "text/javascript"))
+	m.HandleFunc("POST /pair/request", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Invite, Name string }
+		if !body(w, r, &b) {
+			return
+		}
+		token, req, ok := s.p.claim(b.Invite, b.Name)
+		if !ok {
+			problem(w, 403, "邀请已失效，请在电脑上生成新二维码")
+			return
+		}
+		send(w, 200, map[string]string{"ticket": token, "code": req.Code})
+	})
+	m.HandleFunc("POST /pair/status", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Ticket string }
+		if !body(w, r, &b) {
+			return
+		}
+		if s.p.valid(b.Ticket) {
+			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: b.Ticket, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
+			send(w, 200, map[string]string{"status": "paired"})
+			return
+		}
+		if s.p.waiting(b.Ticket) {
+			send(w, 202, map[string]string{"status": "waiting"})
+			return
+		}
+		problem(w, 403, "申请已过期或被拒绝，请重新扫码")
+	})
+	api := http.NewServeMux()
+	api.HandleFunc("GET /v1/host", func(w http.ResponseWriter, r *http.Request) {
+		name, _ := os.Hostname()
+		send(w, 200, map[string]string{"name": name, "agent": "Codex", "mode": "read-only"})
+	})
+	api.HandleFunc("GET /v1/projects", s.library)
+	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
+	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)
+	m.Handle("/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(cookieName)
+		if err != nil || !s.p.valid(c.Value) {
+			problem(w, 401, "请先配对这台设备")
+			return
+		}
+		api.ServeHTTP(w, r)
+	}))
+	return secure(m, s.public, "")
+}
+func (s *Server) library(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+	defer cancel()
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		problem(w, 503, "Core 正在读取其他会话，请稍后重试")
+		return
+	}
+	cat, err := s.archive.Catalog(ctx)
+	if err != nil {
+		problem(w, 502, "Codex 项目读取失败，请检查本机适配器和登录状态")
+		return
+	}
+	if id := r.PathValue("sid"); id != "" {
+		if _, ok := cat.Sessions[id]; !ok {
+			problem(w, 404, "找不到该会话")
+			return
+		}
+		msgs, err := s.archive.Read(ctx, id)
+		if err != nil {
+			problem(w, 502, "Codex 历史读取失败或超出读取上限")
+			return
+		}
+		send(w, 200, msgs)
+		return
+	}
+	if id := r.PathValue("id"); id != "" {
+		rows := []history.Session{}
+		for _, row := range cat.Sessions {
+			if row.Project == id {
+				rows = append(rows, row)
+			}
+		}
+		if len(rows) == 0 {
+			problem(w, 404, "找不到该项目")
+			return
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].Updated == rows[j].Updated {
+				return rows[i].ID < rows[j].ID
+			}
+			return strings.Compare(rows[i].Updated, rows[j].Updated) > 0
+		})
+		send(w, 200, rows)
+		return
+	}
+	send(w, 200, cat.Projects)
+}
