@@ -1,6 +1,6 @@
 # Orbit 文档索引
 
-[Orbit 架构方案 v1.2](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0001](decisions/0001-orbit-relay.md) 记录首版选择阿里云中转的原因、隐私边界及验收条件。
+[Orbit 架构方案 v1.3](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0002](decisions/0002-tailscale.md) 记录手机手动启用 Tailscale、访问 Core 及真机验收的约定，取代此前的阿里云中转方案。
 
 ## 组件与源码位置
 
@@ -13,7 +13,6 @@
 | Orbit Mobile | `apps/orbit-mobile/ios/`、`apps/orbit-mobile/android/` | iPhone 与 iPad 共用 SwiftUI 工程，Android 使用 Compose 工程。两端分别管理导航、凭据、输入及重连。 |
 | Orbit Renderer | `packages/orbit-renderer/` | 将会话内容渲染为 Markdown、代码和 Diff 等视图。桌面嵌入组件，移动端加载本地 Web 资源。 |
 | Orbit Contracts | `packages/orbit-contracts/` | 跨端契约的权威定义。`openapi/` 存 Orbit API 的 HTTP 定义，`schemas/` 存 WSS 事件和渲染桥消息，`fixtures/` 存共享样例。 |
-| Orbit Relay | `services/orbit-relay/` | 首版阿里云中转服务。接受双方的出站 WSS 连接，按路由标识转发密文。会话执行、审批和持久化由 Core 负责。 |
 | Orbit ACP Probe | `services/orbit-core/cmd/orbit-acp-probe/` | P0 验证工具，与 Core 共用 Go 模块及 ACP 实现，记录各 Agent 的能力与恢复结果。 |
 
 **Orbit API** 是 Core 向客户端提供的 HTTPS/WSS 接口。Core 实现接口，Contracts 保存定义。**ACP** 是 Core 与本机 Agent 之间的外部协议。API 路径沿用 `/v1/…`，协议方法、事件名和外部命令保留原拼写，如 `session/prompt`、`message.delta`、`codex-acp` 和 `agy acp`。
