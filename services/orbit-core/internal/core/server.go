@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -25,12 +28,15 @@ var web embed.FS
 const cookieName = "__Host-orbit-device"
 
 type Archive interface {
+	NewWriter(context.Context, string) (string, history.Writer, error)
 	Catalog(context.Context) (*history.Catalog, error)
 	Read(context.Context, string) ([]history.Message, error)
 	Follow(context.Context, string, string) (history.Batch, error)
 	OpenWriter(context.Context, string) (history.Writer, error)
 }
 type Server struct {
+	media     media.Store
+	outboxDir string
 	archive   Archive
 	p         *pairs
 	public    string
@@ -38,6 +44,7 @@ type Server struct {
 	slots     chan struct{}
 	writeMu   sync.Mutex
 	writers   map[string]*writeSession
+	creates   map[string]*creation
 }
 
 func New(archive Archive, stateFile, public, adminHost string) (*Server, error) {
@@ -49,7 +56,12 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), writers: make(map[string]*writeSession)}, nil
+	dir := filepath.Dir(stateFile)
+	images := media.Store(filepath.Join(dir, "chat-images"))
+	if r, ok := archive.(*history.Reader); ok {
+		r.Media = images
+	}
+	return &Server{media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
 }
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -175,7 +187,8 @@ func (s *Server) Public() http.Handler {
 		}
 		if s.p.valid(b.Ticket) {
 			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: b.Ticket, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
-			send(w, 200, map[string]string{"status": "paired"})
+			name, _ := os.Hostname()
+			send(w, 200, map[string]string{"status": "paired", "name": name, "os": runtime.GOOS})
 			return
 		}
 		if s.p.waiting(b.Ticket) {
@@ -193,14 +206,29 @@ func (s *Server) Public() http.Handler {
 		if d.CanPrompt {
 			mode = "prompt"
 		}
-		send(w, 200, map[string]string{"name": name, "agent": "Codex", "mode": mode, "deviceId": d.ID})
+		send(w, 200, map[string]string{"name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": "Codex", "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
 	})
+	api.HandleFunc("GET /v1/conversations", s.library)
 	api.HandleFunc("GET /v1/projects", s.library)
+	api.HandleFunc("POST /v1/projects/{id}/html-preview", s.htmlPreview)
 	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
+	api.HandleFunc("POST /v1/projects/{id}/sessions", s.createSession)
 	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)
 	api.HandleFunc("POST /v1/sessions/{sid}/updates", s.library)
 	api.HandleFunc("POST /v1/sessions/{sid}/takeover", s.takeover)
 	api.HandleFunc("POST /v1/sessions/{sid}/prompts", s.prompt)
+	api.HandleFunc("POST /v1/sessions/{sid}/outbox", s.editOutbox)
+	api.HandleFunc("GET /v1/sessions/{sid}/images/{image}", func(w http.ResponseWriter, r *http.Request) {
+		data, err := s.media.Read(r.PathValue("sid"), r.PathValue("image"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(data))
+		w.Write(data)
+	})
+	api.HandleFunc("POST /v1/sessions/{sid}/live", s.live)
+	api.HandleFunc("POST /v1/sessions/{sid}/config", s.configure)
 	api.HandleFunc("POST /v1/sessions/{sid}/release", s.release)
 	m.Handle("/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
@@ -228,7 +256,8 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id := r.PathValue("sid"); id != "" {
-		if _, ok := cat.Sessions[id]; !ok {
+		fresh, empty := s.newSessionState(id)
+		if _, ok := cat.Sessions[id]; !ok && !fresh {
 			problem(w, 404, "找不到该会话")
 			return
 		}
@@ -237,7 +266,10 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			if !readBody(w, r, &request, 1<<20) {
 				return
 			}
-			batch, err := s.archive.Follow(ctx, id, request.Cursor)
+			batch := history.Batch{Reset: true, Changes: []history.Change{}}
+			if !empty {
+				batch, err = s.archive.Follow(ctx, id, request.Cursor)
+			}
 			if err != nil {
 				problem(w, 502, "Codex 消息同步失败")
 				return
@@ -263,6 +295,14 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, msgs)
 		return
 	}
+	if r.URL.Path == "/v1/conversations" {
+		rows := make([]history.Session, 0, len(cat.Sessions))
+		for _, row := range cat.Sessions {
+			rows = append(rows, row)
+		}
+		send(w, 200, map[string]any{"projects": cat.Projects, "sessions": s.includeNewRows(rows, "", cat)})
+		return
+	}
 	if id := r.PathValue("id"); id != "" {
 		rows := []history.Session{}
 		for _, row := range cat.Sessions {
@@ -270,6 +310,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 				rows = append(rows, row)
 			}
 		}
+		rows = s.includeNewRows(rows, id, cat)
 		if len(rows) == 0 {
 			problem(w, 404, "找不到该项目")
 			return

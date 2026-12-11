@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -47,7 +48,7 @@ func TestTranscript(t *testing.T) {
 	update("root", "agent_message_chunk", "b", block("partial"))
 	update("root", "agent_message", "b", []any{block("answer")})
 	update("root", "agent_message_chunk", "b", block("!"))
-	if tr.err != nil || len(tr.messages) != 2 || tr.messages[0] != (Change{Message{"user", "question"}, "a", true}) || tr.messages[1] != (Change{Message{"assistant", "answer!"}, "b", false}) {
+	if tr.err != nil || len(tr.messages) != 2 || !reflect.DeepEqual(tr.messages[0], Change{Message{Role: "user", Text: "question"}, "a", true}) || !reflect.DeepEqual(tr.messages[1], Change{Message{Role: "assistant", Text: "answer!"}, "b", false}) {
 		t.Fatalf("bad transcript: %#v", tr.messages)
 	}
 }

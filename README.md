@@ -11,6 +11,8 @@ Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可�
 - [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
 - [Orbit 架构方案](docs/architecture/orbit-architecture.html)包含架构图、Core 模块职责、协议、恢复策略、验收目标和开发阶段。可从本地或 Codespaces 下载后用浏览器阅读。
 
+原生 iPhone 和 iPad 客户端支持附图提问、前台流式回复和会话设置。Codex 工作时可以立即插队，也可以把下一项任务留在电脑上排队。[安装与配对](docs/development/orbit-ios.md)
+
 ## 云端开发
 
 [在 GitHub Codespaces 中打开 Orbit](https://codespaces.new/qmtdlt/Orbit?quickstart=1)。选择 `main` 分支后创建工作区。进入 `services/orbit-core/` 可运行 `go test ./...`。Orbit ACP Probe 已在 Windows 主机验证 Codex 与 Antigravity 的历史会话发现和恢复。[实测结果与复现命令](docs/validation/orbit-acp-compatibility.md)

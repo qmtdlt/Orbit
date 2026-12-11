@@ -28,6 +28,7 @@ func secret(n int) string {
 func digest(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 type Device struct {
+	Grant     string    `json:"grant,omitempty"`
 	CanPrompt bool      `json:"canPrompt,omitempty"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name"`
@@ -118,6 +119,9 @@ func (p *pairs) allowPrompt(id string, allow bool) error {
 	next := p.live()
 	for key, d := range next {
 		if d.ID == id {
+			if allow && !d.CanPrompt {
+				d.Grant = secret(12)
+			}
 			d.CanPrompt = allow
 			next[key] = d
 			return p.save(next)

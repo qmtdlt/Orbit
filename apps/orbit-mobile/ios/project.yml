@@ -1,0 +1,43 @@
+name: Orbit
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.5.0"
+    CURRENT_PROJECT_VERSION: 5
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Orbit:
+    type: application
+    platform: iOS
+    sources: [Orbit]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.qmtdlt.OrbitMobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Orbit
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: 扫描电脑管理页上的 Orbit 配对二维码。
+  OrbitUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [OrbitUITests]
+    dependencies:
+      - target: Orbit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.qmtdlt.OrbitMobile.UITests
+schemes:
+  Orbit:
+    build:
+      targets:
+        Orbit: all
+    test:
+      targets: [OrbitUITests]

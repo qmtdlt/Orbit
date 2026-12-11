@@ -75,19 +75,19 @@ func (r *Reader) Follow(ctx context.Context, id, cursor string) (batch Batch, er
 			return Batch{}, err
 		}
 	}
-	batch, err = readBatch(a.client, id, cursor)
+	batch, err = r.readBatch(a.client, id, cursor)
 	if cursor != "" && errors.Is(err, acp.ErrInvalidCursor) {
-		return readBatch(a.client, id, "")
+		return r.readBatch(a.client, id, "")
 	}
 	return batch, err
 }
 
-func readBatch(c *acp.Client, id, cursor string) (Batch, error) {
+func (r *Reader) readBatch(c *acp.Client, id, cursor string) (Batch, error) {
 	from := map[string]string{"type": "start"}
 	if cursor != "" {
 		from = map[string]string{"type": "cursor", "cursorId": cursor}
 	}
-	t := transcript{positions: map[string]int{}, messages: []Change{}}
+	t := transcript{media: r.Media, positions: map[string]int{}, messages: []Change{}}
 	var result struct{ CursorID string }
 	err := c.Call("_session/read", map[string]any{"sessionId": id, "replayFrom": from}, &result,
 		func(m string, p json.RawMessage) { t.observe(id, m, p) })

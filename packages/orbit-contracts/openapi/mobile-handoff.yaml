@@ -1,10 +1,99 @@
 openapi: 3.1.0
 info:
   title: Orbit 手机会话接续
-  version: 1.0.0
+  version: 1.4.0
 security:
   - device: []
 paths:
+  /v1/host:
+    get:
+      description: 获取已配对电脑的名称、操作系统和功能。配对批准后的 /pair/status 也返回 name 和 os。
+      responses:
+        '200':
+          description: 旧版 Core 可能省略 os 和 conversationIndex。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+                  os: {type: string, description: 主机的 Go 操作系统名，如 windows、darwin 或 linux}
+                  conversationIndex: {const: '1', description: 支持一次读取整台电脑的会话目录}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/conversations:
+    get:
+      description: 一次读取该电脑的所有项目及其会话摘要。客户端使用 projectId 关联项目，按更新时间排序。
+      responses:
+        '200':
+          description: 项目和会话列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects, sessions]
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, path, count]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        path: {type: string}
+                        count: {type: integer}
+                  sessions:
+                    type: array
+                    items: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{id}/html-preview:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}}
+    post:
+      description: 已配对设备读取项目内单个 HTML 文件。主机通过 htmlPreview 为字符串 1 声明支持。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              additionalProperties: false
+              properties:
+                path: {type: string, description: 主机绝对路径或相对项目根目录的路径}
+      responses:
+        '200':
+          description: 最多 8 MiB，由 iOS 在隔离的网页视图中打开。
+          content:
+            application/octet-stream: {}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{id}/sessions:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}, description: 主机返回的已有项目 ID}
+    post:
+      description: 创建独立 Codex 会话，并将写入权交给已获提问权限的设备。通过首个 updates 响应取得 lease。主机在 /v1/host 声明 createSession 为字符串 1 时支持。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId]
+              additionalProperties: false
+              properties:
+                requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$'}
+      responses:
+        '201':
+          description: 新会话
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '200':
+          description: 同一设备在当前 Core 进程中重试同一创建编号，返回原会话
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/takeover:
     parameters:
       - {$ref: '#/components/parameters/session'}
@@ -37,8 +126,21 @@ paths:
               properties:
                 lease: {type: string}
                 requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$', description: 每条新提问使用唯一编号。重试沿用原编号和正文。}
-                text: {type: string, minLength: 1, description: 最多 32768 个 UTF-8 字节。}
+                text: {type: string, description: 最多 32768 个 UTF-8 字节。附图片时可为空。}
+                mode: {enum: [queue, steer], description: chatDelivery 为字符串 1 时可用。queue 等待当前回合结束，steer 可加入当前回合。省略时沿用旧的同步文本发送。}
+                image:
+                  type: object
+                  required: [type, mimeType, data]
+                  properties:
+                    type: {const: image}
+                    mimeType: {enum: [image/jpeg, image/png, image/gif]}
+                    data: {type: string, contentEncoding: base64, description: 单张最多 8 MiB。}
       responses:
+        '202':
+          description: 电脑已保存待发送消息。通过 writer.outbox 查看投递状态。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QueuedMessage'}
         '200':
           description: 提问已插入，通过 updates 读取后续回复
           content:
@@ -48,6 +150,33 @@ paths:
                 required: [messageId]
                 properties:
                   messageId: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/outbox:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease, id, action]
+              properties:
+                lease: {type: string}
+                id: {type: string}
+                action: {enum: [retry, remove]}
+      responses:
+        '200': {description: 已更新待发送消息}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/images/{image}:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+      - {in: path, name: image, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+    get:
+      description: 读取同一会话的图片。updates 消息的可选 images 数组包含图片编号。
+      responses:
+        '200': {description: 已配对设备可读取图片二进制内容}
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/release:
     parameters:
@@ -70,17 +199,116 @@ paths:
             application/json:
               schema: {type: boolean, const: true}
         default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/live:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 写入设备前台长轮询。版本相同时最多等待 20 秒，撤销或交还会唤醒等待。主机 mobileProtocol 为字符串 2 时可用。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease]
+              properties:
+                lease: {type: string}
+                after: {type: integer, minimum: 0}
+                epoch: {type: integer, minimum: 0}
+                offset: {type: integer, minimum: 0, description: 已收到的当前回复 UTF-8 字节数}
+      responses:
+        '200':
+          description: 当前回合的实时预览。append 为 true 时追加正文，否则替换预览。历史以 updates 为准。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, epoch, phase, options]
+                properties:
+                  version: {type: integer}
+                  epoch: {type: integer}
+                  phase: {type: string}
+                  messageId: {type: string}
+                  text: {type: string}
+                  append: {type: boolean}
+                  activity:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        title: {type: string}
+                        status: {type: string}
+                  options:
+                    type: array
+                    items:
+                      type: object
+                      required: [configId, type, currentValue, options]
+                      properties:
+                        configId: {enum: [model, reasoning_effort, fast-mode]}
+                        type: {const: select}
+                        currentValue: {type: string}
+                        options:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              name: {type: string}
+                              value: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/config:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 接手后空闲时修改当前适配器提供的单个选项。成功后从 live 获取最新候选项。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease, configId, value]
+              properties:
+                lease: {type: string}
+                configId: {enum: [model, reasoning_effort, fast-mode]}
+                value: {type: string}
+      responses:
+        '200':
+          description: 适配器已确认变更
+          content:
+            application/json:
+              schema: {const: true}
+        default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     device: {type: apiKey, in: cookie, name: __Host-orbit-device, description: POST 还要求与 Core 配置一致的 Origin。}
   parameters:
     session: {in: path, name: id, required: true, schema: {type: string}}
   schemas:
+    Session:
+      type: object
+      required: [id, projectId, title, updatedAt]
+      properties:
+        id: {type: string}
+        projectId: {type: string}
+        title: {type: string}
+        updatedAt: {type: string, format: date-time}
+    QueuedMessage:
+      type: object
+      required: [id, text, mode]
+      properties:
+        id: {type: string}
+        text: {type: string}
+        mode: {enum: [queue, steer]}
+        image: {type: string, description: 可选的会话图片编号}
+        failed: {type: boolean, description: 投递未确认，可以用原编号重试或移除}
     Writer:
       description: updates 响应也包含此结构，字段名为 writer。仅向持有设备返回 lease。
       type: object
       required: [state]
       properties:
+        outbox: {type: array, items: {$ref: '#/components/schemas/QueuedMessage'}}
+        delivering: {type: string, description: 正在投递的待发送消息编号}
         state: {enum: [readOnly, available, occupied, opening, ready, busy]}
         lease: {type: string}
   responses:

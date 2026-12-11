@@ -219,6 +219,7 @@
 <tr><td>P0 技术验证</td><td>Orbit ACP Probe（Go CLI）；分别启动 codex-acp / agy acp，输出 capabilities；验证新会话、已有会话、权限、取消、重启。形成兼容矩阵。</td></tr>
 <tr><td>P1 Orbit Core MVP</td><td>实现 Core 的私网 HTTPS/WSS 服务、配对授权、SQLite 事件和幂等审批。用 tailnet 内的测试客户端验证会话读取、并发订阅、断线补齐及设备撤销。</td></tr>
 <tr><td>P2 Orbit Desktop</td><td>Tauri + Vue；统一渲染包、项目/会话、聊天与基础预览。验证 Win/Mac 安装包和冷启动。</td></tr>
+<tr><td>iOS 首版</td><td>原生 SwiftUI 配对、跟读与接续提问。获准设备还可在已有项目中创建会话，Core 按项目 ID 解析主机工作目录并通过 ACP session/new 创建独立写入器。接手设备通过 HTTPS 长轮询读取适配器实时回复和工具活动，并设置模型、思考程度及速度。前台恢复时按游标补读已保存历史。<a href="../development/orbit-ios.md">安装与使用</a></td></tr>
 <tr><td>P3 Orbit Mobile（iOS / iPadOS）</td><td>SwiftUI + WKWebView。手机关闭 Wi-Fi、手动启用 Tailscale，用 5G 扫码配对并读取真实历史；锁屏重开补齐事件。验证键盘、长对话与 iPad 分栏。</td></tr>
 <tr><td>P4 Orbit Mobile（Android）</td><td>Compose + WebView，复用渲染资源与 API fixture；验证设备差异和打包体积。</td></tr>
 <tr><td>P5 完善</td><td>Git Diff、多主机、文件附件、通知、自动更新；按实测评估大文件传输。</td></tr></tbody></table>

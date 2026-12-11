@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,7 @@ func TestPairingBoundary(t *testing.T) {
 		h.ServeHTTP(w, req)
 		return w
 	}
-	for _, p := range []string{"/v1/host", "/v1/projects", "/v1/projects/p/sessions", "/v1/sessions/s/events"} {
+	for _, p := range []string{"/v1/host", "/v1/conversations", "/v1/projects", "/v1/projects/p/sessions", "/v1/sessions/s/events"} {
 		if w := call(s.Public(), "GET", origin+p, "", "", nil); w.Code != 401 {
 			t.Fatalf("unpaired %s: %d", p, w.Code)
 		}
@@ -73,7 +74,12 @@ func TestPairingBoundary(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal("PC approval")
 	}
-	cookies := poll().Result().Cookies()
+	approved := poll()
+	var pairing map[string]string
+	if err := json.Unmarshal(approved.Body.Bytes(), &pairing); err != nil || pairing["os"] != runtime.GOOS {
+		t.Fatal("approved pairing missing host platform")
+	}
+	cookies := approved.Result().Cookies()
 	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
 		t.Fatal("insecure pairing cookie")
 	}
@@ -83,6 +89,10 @@ func TestPairingBoundary(t *testing.T) {
 	}
 	if w = call(s.Public(), "GET", origin+"/v1/host", "", cookies[0].Value, nil); w.Code != 200 {
 		t.Fatal("paired credential did not survive restart")
+	}
+	var host map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &host); err != nil || host["os"] != runtime.GOOS || host["conversationIndex"] != "1" {
+		t.Fatal("missing paired host capabilities")
 	}
 	if err = s.p.revoke(pending.ID); err != nil {
 		t.Fatal(err)

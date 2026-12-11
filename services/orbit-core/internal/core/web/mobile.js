@@ -9,6 +9,7 @@ let paired = false;
 let follow = null;
 let hostName = "";
 let deviceId = "";
+let chatDelivery = false;
 async function api(path, data, signal) {
   const res = await fetch(path, data === undefined ? {signal} : {
     method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(data), signal
@@ -51,6 +52,7 @@ async function start() {
   el("retry").hidden = true;
   try {
     const host = await api("/v1/host");
+    chatDelivery = host.chatDelivery === "1";
     paired=true; el("claim").hidden=true; hostName=host.name; deviceId=host.deviceId || "";
     document.querySelector(".mode").textContent=hostName+(host.mode==="prompt"?" · 可提问":" · 只读");
     await browse();
@@ -79,9 +81,31 @@ function displayWriter(view) {
   el("take").textContent = view.waitUntil ? "取消等待" : "接着问";
   el("take").disabled = !view.waitUntil && (view.working || state === "opening" || state === "occupied");
   el("release").disabled = view.working || state === "busy";
-  el("send").disabled = view.working || state === "busy";
+  el("send").disabled = view.working || view.loadingImage || (state === "busy" && !chatDelivery);
+  el("steer").hidden = !chatDelivery || state !== "busy";
+  el("steer").disabled = view.working || !!view.pending || view.loadingImage;
+  el("media-controls").hidden = !chatDelivery;
+  el("picture").disabled = view.working || !!view.pending;
+  const picture = view.pending?.image || view.image;
+  el("preview").hidden = !picture;
+  if (picture) el("preview").src = "data:" + picture.mimeType + ";base64," + picture.data;
+  else el("preview").removeAttribute?.("src");
+  el("remove-picture").hidden = !picture || !!view.pending;
+  const list = el("outbox");
+  list.replaceChildren();
+  for (const item of view.writer?.outbox || []) {
+    const delivering = view.writer.delivering === item.id;
+    const row = node("li", (item.failed ? "投递未确认" : delivering ? "正在投递" : "待发送") + " · " + (item.text || "图片").slice(0,80) + " ");
+    for (const action of item.failed ? ["retry","remove"] : ["remove"]) {
+      const button = node("button", action === "retry" ? "重试" : "移除");
+      button.type = "button"; button.className = "quiet"; button.disabled = delivering || view.working;
+      button.onclick = () => writeAction("outbox", {id:item.id, action});
+      row.append(button);
+    }
+    list.append(row);
+  }
   el("question").readOnly = view.working || !!view.pending;
-  el("send").textContent = view.pending ? "重试同一条" : "发送";
+  el("send").textContent = view.pending ? "重试同一条" : chatDelivery && state === "busy" ? "排队发送" : "发送";
   const hints = {opening:"正在接手…", occupied:"另一台设备正在使用这个会话。", busy:"Codex 正在回复…"};
   el("write-note").textContent = view.waitUntil ? "等待电脑释放会话，释放后会自动打开输入框。" :
     view.note || hints[state] || (view.pending ? "上次发送尚未确认，可以用原编号重试。" : "");
@@ -99,7 +123,7 @@ function cancelTakeover(view, note) {
   displayWriter(view);
 }
 
-async function writeAction(action) {
+async function writeAction(action, extra = {}) {
   const view = follow;
   if (!view?.writer || view.working) return;
   if (action === "takeover" && view.writer.state === "readOnly") {
@@ -107,7 +131,7 @@ async function writeAction(action) {
     displayWriter(view);
     return;
   }
-  const body = action === "takeover" ? {} : {lease:view.writer.lease};
+  const body = action === "takeover" ? {} : {lease:view.writer.lease, ...extra};
   view.working = true;
   view.note = action === "takeover" ? "正在检查能否接手…" : "";
   view.revision++;
@@ -118,8 +142,10 @@ async function writeAction(action) {
     if (action === "prompts") {
       if (!view.pending) {
         const text = el("question").value.trim();
-        if (!text) return;
+        if (!text && !view.image) return;
         const pending = {requestId:crypto.randomUUID(), text};
+        if (chatDelivery) pending.mode = extra.mode || "queue";
+        if (view.image) pending.image = view.image;
         sessionStorage.setItem(view.storage, JSON.stringify(pending));
         view.pending = pending;
       }
@@ -147,11 +173,17 @@ async function writeAction(action) {
     if (action === "release") view.writer = {state:"available"};
     if (action === "prompts") {
       el("question").value = "";
-      view.note = "已发送。";
+      view.image = null;
+      el("picture").value = "";
+      view.note = result.id ? "电脑已接收。" : "已发送。";
     }
   } catch (err) {
     if (view !== follow) return;
     if (action === "takeover" && view.takeRequest !== request) return;
+    if (action === "prompts" && [400,413,429,507].includes(err.status)) {
+      view.image = view.pending?.image || view.image;
+      sessionStorage.removeItem(view.storage); view.pending = null;
+    }
     if (action === "takeover" && err.status === 409 && err.code === "thread_active_writer") {
       const now = Date.now();
       if (!view.waitUntil) view.waitUntil = now + 90000;
@@ -175,6 +207,37 @@ el("take").onclick = () => {
   cancelTakeover(follow, "已取消等待，继续跟读。");
 };
 el("release").onclick = () => writeAction("release");
+el("steer").onclick = () => writeAction("prompts", {mode:"steer"});
+async function selectImage(file) {
+  const view = follow;
+  if (!view || !file || view.working || view.pending) return;
+  const version = view.imageVersion = (view.imageVersion || 0) + 1;
+  view.loadingImage = true; displayWriter(view);
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close();
+    const data = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+    if (data.length > 3 * 1024 * 1024) throw new Error("图片过大，请裁剪后重试。");
+    if (view.imageVersion === version) {view.image = {type:"image", mimeType:"image/jpeg", data}; view.note = "";}
+  } catch (error) { view.note = error.message || "无法读取图片。"; }
+  finally { if (view.imageVersion === version) view.loadingImage = false; if (view === follow) displayWriter(view); }
+}
+el("picture").onchange = e => selectImage(e.target.files[0]);
+el("question").onpaste = e => {
+  const image = Array.from(e.clipboardData?.files || []).find(file => file.type.startsWith("image/"));
+  if (chatDelivery && image) {e.preventDefault(); selectImage(image);}
+};
+el("remove-picture").onclick = () => {
+  if (!follow) return;
+  follow.imageVersion = (follow.imageVersion || 0) + 1;
+  follow.loadingImage = false; follow.image = null; el("picture").value = ""; displayWriter(follow);
+};
 el("compose").onsubmit = e => {e.preventDefault(); writeAction("prompts");};
 
 function pauseFollow() {
@@ -206,7 +269,14 @@ function applyBatch(view, batch) {
     const body = article.lastChild;
     if (change.append) body.appendData(change.text);
     else body.data = change.text;
-    article.hidden = !body.length;
+    if (!change.append) article.querySelectorAll?.("img").forEach(img => img.remove());
+    for (const ref of change.images || []) {
+      if (!/^[0-9a-f]{64}$/.test(ref)) continue;
+      const img = document.createElement("img");
+      img.src = view.base + "/images/" + ref; img.alt = "聊天图片"; img.loading = "lazy";
+      article.insertBefore(img, body);
+    }
+    article.hidden = !body.length && !article.querySelector?.("img");
   }
   view.loaded = true;
   view.cursor = batch.cursor;
@@ -283,7 +353,7 @@ async function browse() {
   pauseFollow();
   follow = null;
   el("writer").hidden=true;
-  el("question").value="";
+  el("question").value=""; el("picture").value="";
   const seq=++generation;
   const [project,session]=location.hash.slice(1).split("/").map(x=>x||"");
   el("back").hidden=!project; el("retry").hidden=true;content.replaceChildren();

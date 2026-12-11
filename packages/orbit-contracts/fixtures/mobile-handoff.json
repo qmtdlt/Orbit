@@ -1,6 +1,11 @@
 {
+  "createSessionRequest": {"requestId": "9c58fcfa-f1b0-4231-8894-21f6cbac474f"},
+  "createSessionResponse": {"id": "new-session", "projectId": "project", "title": "新会话", "updatedAt": "2026-12-11T15:00:00Z"},
   "takeoverResponse": {"state": "ready", "lease": "example-lease"},
   "promptRequest": {"lease": "example-lease", "requestId": "4ff9a122-452b-4f67-b350-e555e9ad9a56", "text": "继续上一轮的问题。"},
   "promptResponse": {"messageId": "example-message"},
+  "configRequest": {"lease": "example-lease", "configId": "fast-mode", "value": "on"},
+  "liveRequest": {"lease": "example-lease", "after": 4, "epoch": 1, "offset": 6},
+  "liveResponse": {"version": 5, "epoch": 1, "phase": "answering", "messageId": "reply", "append": true, "text": "新增正文", "options": []},
   "releaseRequest": {"lease": "example-lease"}
 }

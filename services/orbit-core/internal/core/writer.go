@@ -17,6 +17,8 @@ const writerIdle = 5 * time.Minute
 var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 type writeSession struct {
+	box                        outbox
+	delivering                 string
 	owner, lease               string
 	client                     history.Writer
 	cancel                     context.CancelFunc
@@ -26,8 +28,10 @@ type writeSession struct {
 	lastKey, lastHash, receipt string
 }
 type writerStatus struct {
-	State string `json:"state"`
-	Lease string `json:"lease,omitempty"`
+	Outbox     []queuedMessage `json:"outbox,omitempty"`
+	Delivering string          `json:"delivering,omitempty"`
+	State      string          `json:"state"`
+	Lease      string          `json:"lease,omitempty"`
 }
 
 func (s *Server) promptPermission(w http.ResponseWriter, r *http.Request) {
@@ -89,10 +93,11 @@ func (s *Server) writerState(id string, d Device) writerStatus {
 	if v.client == nil {
 		return writerStatus{State: "opening"}
 	}
-	if v.operating || v.client.Busy() {
-		return writerStatus{"busy", v.lease}
+	state := "ready"
+	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
+		state = "busy"
 	}
-	return writerStatus{"ready", v.lease}
+	return writerStatus{State: state, Lease: v.lease, Outbox: append([]queuedMessage(nil), v.box.Items...), Delivering: v.delivering}
 }
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (Device, bool) {
 	cookie, err := r.Cookie(cookieName)
@@ -130,8 +135,14 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, s.writerState(id, d))
 		return
 	}
+	box, err := s.loadOutbox(id, d)
+	if err != nil {
+		s.writeMu.Unlock()
+		problem(w, 500, "无法读取此会话的待发送消息")
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &writeSession{owner: d.ID, lease: secret(18), cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: d.Until, operating: true}
+	v := &writeSession{box: box, owner: d.ID, lease: secret(18), cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: d.Until, operating: true}
 	s.writers[id] = v
 	s.writeMu.Unlock()
 
@@ -166,6 +177,8 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, s.writerState(id, d))
 }
 func (s *Server) watchWriter(id string, v *writeSession) {
+	dispatchTick := time.NewTicker(250 * time.Millisecond)
+	defer dispatchTick.Stop()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	defer close(v.closed)
@@ -180,9 +193,11 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 			s.stopWriter(id, v)
 			s.writeMu.Unlock()
 			return
+		case <-dispatchTick.C:
+			s.dispatch(id, v)
 		case now := <-ticker.C:
 			s.writeMu.Lock()
-			if now.After(v.until) || (!v.operating && !v.client.Busy() && now.Sub(v.lastSeen) > writerIdle) {
+			if now.After(v.until) || (!v.operating && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
 				s.stopWriter(id, v)
 			}
 			s.writeMu.Unlock()
@@ -215,7 +230,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
-	if v.operating || v.client.Busy() {
+	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
 		s.writeMu.Unlock()
 		problem(w, 409, "请等当前回复完成再交还")
 		return
@@ -226,12 +241,20 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, true)
 }
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Lease, Text, RequestID string }
-	if !readBody(w, r, &b, 128<<10) {
+	var b submission
+	if !readBody(w, r, &b, 12<<20) {
 		return
 	}
-	if strings.TrimSpace(b.Text) == "" || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
+	if (strings.TrimSpace(b.Text) == "" && b.Image == nil) || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
 		problem(w, 400, "问题为空、过长或缺少发送编号")
+		return
+	}
+	if b.Mode != "" {
+		s.enqueue(w, r, b)
+		return
+	}
+	if b.Image != nil {
+		problem(w, 400, "发送图片需要指定发送方式")
 		return
 	}
 	id := r.PathValue("sid")
@@ -253,7 +276,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]string{"messageId": receipt})
 		return
 	}
-	if v.operating || v.client.Busy() {
+	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
 		s.writeMu.Unlock()
 		problem(w, 409, "当前正在回复，请稍后重试")
 		return
@@ -270,6 +293,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	s.writeMu.Lock()
 	v.operating = false
 	v.receipt = receipt
+	if receipt != "" && err == nil {
+		s.recordTitle(id, b.Text)
+	}
 	v.lastSeen = time.Now()
 	if err != nil {
 		s.stopWriter(id, v)
@@ -280,4 +306,18 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, 200, map[string]string{"messageId": receipt})
+}
+
+func (s *Server) recordTitle(id, text string) {
+	for _, c := range s.creates {
+		if c.row.ID == id && !c.sent {
+			c.sent = true
+			title := []rune(strings.Join(strings.Fields(text), " "))
+			if len(title) > 48 {
+				title = title[:48]
+			}
+			c.row.Title = string(title)
+			break
+		}
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
 
 type Project struct {
@@ -33,11 +34,13 @@ type Catalog struct {
 	Sessions map[string]Session
 }
 type Message struct {
-	Role string `json:"role"`
-	Text string `json:"text"`
+	Role   string   `json:"role"`
+	Text   string   `json:"text"`
+	Images []string `json:"images,omitempty"`
 }
 
 type Reader struct {
+	Media   media.Store
 	Command []string
 	mu      sync.Mutex
 	catalog *Catalog
@@ -55,12 +58,52 @@ type Writer interface {
 
 var ErrMissingSession = errors.New("session missing from catalog")
 
+var ErrMissingProject = errors.New("project missing from catalog")
+
+func (r *Reader) NewWriter(ctx context.Context, projectID string) (string, Writer, error) {
+	cat, err := r.Catalog(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, project := range cat.Projects {
+		if project.ID != projectID {
+			continue
+		}
+		c, err := r.open(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		w, id, err := c.Create(project.Path)
+		if err != nil {
+			c.Close()
+			return "", nil, err
+		}
+		r.invalidateCatalog()
+		return id, w, nil
+	}
+	return "", nil, ErrMissingProject
+}
+
+func (r *Reader) invalidateCatalog() {
+	r.mu.Lock()
+	r.expires = time.Time{}
+	r.mu.Unlock()
+}
+
 func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {
 	cat, err := r.Catalog(ctx)
 	if err != nil {
 		return nil, err
 	}
 	session, ok := cat.Sessions[id]
+	if !ok {
+		r.invalidateCatalog()
+		cat, err = r.Catalog(ctx)
+		if err != nil {
+			return nil, err
+		}
+		session, ok = cat.Sessions[id]
+	}
 	if !ok {
 		return nil, ErrMissingSession
 	}
@@ -170,13 +213,14 @@ type Batch struct {
 }
 
 type transcript struct {
+	media     media.Store
 	messages  []Change
 	positions map[string]int
 	size      int
 	err       error
 }
 
-// Accept only the selected session's user/assistant text. V2 snapshots replace
+// Read the selected session's messages and public image attachments. V2 snapshots replace
 // prior text for a message ID; chunks append in stream order.
 func (t *transcript) observe(target string, method string, raw json.RawMessage) {
 	if method != "session/update" || t.err != nil {
@@ -185,9 +229,11 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 	var n struct {
 		ID     string `json:"sessionId"`
 		Update struct {
-			Kind    string `json:"sessionUpdate"`
-			ID      string `json:"messageId"`
-			Content json.RawMessage
+			Kind       string `json:"sessionUpdate"`
+			ToolCallID string
+			Title      string
+			ID         string `json:"messageId"`
+			Content    json.RawMessage
 		}
 	}
 	if json.Unmarshal(raw, &n) != nil || n.ID != target {
@@ -195,7 +241,27 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 	}
 	u := n.Update
 	var role string
+	var blocks []media.Block
+	tool := false
 	switch u.Kind {
+	case "tool_call", "tool_call_update":
+		var content []struct {
+			Type    string
+			Content media.Block
+		}
+		if json.Unmarshal(u.Content, &content) != nil || u.ToolCallID == "" {
+			return
+		}
+		for _, item := range content {
+			if item.Type == "content" && (item.Content.Type == "image" || (u.Title == "Image generation" && item.Content.Type == "resource_link")) {
+				blocks = append(blocks, item.Content)
+			}
+		}
+		if len(blocks) == 0 {
+			return
+		}
+		u.ID = "tool-image/" + u.ToolCallID
+		role, tool = "assistant", true
 	case "user_message", "user_message_chunk":
 		role = "user"
 	case "agent_message", "agent_message_chunk":
@@ -206,22 +272,48 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 	if len(u.Content) == 0 || u.ID == "" {
 		return
 	}
-	type block struct{ Type, Text string }
-	var blocks []block
+
 	chunk := strings.HasSuffix(u.Kind, "_chunk")
 	if chunk {
-		var b block
+		var b media.Block
 		if json.Unmarshal(u.Content, &b) != nil {
 			return
 		}
-		blocks = []block{b}
-	} else if json.Unmarshal(u.Content, &blocks) != nil {
+		blocks = []media.Block{b}
+	} else if !tool && json.Unmarshal(u.Content, &blocks) != nil {
 		return
 	}
 	var b strings.Builder
+	var images []string
 	for _, v := range blocks {
-		if v.Type == "text" {
+		// Codex v2 can replay a user image as a data URL inside a text link.
+		if v.Type == "text" && strings.HasPrefix(v.Text, "[@image](data:image/") && strings.HasSuffix(v.Text, ")") {
+			header, data, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(v.Text, "[@image](data:"), ")"), ";base64,")
+			if ok {
+				v = media.Block{Type: "image", MIME: header, Data: data}
+			}
+		}
+		switch v.Type {
+		case "text":
 			b.WriteString(v.Text)
+		case "resource_link":
+			if tool && t.media != "" {
+				ref, err := t.media.Generated(target, v.URI)
+				if err == nil {
+					images = append(images, ref)
+				} else {
+					b.WriteString("〔生成的图片仅在电脑上可用〕")
+				}
+			}
+		case "image":
+			if t.media != "" {
+				id, err := t.media.Save(target, v)
+				if err == nil {
+					images = append(images, id)
+					continue
+				}
+			}
+			b.WriteString("〔图片无法预览〕")
 		}
 	}
 	i, exists := t.positions[u.ID]
@@ -239,6 +331,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		msg.Append = false
 		t.size -= len(msg.Text)
 		msg.Text = ""
+		msg.Images = nil
 	}
 	t.size += b.Len()
 	if t.size > 16<<20 {
@@ -246,6 +339,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		return
 	}
 	msg.Text += b.String()
+	msg.Images = append(msg.Images, images...)
 }
 
 func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {
@@ -254,7 +348,7 @@ func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {
 		return nil, err
 	}
 	defer c.Close()
-	t := transcript{positions: map[string]int{}}
+	t := transcript{media: r.Media, positions: map[string]int{}}
 	err = c.Call("_session/read", map[string]string{"sessionId": id}, &struct{}{}, func(m string, p json.RawMessage) { t.observe(id, m, p) })
 	if err != nil {
 		return nil, err
@@ -264,7 +358,7 @@ func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {
 	}
 	out := make([]Message, 0, len(t.messages))
 	for _, m := range t.messages {
-		if m.Text != "" {
+		if m.Text != "" || len(m.Images) > 0 {
 			out = append(out, m.Message)
 		}
 	}

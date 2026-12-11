@@ -13,7 +13,7 @@ class Element {
   replaceChildren(...nodes) { this.children = nodes; }
 }
 
-function mobilePage() {
+function mobilePage(chatDelivery = false) {
   const nodes = new Map();
   const element = id => {
     if (!nodes.has(id)) nodes.set(id, new Element());
@@ -33,7 +33,7 @@ function mobilePage() {
   const response = (value, status = 200) => ({ok: status === 200, status, json: async () => value});
   const access = {authorized:true};
   const fetch = async (url, options) => {
-    if (url === "/v1/host") return response({name: "PC"}, access.authorized ? 200 : 401);
+    if (url === "/v1/host") return response({name: "PC", chatDelivery: chatDelivery ? "1" : "0"}, access.authorized ? 200 : 401);
     return new Promise(resolve => {
       const body = JSON.parse(options.body);
       queries.push({url, body, cursor: body.cursor, resolve, signal: options.signal});
@@ -192,3 +192,33 @@ for (const end of ["cancel","hidden","timeout","other conflict"]) {
     assert.equal(element("take").textContent,"接着问");
   });
 }
+
+test("busy web composer queues by default and preserves the selected steering mode on retry", async () => {
+  const {flush, element, queries, response} = mobilePage(true);
+  await flush();
+  const busy = response({cursor:"A", reset:false, changes:[], writer:{state:"busy", lease:"owned"}});
+  queries[0].resolve(busy);
+  await flush();
+  assert.equal(element("send").textContent, "排队发送");
+  assert.equal(element("steer").hidden, false);
+  element("question").value = "next";
+  element("compose").onsubmit({preventDefault(){}});
+  await flush();
+  assert.equal(queries[1].body.mode, "queue");
+  queries[1].resolve(response({id:queries[1].body.requestId}));
+  await flush();
+  queries[2].resolve(busy);
+  await flush();
+  element("question").value = "change direction";
+  element("steer").onclick();
+  await flush();
+  const steered = queries[3];
+  assert.equal(steered.body.mode, "steer");
+  steered.resolve(response({error:"disconnected"},502));
+  await flush();
+  queries[4].resolve(busy);
+  await flush();
+  element("compose").onsubmit({preventDefault(){}});
+  await flush();
+  assert.deepEqual(queries[5].body, steered.body);
+});

@@ -1,0 +1,131 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
+)
+
+// A retry with the same device-scoped request ID recovers the original session.
+// Keep its row visible while the adapter waits for the first prompt to be saved.
+type creation struct {
+	sent    bool
+	lease   string
+	project string
+	row     history.Session
+	until   time.Time
+}
+
+func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
+	var b struct{ RequestID string }
+	if !body(w, r, &b) {
+		return
+	}
+	if !requestKey.MatchString(b.RequestID) {
+		problem(w, 400, "缺少有效的创建编号")
+		return
+	}
+	project := r.PathValue("id")
+	s.writeMu.Lock()
+	d, ok := s.authorized(w, r)
+	if !ok {
+		s.writeMu.Unlock()
+		return
+	}
+	key := d.ID + "/" + b.RequestID
+	now := time.Now()
+	for k, c := range s.creates {
+		if now.After(c.until) && s.writers[c.row.ID] == nil {
+			delete(s.creates, k)
+		}
+	}
+	if c := s.creates[key]; c != nil {
+		row := c.row
+		s.writeMu.Unlock()
+		if c.project != project || row.ID == "" {
+			problem(w, 409, "创建请求正在处理或编号冲突")
+			return
+		}
+		send(w, 200, row)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		s.writeMu.Unlock()
+		problem(w, 503, "主机正在处理其他请求，请稍后重试")
+		return
+	}
+	record := &creation{project: project, until: now.Add(15 * time.Minute)}
+	s.creates[key] = record
+	s.writeMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(75*time.Second, cancel)
+	id, client, err := s.archive.NewWriter(ctx, project)
+	timer.Stop()
+	s.writeMu.Lock()
+	fresh, allowed := s.authorized(w, r)
+	if err != nil || !allowed || ctx.Err() != nil || fresh.ID != d.ID || fresh.Grant != d.Grant {
+		delete(s.creates, key)
+		s.writeMu.Unlock()
+		cancel()
+		if client != nil {
+			client.Close()
+		}
+		if allowed {
+			if errors.Is(err, history.ErrMissingProject) {
+				problem(w, 404, "找不到该项目")
+			} else {
+				problem(w, 502, "Codex 创建会话失败，请重试")
+			}
+		}
+		return
+	}
+	row := history.Session{ID: id, Project: project, Title: "新会话", Updated: time.Now().UTC().Format(time.RFC3339Nano)}
+	box, err := s.loadOutbox(id, d)
+	if err != nil {
+		delete(s.creates, key)
+		s.writeMu.Unlock()
+		cancel()
+		client.Close()
+		problem(w, 500, "无法打开待发送消息")
+		return
+	}
+	record.row = row
+	v := &writeSession{box: box, owner: d.ID, lease: secret(18), client: client, cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: fresh.Until}
+	record.lease = v.lease
+	s.writers[id] = v
+	s.writeMu.Unlock()
+	go s.watchWriter(id, v)
+	send(w, 201, row)
+}
+
+func (s *Server) newSessionState(id string) (known, empty bool) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	for _, c := range s.creates {
+		if c.row.ID == id {
+			v := s.writers[id]
+			return v != nil || time.Now().Before(c.until), v != nil && v.lease == c.lease && !c.sent && v.lastKey == ""
+		}
+	}
+	return false, false
+}
+
+func (s *Server) includeNewRows(rows []history.Session, project string, cat *history.Catalog) []history.Session {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	for _, c := range s.creates {
+		if (project == "" || c.project == project) && c.row.ID != "" && (s.writers[c.row.ID] != nil || (c.sent && time.Now().Before(c.until))) {
+			if _, listed := cat.Sessions[c.row.ID]; !listed {
+				rows = append(rows, c.row)
+			}
+		}
+	}
+	return rows
+}
