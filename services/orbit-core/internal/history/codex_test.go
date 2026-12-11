@@ -2,8 +2,37 @@ package history
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestProjectlessWorkspaces(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	if len(projectlessWorkspaces()) != 0 {
+		t.Fatal("CLI-only home should keep every workspace")
+	}
+	scratch := filepath.Join(home, "2026-10-12", "scratch")
+	adopted := filepath.Join(home, "2026-10-12", "adopted")
+	state, err := json.Marshal(map[string]any{
+		"electron-owner-value:thread-projectless-output-directories:account": map[string]string{
+			"thread1": filepath.Join(scratch, "outputs"),
+			"thread2": filepath.Join(adopted, "outputs"),
+		},
+		"local-projects": map[string]any{"project": map[string]any{"rootPaths": []string{adopted}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), state, 0600); err != nil {
+		t.Fatal(err)
+	}
+	hidden := projectlessWorkspaces()
+	if len(hidden) != 1 || !hidden[projectPathKey(scratch)] {
+		t.Fatalf("unexpected hidden workspaces: %v", hidden)
+	}
+}
 
 func TestTranscript(t *testing.T) {
 	tr := transcript{positions: map[string]int{}}
@@ -18,7 +47,7 @@ func TestTranscript(t *testing.T) {
 	update("root", "agent_message_chunk", "b", block("partial"))
 	update("root", "agent_message", "b", []any{block("answer")})
 	update("root", "agent_message_chunk", "b", block("!"))
-	if tr.err != nil || len(tr.messages) != 2 || tr.messages[0] != (Message{"user", "question"}) || tr.messages[1] != (Message{"assistant", "answer!"}) {
+	if tr.err != nil || len(tr.messages) != 2 || tr.messages[0] != (Change{Message{"user", "question"}, "a", true}) || tr.messages[1] != (Change{Message{"assistant", "answer!"}, "b", false}) {
 		t.Fatalf("bad transcript: %#v", tr.messages)
 	}
 }

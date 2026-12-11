@@ -15,9 +15,12 @@ if (!(Test-Path -LiteralPath $Node)) { $Node = (Get-Command node.exe).Source }
 if (!(Test-Path -LiteralPath $Adapter)) { throw '找不到 codex-acp 2.13.0，请通过 -Adapter 指定其 dist/index.js。' }
 if (!$env:CODEX_PATH) {
     $codex = (Get-Command codex.exe -ErrorAction SilentlyContinue).Source
-    if (!$codex) {
-        $codex = (Get-ChildItem "$env:LOCALAPPDATA/OpenAI/Codex/bin/*/codex.exe" -File |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+    $desktopBin = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
+    # The desktop PATH entry can retain an old executable after an update.
+    if (!$codex -or $codex -eq (Join-Path $desktopBin 'codex.exe')) {
+        $versioned = Get-ChildItem "$desktopBin/*/codex.exe" -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($versioned) { $codex = $versioned.FullName }
     }
     if (!$codex) { throw '请设置 CODEX_PATH 为本机 codex.exe 的路径。' }
     $env:CODEX_PATH = $codex

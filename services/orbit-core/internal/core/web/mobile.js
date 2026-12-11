@@ -6,15 +6,16 @@ if (initial) history.replaceState(null, "", location.pathname);
 let invite = initial;
 let generation = 0;
 let paired = false;
-async function api(path, data) {
-  const res = await fetch(path, data === undefined ? {} : {
-    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(data)
+let follow = null;
+async function api(path, data, signal) {
+  const res = await fetch(path, data === undefined ? {signal} : {
+    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(data), signal
   });
   const result = await res.json();
   if (!res.ok) throw Object.assign(new Error(result.error || "请求失败"), {status:res.status});
   return result;
 }
-function show(text) { el("status").textContent = text; }
+function show(text) { if (el("status").textContent !== text) el("status").textContent = text; }
 function node(tag, text) { const n = document.createElement(tag); n.textContent = text; return n; }
 function row(title, detail, hash) {
   const a = document.createElement("a");
@@ -53,6 +54,7 @@ async function start() {
   } catch(err) {
     if(err.status!==401){fail(err);return}
     paired=false; content.replaceChildren();el("heading").textContent="连接到电脑";el("back").hidden=true;
+    document.querySelector(".mode").textContent="只读工作区";
     const saved=sessionStorage.getItem("orbit-request");
     if (saved && !invite) {
       const r=JSON.parse(saved);
@@ -62,32 +64,128 @@ async function start() {
     show(invite ? "输入设备名称，随后在电脑上确认。" : "请在电脑上打开 Orbit 设备管理页，生成二维码并用手机扫描。");
   }
 }
+
+function pauseFollow() {
+  if (!follow) return;
+  clearTimeout(follow.timer);
+  if (follow.request) follow.request.abort();
+  follow.request = null;
+}
+
+function applyBatch(view, batch) {
+  const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 80;
+  const first = !view.loaded;
+  if (batch.reset) {
+    content.replaceChildren();
+    view.articles.clear();
+  }
+  for (const change of batch.changes) {
+    let article = view.articles.get(change.id);
+    if (!article) {
+      article = document.createElement("article");
+      article.className = "message " + change.role;
+      article.append(node("small", change.role === "user" ? "你" : "Codex"), document.createTextNode(""));
+      content.append(article);
+      view.articles.set(change.id, article);
+    }
+    const body = article.lastChild;
+    if (change.append) body.appendData(change.text);
+    else body.data = change.text;
+    article.hidden = !body.length;
+  }
+  view.loaded = true;
+  view.cursor = batch.cursor;
+  if (batch.changes.length && (first || nearBottom)) window.scrollTo(0, document.documentElement.scrollHeight);
+}
+
+async function syncFollow() {
+  const view = follow;
+  if (!view || view.request || document.hidden) return;
+  clearTimeout(view.timer);
+  if (!navigator.onLine) {
+    show("网络已断开，联网后自动补齐。");
+    return;
+  }
+  const request = new AbortController();
+  view.request = request;
+  const timeout = setTimeout(() => request.abort(), 110000);
+  try {
+    const batch = await api(view.path, {cursor: view.cursor}, request.signal);
+    if (view !== follow || view.request !== request) return;
+    applyBatch(view, batch);
+    show("跟读中 · 自动显示电脑已保存的消息");
+    view.delay = 3000;
+  } catch (err) {
+    if (view !== follow || view.request !== request) return;
+    if (err.status === 401) {
+      follow = null;
+      paired = false;
+      content.replaceChildren();
+      await start();
+      return;
+    }
+    if (err.status === 404) {
+      follow = null;
+      content.replaceChildren();
+      fail(err);
+      return;
+    }
+    show("同步中断，正在重试。连接恢复后会自动补齐。");
+    view.delay = Math.min(view.delay * 2, 15000);
+  } finally {
+    clearTimeout(timeout);
+    if (view === follow && view.request === request) {
+      view.request = null;
+      view.timer = setTimeout(syncFollow, view.delay);
+    }
+  }
+}
+
+function wakeFollow() {
+  if (!follow) return;
+  if (document.hidden || !navigator.onLine) {
+    pauseFollow();
+    if (!navigator.onLine) show("网络已断开，联网后自动补齐。");
+  } else {
+    syncFollow();
+  }
+}
+
 async function browse() {
+  pauseFollow();
+  follow = null;
   const seq=++generation;
   const [project,session]=location.hash.slice(1).split("/").map(x=>x||"");
   el("back").hidden=!project; el("retry").hidden=true;content.replaceChildren();
   el("heading").textContent=session?"聊天记录":project?"会话":"项目";
   show("正在从本机 Codex 读取…");
   try {
-    const path=session?"/v1/sessions/"+session+"/events":project?"/v1/projects/"+project+"/sessions":"/v1/projects";
+    if (session) {
+      follow = {path: "/v1/sessions/"+session+"/updates", cursor: "", articles: new Map(),
+        loaded: false, delay: 3000, timer: null, request: null};
+      await syncFollow();
+      return;
+    }
+    const path=project?"/v1/projects/"+project+"/sessions":"/v1/projects";
     const rows=await api(path);
     if(seq!==generation)return;
     const frag=document.createDocumentFragment();
     for(const item of rows) {
-      if(session){
-        const article=document.createElement("article");article.className="message "+item.role;
-        article.append(node("small",item.role==="user"?"你":"Codex"),document.createTextNode(item.text));
-        frag.append(article);
-      } else if(project){
+      if(project){
         const when=new Date(item.updatedAt);
         frag.append(row(item.title,Number.isNaN(when.getTime())?"":when.toLocaleString(),"#"+project+"/"+encodeURIComponent(item.id)));
       } else frag.append(row(item.name,item.count+" 个会话 · "+item.path,"#"+encodeURIComponent(item.id)));
     }
     content.replaceChildren(frag);
-    show(session ? rows.length+" 条文字消息，按时间顺序显示。" : project ? rows.length+" 个 Codex 会话" : rows.length+" 个项目");
+    show(project ? rows.length+" 个 Codex 会话" : rows.length+" 个项目");
   } catch(err){if(seq!==generation)return;if(err.status===401){await start();return}fail(err)}
 }
 el("back").onclick=()=>{const [p,s]=location.hash.slice(1).split("/");location.hash=s?p:""};
 el("retry").onclick=start;
 window.addEventListener("hashchange",()=>{if(paired)browse()});
+document.addEventListener("visibilitychange", wakeFollow);
+window.addEventListener("pagehide", pauseFollow);
+window.addEventListener("pageshow", wakeFollow);
+window.addEventListener("online", wakeFollow);
+window.addEventListener("offline", wakeFollow);
 start();

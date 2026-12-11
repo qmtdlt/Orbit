@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+var ErrInvalidCursor = errors.New("invalid session read cursor")
+
 type frame struct {
 	Version string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -20,7 +22,8 @@ type frame struct {
 	Params  json.RawMessage `json:"params"`
 	Result  json.RawMessage `json:"result"`
 	Error   *struct {
-		Code int `json:"code"`
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
 	} `json:"error"`
 }
 
@@ -106,6 +109,10 @@ func (c *Client) Call(method string, params any, result any, notify func(string,
 			return errors.New("unexpected response id")
 		}
 		if f.Error != nil {
+			var detail struct{ Reason string }
+			if f.Error.Code == -32602 && json.Unmarshal(f.Error.Data, &detail) == nil && detail.Reason == "invalid_cursor" {
+				return ErrInvalidCursor
+			}
 			return fmt.Errorf("RPC error %d", f.Error.Code)
 		}
 		if len(f.Result) == 0 || f.Result[0] != '{' || json.Unmarshal(f.Result, result) != nil {

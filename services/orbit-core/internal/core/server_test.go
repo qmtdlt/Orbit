@@ -35,6 +35,12 @@ func TestPairingBoundary(t *testing.T) {
 			t.Fatalf("unpaired %s: %d", p, w.Code)
 		}
 	}
+	updates := func(cookie string) int {
+		return call(s.Public(), "POST", origin+"/v1/sessions/s/updates", origin, cookie, map[string]string{"cursor": "previous"}).Code
+	}
+	if updates("") != 401 {
+		t.Fatal("unpaired device could poll for updates")
+	}
 	if w := call(s.Admin(), "POST", "http://"+local+"/invite", "https://unrelated.example", "", nil); w.Code != 403 {
 		t.Fatal("admin accepted cross-origin post")
 	}
@@ -83,5 +89,8 @@ func TestPairingBoundary(t *testing.T) {
 	}
 	if w = call(s.Public(), "GET", origin+"/v1/host", "", cookies[0].Value, nil); w.Code != 401 {
 		t.Fatal("revoked device still authorized")
+	}
+	if updates(cookies[0].Value) != 401 {
+		t.Fatal("revoked device could continue polling")
 	}
 }

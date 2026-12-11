@@ -26,6 +26,7 @@ const cookieName = "__Host-orbit-device"
 type Archive interface {
 	Catalog(context.Context) (*history.Catalog, error)
 	Read(context.Context, string) ([]history.Message, error)
+	Follow(context.Context, string, string) (history.Batch, error)
 }
 type Server struct {
 	archive   Archive
@@ -56,7 +57,10 @@ func problem(w http.ResponseWriter, status int, msg string) {
 	send(w, status, map[string]string{"error": msg})
 }
 func body(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	return readBody(w, r, v, 4096)
+}
+func readBody(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
@@ -176,6 +180,7 @@ func (s *Server) Public() http.Handler {
 	api.HandleFunc("GET /v1/projects", s.library)
 	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
 	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)
+	api.HandleFunc("POST /v1/sessions/{sid}/updates", s.library)
 	m.Handle("/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || !s.p.valid(c.Value) {
@@ -204,6 +209,25 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	if id := r.PathValue("sid"); id != "" {
 		if _, ok := cat.Sessions[id]; !ok {
 			problem(w, 404, "找不到该会话")
+			return
+		}
+		if r.Method == http.MethodPost {
+			var request struct{ Cursor string }
+			if !readBody(w, r, &request, 1<<20) {
+				return
+			}
+			batch, err := s.archive.Follow(ctx, id, request.Cursor)
+			if err != nil {
+				problem(w, 502, "Codex 消息同步失败")
+				return
+			}
+			// A device may have been revoked while the adapter was reading.
+			device, _ := r.Cookie(cookieName)
+			if !s.p.valid(device.Value) {
+				problem(w, 401, "请重新配对这台设备")
+				return
+			}
+			send(w, 200, batch)
 			return
 		}
 		msgs, err := s.archive.Read(ctx, id)

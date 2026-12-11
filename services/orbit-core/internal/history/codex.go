@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +42,8 @@ type Reader struct {
 	mu      sync.Mutex
 	catalog *Catalog
 	expires time.Time
+	idleMu  sync.Mutex
+	idle    *readAdapter
 }
 
 func (r *Reader) open(ctx context.Context) (*acp.Client, error) {
@@ -57,7 +58,8 @@ func (r *Reader) open(ctx context.Context) (*acp.Client, error) {
 		} `json:"_meta"`
 		Caps struct{ Session json.RawMessage } `json:"capabilities"`
 	}
-	err = c.Call("initialize", map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "orbit-core", "version": "0.1.0"}, "capabilities": map[string]any{}}, &hello, nil)
+	caps := map[string]any{"session": map[string]any{"cursors": struct{}{}}}
+	err = c.Call("initialize", map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "orbit-core", "version": "0.1.0"}, "capabilities": caps}, &hello, nil)
 	if err == nil && (hello.Protocol != 2 || !hello.Meta.Read.Supported || len(hello.Caps.Session) == 0) {
 		err = errors.New("Codex adapter does not advertise ACP v2 session/read")
 	}
@@ -80,15 +82,16 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 	defer c.Close()
 	catalog := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
 	projects := map[string]Project{}
+	hidden := projectlessWorkspaces()
 	err = c.ListSessions("", func(page []acp.SessionInfo) {
 		for _, row := range page {
 			if _, seen := catalog.Sessions[row.ID]; seen {
 				continue
 			}
 			path := filepath.Clean(row.Cwd)
-			canonical := path
-			if runtime.GOOS == "windows" {
-				canonical = strings.ToLower(strings.TrimPrefix(path, `\\?\`))
+			canonical := projectPathKey(path)
+			if hidden[canonical] {
+				continue
 			}
 			hash := sha256.Sum256([]byte(canonical))
 			id := fmt.Sprintf("%x", hash[:12])
@@ -117,8 +120,22 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 	return catalog, nil
 }
 
+// Each change combines updates for one message within one successful read.
+// Append is true only if no snapshot for that ID occurred in this batch.
+type Change struct {
+	Message
+	ID     string `json:"id"`
+	Append bool   `json:"append,omitempty"`
+}
+
+type Batch struct {
+	Reset   bool     `json:"reset"`
+	Cursor  string   `json:"cursor"`
+	Changes []Change `json:"changes"`
+}
+
 type transcript struct {
-	messages  []Message
+	messages  []Change
 	positions map[string]int
 	size      int
 	err       error
@@ -180,10 +197,11 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		}
 		i = len(t.messages)
 		t.positions[u.ID] = i
-		t.messages = append(t.messages, Message{Role: role})
+		t.messages = append(t.messages, Change{Message: Message{Role: role}, ID: u.ID, Append: chunk})
 	}
 	msg := &t.messages[i]
 	if !chunk {
+		msg.Append = false
 		t.size -= len(msg.Text)
 		msg.Text = ""
 	}
@@ -201,7 +219,7 @@ func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {
 		return nil, err
 	}
 	defer c.Close()
-	t := transcript{positions: map[string]int{}, messages: []Message{}}
+	t := transcript{positions: map[string]int{}}
 	err = c.Call("_session/read", map[string]string{"sessionId": id}, &struct{}{}, func(m string, p json.RawMessage) { t.observe(id, m, p) })
 	if err != nil {
 		return nil, err
@@ -209,10 +227,10 @@ func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {
 	if t.err != nil {
 		return nil, t.err
 	}
-	out := t.messages[:0]
+	out := make([]Message, 0, len(t.messages))
 	for _, m := range t.messages {
 		if m.Text != "" {
-			out = append(out, m)
+			out = append(out, m.Message)
 		}
 	}
 	return out, nil
