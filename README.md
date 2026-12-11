@@ -4,19 +4,15 @@
 
 Orbit 意为「轨道」。在 Orbit 里，主力电脑保存代码、运行 AI Agent，并维持开发会话。你可以在桌面发起任务，再用手机或平板接着查看结果。
 
-## 产品规划
+## 架构与文档
 
-| 组件 | 职责 |
-| --- | --- |
-| Orbit Core | 运行在主力电脑上的 Go 后台，负责工作空间、Agent 进程和会话事件。 |
-| Orbit Desktop | 基于 Tauri 2、Vue 3 和 TypeScript 的桌面客户端。 |
-| Orbit Mobile | 面向 iPhone 和 iPad 的 SwiftUI 客户端。 |
-| Orbit Relay | 规划中的网络中继服务。 |
+Orbit Core 在主机上托管会话。Orbit Desktop（Windows、macOS）和 Orbit Mobile（iOS、iPadOS、Android）通过 Orbit API 连接同一个 Core。首版使用局域网或私有 VPN，Orbit Relay 是后续可选的中继服务。
 
-项目处于架构设计阶段。[初版架构方案](docs/AcpGateway_Architecture.html) 保留了早期工程名 AcpGateway，可用浏览器打开阅读。
+- [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
+- [Orbit 架构方案](docs/architecture/orbit-architecture.html)包含架构图、Core 模块职责、协议、恢复策略、验收目标和开发阶段。可从本地或 Codespaces 下载后用浏览器阅读。
 
 ## 云端开发
 
-[在 GitHub Codespaces 中打开 Orbit](https://codespaces.new/qmtdlt/Orbit?quickstart=1)。选择 `main` 分支后创建工作区。云端 Linux 容器用于开发 Orbit 本身，可以从 Orbit Core 和共享前端代码开始。iOS 模拟器和签名构建需要 macOS 与 Xcode。
+[在 GitHub Codespaces 中打开 Orbit](https://codespaces.new/qmtdlt/Orbit?quickstart=1)。选择 `main` 分支后创建工作区。项目处于设计阶段，第一项工程验证是用 Orbit ACP Probe 在已有 Agent 登录和历史会话的主机上测试恢复能力。云端 Linux 容器适合开发 Go 后台、渲染包及契约测试。iOS 模拟器和签名构建需要 macOS 与 Xcode。
 
 提交后将改动推送到 GitHub。下次换设备时，从[我的 Codespaces](https://github.com/codespaces) 打开已有工作区，即可接着开发。
