@@ -33,7 +33,13 @@ $probe = "$env:TEMP/orbit-acp-probe.exe"
 $toolsDir = Join-Path $env:LOCALAPPDATA 'Orbit/dev-tools/codex-acp-2.13.0'
 npm install --prefix $toolsDir @agentclientprotocol/codex-acp@2.13.0
 $adapter = Join-Path $toolsDir 'node_modules/@agentclientprotocol/codex-acp/dist/index.js'
-$env:CODEX_PATH = (Get-Command codex.exe).Source
+$codex = (Get-Command codex.exe -ErrorAction SilentlyContinue).Source
+if (!$codex) {
+    $codex = (Get-ChildItem "$env:LOCALAPPDATA/OpenAI/Codex/bin/*/codex.exe" -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+}
+if (!$codex) { throw '请将 $codex 设为要验证的 codex.exe 的完整路径' }
+$env:CODEX_PATH = $codex
 $node = "$env:USERPROFILE/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe"
 if (!(Test-Path $node)) { $node = (Get-Command node.exe).Source }  # 其他主机使用 Node.js 24
 & $probe -candidates -- $node $adapter
@@ -50,3 +56,5 @@ if (!(Test-Path $node)) { $node = (Get-Command node.exe).Source }  # 其他主�
 ```
 
 如已有从官方客户端取得的原始 ID，可将其放入当前进程的 `ORBIT_SESSION_ID`，用 `-known-id -cwd <原目录>` 单测恢复。这个模式跳过列表，结果应单独记录。原始 ID、路径、标题、选择键和回放正文均未写入本报告。
+
+看结果时，`restore = not_attempted` 表示只查了列表。对本次有消息的历史样本，`restore = accepted` 且 `targetMessageUpdates > 0` 表示 Agent 已打开所选会话并回放消息。探针只统计回放，不会向历史会话发送新指令。

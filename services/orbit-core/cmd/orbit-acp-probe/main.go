@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
@@ -264,7 +265,13 @@ func main() {
 	flag.IntVar(&o.version, "protocol", 2, "highest ACP major to request (1 or 2)")
 	flag.StringVar(&o.cwd, "cwd", "", "filter by original project directory")
 	flag.BoolVar(&o.candidates, "candidates", false, "include local selection keys, timestamps and directory availability")
-	flag.StringVar(&o.restoreKey, "restore", "", "restore one explicitly selected candidate key")
+	flag.Func("restore", "restore one explicitly selected candidate key", func(value string) error {
+		o.restoreKey = strings.TrimSpace(value)
+		if o.restoreKey == "" {
+			return errors.New("copy a key from the -candidates list")
+		}
+		return nil
+	})
 	flag.BoolVar(&known, "known-id", false, "use ORBIT_SESSION_ID and -cwd directly, skipping discovery")
 	timeout := flag.Duration("timeout", 90*time.Second, "deadline for the complete run")
 	flag.Usage = func() {
