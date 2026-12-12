@@ -18,6 +18,7 @@ func TestAgentsCatalogIsolation(t *testing.T) {
 	t.Setenv("ORBIT_TEST_CATALOG_ROOT", root)
 	t.Setenv("CODEX_HOME", root)
 	agents := NewAgents(&Reader{Command: cmd}, "")
+	t.Cleanup(func() { closeTestReaders(agents.primary) })
 	agents.agy.Command = cmd
 	store, err := LoadProjectStore(filepath.Join(root, "projects.json"))
 	if err != nil {
@@ -115,6 +116,8 @@ func TestCatalogAdapter(t *testing.T) {
 					acp.SessionInfo{ID: "second", Cwd: filepath.Join(root, "shared")})
 			}
 			result = map[string]any{"sessions": rows}
+		case "_session/read":
+			result = map[string]any{"cursorId": "next"}
 		default:
 			t.Fatalf("unexpected method %q", req.Method)
 		}

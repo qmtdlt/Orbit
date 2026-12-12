@@ -64,9 +64,10 @@ extension Connection {
         if !force, let cachedLibrary, let libraryUpdated, Date().timeIntervalSince(libraryUpdated) < 30 {
             return cachedLibrary
         }
+        let generation = refreshGeneration
         let task = Task { try await self.fetchLibrary(force: force, info: info) }
         libraryRequest = task
-        defer { libraryRequest = nil }
+        defer { if generation == refreshGeneration { libraryRequest = nil } }
         return try await task.value
     }
 
@@ -139,27 +140,52 @@ extension Connection {
 }
 
 @MainActor @Observable final class LibraryResults {
-    private(set) var errors: [UUID: String] = [:]
+    struct Issue: Identifiable {
+        let id = UUID()
+        let message: String
+        let retryDelay: Int?
+    }
+
+    private(set) var errors: [UUID: Issue] = [:]
     private(set) var pending = Set<UUID>()
-    private var generation = UUID()
+    @ObservationIgnored private var attempts: [UUID: UUID] = [:]
 
     func load(_ devices: [Connection], force: Bool = false) async {
-        let current = UUID()
-        generation = current
-        pending = Set(devices.map(\.id))
-        errors = [:]
+        let active = Set(devices.map(\.id))
+        pending.formIntersection(active)
+        errors = errors.filter { active.contains($0.key) }
+        attempts = attempts.filter { active.contains($0.key) }
         await withTaskGroup(of: Void.self) { group in
             for device in devices {
-                group.addTask { @MainActor [self] in
-                    do {
-                        _ = try await device.library(force: force)
-                        guard !Task.isCancelled, generation == current else { return }
-                    } catch {
-                        guard !Task.isCancelled, generation == current else { return }
-                        errors[device.id] = error.localizedDescription
-                    }
-                    pending.remove(device.id)
-                }
+                group.addTask { @MainActor [self] in await load(device, force: force) }
+            }
+        }
+    }
+
+    func load(_ device: Connection, force: Bool, retrying issue: Issue? = nil) async {
+        let id = device.id
+        guard device.isPaired, !Task.isCancelled else { return }
+        if let issue {
+            guard errors[id]?.id == issue.id else { return }
+        } else {
+            if force && (errors[id]?.retryDelay != nil || device.refreshInFlight) { device.reconnect() }
+            pending.insert(id)
+            errors[id] = nil
+        }
+        let attempt = UUID()
+        attempts[id] = attempt
+        defer { if attempts[id] == attempt { pending.remove(id) } }
+        do {
+            _ = try await device.library(force: force)
+            guard !Task.isCancelled, attempts[id] == attempt else { return }
+            errors[id] = nil
+        } catch {
+            guard !Task.isCancelled, attempts[id] == attempt, device.isPaired else { return }
+            if let failure = error as? URLError {
+                let delay = min(30, (issue?.retryDelay ?? 2) * 2)
+                errors[id] = Issue(message: OrbitHTTP.connectionMessage(failure), retryDelay: delay)
+            } else if !(error is CancellationError) {
+                errors[id] = Issue(message: error.localizedDescription, retryDelay: nil)
             }
         }
     }

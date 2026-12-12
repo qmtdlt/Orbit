@@ -29,7 +29,13 @@
 .\services\orbit-core\Start-Orbit.ps1
 ```
 
-保留该窗口，按 Ctrl+C 停止。脚本使用私网 Tailscale Serve 的 8443 端口，代理到本机 `127.0.0.1:47821`。PC 管理台使用独立监听器 `127.0.0.1:47822`。前台 Serve 进程结束后，属于它的映射随之移除。手机端无须安装 Orbit 客户端。Tailscale HTTPS 与 MagicDNS 应已在 tailnet 开启，首次申请证书可能需要等待。[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+保留该窗口，按 Ctrl+C 停止。升级时先在原窗口按 Ctrl+C，等脚本退出后再替换文件、启动新版。单独结束 Core 可能触发自动重启。使用解压包时，在包目录运行 `.\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe`。
+
+手机默认通过 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) 的 HTTPS 端口 8443 访问 `127.0.0.1:47821`，电脑管理页独立使用 `127.0.0.1:47822`。请先在 tailnet 开启 HTTPS 与 MagicDNS，首次申请证书可能需要等待。脚本只管理本次启动的进程，前台 Serve 退出时对应的映射随之移除。
+
+Serve 进程退出时，脚本只重启转发，Core 和正在执行的会话继续运行。Core 异常退出时，脚本会先停止原转发，再重启 Core 和转发。两者分别按 1、2、4、8、16 秒的间隔最多重试 5 次，连续运行 60 秒后重置计数。转发重试耗尽时，脚本保留 Core 并显示警告。检查 Tailscale 后按 Ctrl+C 再启动。脚本仅监控进程退出，不能检测进程仍在运行时的 TLS 故障。
+
+如果 IIS 等本机服务也监听 8443，脚本会提示风险并保留默认端口。仅凭端口相同无法判断手机拿到的证书。若要隔离排查，可停止旧脚本，用 `.\services\orbit-core\Start-Orbit.ps1 -HttpsPort 9443` 选择空闲端口。范围为 1 至 65535，排除本机后端的 47821 和 47822。脚本拒绝占用已有 Tailscale Serve 映射，也拒绝使用已被本机监听的非默认端口。**改端口会改变手机访问地址**，需要重新扫码配对，以后启动时也要传入相同端口。默认启动不改变现有配对。
 
 其他 Windows 主机可用 `-Go`、`-Node`、`-Adapter` 指定可执行文件和适配器入口，使用 `CODEX_PATH` 指向已登录的 Codex。适配器安装方法见 [P0 记录](../validation/orbit-acp-compatibility.md)。开发时在 `services/orbit-core/` 运行 `go test ./...`。
 
@@ -49,6 +55,8 @@
 前台页面每次同步成功后等 3 秒再读。锁屏或进入后台时暂停，回到前台或重新联网时立即补读。临时读取失败后自动重试，间隔最长 15 秒。游标失效时 Core 从头重读，确认成功后才让页面替换内容。浏览器回收页面后也会从头读取。
 
 Core 分页枚举 ACP 会话，用 Codex 适配器的 `_session/read` 预览已存历史。查询不会发送 prompt 或获取 Codex 写入锁。网页展示用户和助手的文本，工具调用、推理、图片和子会话事件不进入该数组。项目索引在内存缓存 30 秒，聊天正文按请求读取，不写入 Orbit 缓存。每次历史读取有超时与容量上限，失败时界面提示重试。[Codex ACP 只读接口](https://github.com/agentclientprotocol/codex-acp/blob/v2.13.0/docs/session-read.md)
+
+Codex 目录刷新和历史跟读分别保留一个可复用的只读适配器，空闲 5 分钟后释放。首次访问或长时间闲置后需要重新启动适配器。复用时若适配器进程已退出或通信协议出错，Core 用新进程重新读取一次。取消请求或遇到业务错误时不会走这条重试路径。
 
 浏览器通过 Tailscale Serve 的受信 HTTPS 证书核验主机，以短期一次性邀请、PC 确认和可撤销的 Secure/HttpOnly Cookie 授权设备。服务端在当前用户配置目录 `Orbit/paired-devices.json` 持久化凭据摘要及设备发送权限，凭据有效期为 30 天。电脑管理页通过本机接口 `POST /prompt-permission` 提交设备 `id` 和布尔字段 `allow`。手机从跟读响应的 `writer` 字段获取自己的接手状态。[接手与发送接口](../../packages/orbit-contracts/openapi/mobile-handoff.yaml) · [请求样例](../../packages/orbit-contracts/fixtures/mobile-handoff.json)
 

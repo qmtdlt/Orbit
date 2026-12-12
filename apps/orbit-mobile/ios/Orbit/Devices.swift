@@ -118,7 +118,7 @@ struct DevicesView: View {
                     }
                 }
             } else if libraries.errors[core.id] != nil {
-                Button("重试") { Task { await libraries.load(store.devices, force: true) } }
+                Button("重试") { Task { await libraries.load(core, force: true) } }
                     .frame(minHeight: 44)
             } else {
                 ProgressView().accessibilityLabel("正在读取可用应用")
@@ -174,9 +174,14 @@ struct DevicesView: View {
                 Text("电脑上还没有项目或对话。").font(.callout).foregroundStyle(.secondary)
             }
             ForEach(store.devices) { device in
-                if let error = libraries.errors[device.id] {
-                    Button { Task { await libraries.load(store.devices, force: true) } } label: {
-                        Text("\(device.name) · \(error) · 重试").font(.callout)
+                if let issue = libraries.errors[device.id] {
+                    Button { Task { await libraries.load(device, force: true) } } label: {
+                        Text("\(device.name) · \(issue.message) · 重试").font(.callout)
+                    }
+                    .task(id: phase == .active ? issue.id : nil) {
+                        guard phase == .active, let seconds = issue.retryDelay else { return }
+                        do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                        await libraries.load(device, force: true, retrying: issue)
                     }
                 }
             }

@@ -198,6 +198,8 @@ private struct OutgoingMessage {
     var notice: String?
     var syncError: String?
     var streamError: String?
+    var syncDisconnected = false
+    var streamDisconnected = false
     private var cursor = ""
     private let sessionID: String
     private var restoredHistory = false
@@ -317,9 +319,12 @@ private struct OutgoingMessage {
                     notice = nil
                 }
                 syncError = nil
+                syncDisconnected = false
+                core.refreshHostAfterSync()
                 if saveHistory { await core.cache.save(history, cursor: cursor, for: sessionID) }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, core.isPaired else { return }
+                syncDisconnected = error is URLError
                 if let failure = error as? OrbitFailure {
                     syncError = failure.code == "core_busy" ? "电脑正忙，稍后自动重试。" : failure.message
                     if failure.status == 404 || failure.status == 401 {
@@ -330,18 +335,18 @@ private struct OutgoingMessage {
                         await core.cache.forgetTranscript(sessionID)
                         if failure.code == "session_missing" || failure.status == 401 { return }
                     }
-                } else if error is URLError {
-                    syncError = "到电脑的连接中断，正在重连。"
+                } else if let network = error as? URLError {
+                    syncError = OrbitHTTP.connectionMessage(network) + "正在重连。"
                 } else {
                     syncError = "无法读取同步结果。\(error.localizedDescription)"
                 }
             }
-            try? await Task.sleep(for: .seconds(syncError == nil ? 3 : 5))
+            try? await Task.sleep(for: .seconds(syncDisconnected ? 2 : (syncError == nil ? 3 : 5)))
         }
     }
     func stream(lease: String) async {
-        live = nil
-        turnStart = nil
+        // Keep the visible fragment and byte offset across reconnects. setWriter
+        // clears both when a different lease takes over.
         var version: UInt64 = 0
         while !Task.isCancelled && writer.lease == lease {
             do {
@@ -377,10 +382,18 @@ private struct OutgoingMessage {
                 }
                 version = event.version
                 streamError = nil
+                streamDisconnected = false
                 try await Task.sleep(for: .milliseconds(90))
             } catch {
-                guard !Task.isCancelled else { return }
-                streamError = (error as? OrbitFailure)?.message ?? "正在恢复实时连接"
+                guard !Task.isCancelled, core.isPaired, writer.lease == lease else { return }
+                streamDisconnected = error is URLError
+                if let network = error as? URLError {
+                    streamError = OrbitHTTP.connectionMessage(network) + "正在恢复实时回复。"
+                    // Reconfirm the current snapshot without waiting a full idle poll.
+                    version = 0
+                } else {
+                    streamError = (error as? OrbitFailure)?.message ?? "无法读取实时回复，正在重试。"
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -389,6 +402,7 @@ private struct OutgoingMessage {
         if writer.lease != next.lease {
             live = nil
             streamError = nil
+            streamDisconnected = false
             turnStart = nil
         }
         writer = next
@@ -639,10 +653,14 @@ struct ChatView: View {
                     return
                 }
             }
-            await chat.follow()
+        }
+        // Replacing the connection restarts only reads. Creating a session is
+        // a separate operation, with its own request ID and retry action.
+        .task(id: "\(phase == .active)-\(creationFields == nil)-\(chat.core.refreshGeneration)") {
+            if phase == .active, creationFields == nil { await chat.follow() }
         }
         .task(id: taking) { if taking { await chat.takeover(); taking = false } }
-        .task(id: "\(chat.writer.lease ?? "")-\(phase == .active)-\(chat.core.modern)") {
+        .task(id: "\(chat.writer.lease ?? "")-\(phase == .active)-\(chat.core.modern)-\(chat.core.refreshGeneration)") {
             if phase == .active, chat.core.modern, let lease = chat.writer.lease { await chat.stream(lease: lease) }
         }
         .sheet(isPresented: $showQueue) {
@@ -778,7 +796,14 @@ struct ChatView: View {
     @ViewBuilder private var controls: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let note = chat.notice ?? chat.syncError ?? chat.streamError {
-                Text(note).font(.footnote).foregroundStyle(.secondary)
+                HStack {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                    if chat.syncDisconnected || chat.streamDisconnected {
+                        Button("立即重连") { chat.core.reconnect() }
+                            .font(.footnote.weight(.semibold)).fixedSize()
+                            .frame(minHeight: 44)
+                    }
+                }
             }
             if !chat.permissions.isEmpty {
                 Button { composing = false; showPermissions = true } label: {

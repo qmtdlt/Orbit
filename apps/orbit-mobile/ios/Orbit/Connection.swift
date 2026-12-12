@@ -79,7 +79,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 enum OrbitHTTP {
-    private static let log = Logger(subsystem: "com.qmtdlt.OrbitMobile", category: "network")
+    static let log = Logger(subsystem: "com.qmtdlt.OrbitMobile", category: "network")
 
     // Route templates keep device addresses, session IDs and attachment IDs out of diagnostics.
     static func route(_ path: String) -> String {
@@ -89,21 +89,52 @@ enum OrbitHTTP {
         return parts.joined(separator: "/")
     }
 
-    private static let network: URLSession = {
+    static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.timeoutIntervalForRequest = 105
+        config.timeoutIntervalForResource = 150
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-    }()
+    }
+
+    private static let pairingSession = makeSession()
+
+    // Only these requests can be interrupted and replayed. A POST to the same
+    // project sessions URL as a GET creates a conversation.
+    static func readTimeout(_ path: String, body: [String: Any]?) -> TimeInterval? {
+        switch (route(path), body == nil) {
+        case ("v1/host", true): return 7
+        case ("v1/conversations", true), ("v1/projects", true), ("v1/projects/{id}/sessions", true): return 30
+        case ("v1/sessions/{id}/live", false): return 32 // Core waits up to 20s for a change.
+        case ("v1/sessions/{id}/updates", false):
+            return (body?["cursor"] as? String)?.isEmpty == false ? 15 : 45
+        default: return nil
+        }
+    }
+
+    static func connectionMessage(_ error: URLError) -> String {
+        switch error.code {
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot:
+            return "无法验证电脑的 HTTPS 证书（\(error.code.rawValue)），请检查 Tailscale 和电脑端口。"
+        case .secureConnectionFailed: return "与电脑建立 TLS 连接失败（\(error.code.rawValue)）。"
+        case .timedOut: return "等待电脑响应超时。"
+        case .notConnectedToInternet: return "当前网络不可用。"
+        default: return "到电脑的连接中断（\(error.code.rawValue)）。"
+        }
+    }
 
     static func pair<T: Decodable>(_ path: String, _ body: [String: Any], at origin: URL) async throws -> T {
         let (data, _) = try await fetch(path, body, at: origin, ticket: nil)
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    static func fetch(_ path: String, _ body: [String: Any]?, at origin: URL, ticket: String?) async throws -> (Data, HTTPURLResponse) {
+    static func fetch(_ path: String, _ body: [String: Any]?, at origin: URL, ticket: String?,
+                      session: URLSession? = nil, timeout: TimeInterval = 105) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
         var req = URLRequest(url: origin.appendingPathComponent(path))
+        req.timeoutInterval = timeout
         if let ticket {
             req.setValue("__Host-orbit-device=" + ticket, forHTTPHeaderField: "Cookie")
         }
@@ -118,12 +149,14 @@ enum OrbitHTTP {
         let route = route(path)
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await network.data(for: req)
+            try Task.checkCancellation()
+            (data, response) = try await (session ?? pairingSession).data(for: req)
         } catch {
             let failure = error as NSError
             if !Task.isCancelled && (error as? URLError)?.code != .cancelled {
                 let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
-                log.error("route=\(route, privacy: .public) duration_ms=\(ms) error=\(failure.domain, privacy: .public)/\(failure.code)")
+                let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError
+                log.error("route=\(route, privacy: .public) duration_ms=\(ms) error=\(failure.domain, privacy: .public)/\(failure.code, privacy: .public) cause=\(cause?.domain ?? "-", privacy: .public)/\(cause?.code ?? 0, privacy: .public)")
             }
             throw error
         }
@@ -138,6 +171,22 @@ enum OrbitHTTP {
             throw OrbitFailure(message: message, status: http.statusCode, code: detail?["code"])
         }
         return (data, http)
+    }
+}
+
+// A request retains its sessions while encoding its body and awaiting a response.
+// Retiring a generation must not invalidate a pending upload before data(for:) starts.
+private final class HostSessions {
+    let reads = OrbitHTTP.makeSession()
+    let transfers = OrbitHTTP.makeSession()
+
+    func cancelReads() {
+        reads.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+    }
+
+    deinit {
+        reads.finishTasksAndInvalidate()
+        transfers.finishTasksAndInvalidate()
     }
 }
 
@@ -253,6 +302,11 @@ struct PairedHost: Codable, Equatable {
     private(set) var hostInfo: [String: String] = [:]
     @ObservationIgnored private var hostUpdated: Date?
     @ObservationIgnored private var hostRequest: Task<[String: String], Error>?
+    // Keep polling separate from uploads and commands. A bad connection to one
+    // computer must not interrupt a send, or the connection to another computer.
+    @ObservationIgnored private var network = HostSessions()
+    @ObservationIgnored private var lastReset: TimeInterval?
+    private(set) var refreshGeneration = 0
     private(set) var agents: [ProjectAgent]?
     private(set) var modern = false
     private(set) var multiImage = false
@@ -270,26 +324,57 @@ struct PairedHost: Codable, Equatable {
     func discardCache() {
         libraryRequest?.cancel()
         hostRequest?.cancel()
+        network.cancelReads()
         cachedLibrary = nil
         Task { await cache.invalidate() }
+    }
+
+    var refreshInFlight: Bool { hostRequest != nil || libraryRequest != nil }
+
+    // Explicit retry must not join the very request the user is trying to escape.
+    func reconnect() {
+        guard isPaired else { return }
+        refreshGeneration += 1
+        libraryRequest?.cancel()
+        hostRequest?.cancel()
+        libraryRequest = nil
+        hostRequest = nil
+        replaceSessions()
+    }
+
+    private func replaceSessions() {
+        lastReset = ProcessInfo.processInfo.systemUptime
+        hostUpdated = nil
+        libraryUpdated = nil
+        network.cancelReads()
+        network = HostSessions()
+        OrbitHTTP.log.info("Recreated host network sessions")
     }
 
     func restoreAgents(_ names: [String]?) {
         if agents == nil, let names { agents = names.compactMap(ProjectAgent.init(rawValue:)) }
     }
 
+    func refreshHostAfterSync() {
+        // A cached chat may recover before the initial capability request.
+        guard hostUpdated == nil, hostRequest == nil, isPaired else { return }
+        Task { _ = try? await refreshHost() }
+    }
+
     @discardableResult
     func refreshHost(force: Bool = false) async throws -> [String: String] {
         if let hostRequest { return try await hostRequest.value }
         if !force, let hostUpdated, Date().timeIntervalSince(hostUpdated) < 30 { return hostInfo }
+        let generation = refreshGeneration
         let task = Task { try await self.loadHost() }
         hostRequest = task
-        defer { hostRequest = nil }
+        defer { if generation == refreshGeneration { hostRequest = nil } }
         return try await task.value
     }
 
     private func loadHost() async throws -> [String: String] {
         let info: [String: String] = try await request("v1/host")
+        try Task.checkCancellation()
         let reported = (info["agent"] ?? "").split(separator: "·").map { $0.trimmingCharacters(in: .whitespaces) }
         let known = ProjectAgent.allCases.filter { reported.contains($0.rawValue) }
         agents = known.isEmpty ? [.codex] : known
@@ -316,14 +401,51 @@ struct PairedHost: Codable, Equatable {
     }
 
     func fetch(_ path: String, _ body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
-        guard isPaired else { throw CancellationError() }
-        do {
-            let result = try await OrbitHTTP.fetch(path, body, at: record.credentials.origin, ticket: record.credentials.ticket)
-            guard isPaired else { throw CancellationError() }
-            return result
-        } catch let error as OrbitFailure {
-            if error.status == 401 { store?.remove(self, reason: "\(name) 需要重新配对。") }
-            throw error
+        let readTimeout = OrbitHTTP.readTimeout(path, body: body)
+        var timeout = readTimeout ?? 105
+        var retry = false
+        while true {
+            guard isPaired, !Task.isCancelled else { throw CancellationError() }
+            let current = network
+            defer { withExtendedLifetime(current) {} }
+            do {
+                let result = try await OrbitHTTP.fetch(path, body, at: record.credentials.origin,
+                                                       ticket: record.credentials.ticket,
+                                                       session: readTimeout == nil ? current.transfers : current.reads,
+                                                       timeout: timeout)
+                guard isPaired, !Task.isCancelled else { throw CancellationError() }
+                if readTimeout != nil, current !== network { throw URLError(.cancelled) }
+                return result
+            } catch let error as OrbitFailure {
+                if error.status == 401 {
+                    store?.remove(self, reason: "\(name) 需要重新配对。")
+                } else if readTimeout != nil, current !== network {
+                    // In particular, a late session_missing must not erase a new transcript.
+                    guard !retry else { throw URLError(.cancelled) }
+                    retry = true
+                    continue
+                }
+                throw error
+            } catch let error as URLError {
+                guard isPaired, !Task.isCancelled else { throw CancellationError() }
+                let stillCurrent = current === network
+                // A peer poll may already have replaced this session. Don't let
+                // its cancelled siblings tear down the replacement in turn.
+                if stillCurrent {
+                    guard error.code != .cancelled else { throw error }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if lastReset.map({ now - $0 >= 5 }) ?? true { replaceSessions() }
+                }
+                guard readTimeout != nil, !retry else { throw error }
+                retry = true
+                // An expired cursor can turn a small delta into a full replay.
+                // Give that one retry the Core's complete history-read budget.
+                if error.code == .timedOut, path.hasSuffix("/updates") {
+                    _ = try await refreshHost()
+                    timeout = 105
+                }
+                if stillCurrent { try await Task.sleep(for: .milliseconds(350)) }
+            }
         }
     }
 

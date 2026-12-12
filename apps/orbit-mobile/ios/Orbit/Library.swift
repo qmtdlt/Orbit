@@ -169,6 +169,8 @@ struct ProjectsView: View {
     }
 
     private func load(force: Bool = false) async {
+        if force && (error != nil || core.refreshInFlight) { core.reconnect() }
+        let generation = core.refreshGeneration
         await core.restoreLibrary()
         do {
             let info = try await core.refreshHost(force: force)
@@ -184,7 +186,10 @@ struct ProjectsView: View {
                 }
             }
             error = nil
-        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch {
+            guard !Task.isCancelled, generation == core.refreshGeneration else { return }
+            self.error = (error as? URLError).map(OrbitHTTP.connectionMessage) ?? error.localizedDescription
+        }
     }
 
     private func remove(_ project: Project) async {

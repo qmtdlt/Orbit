@@ -47,11 +47,12 @@ type Reader struct {
 	antigravity     bool
 	Media           media.Store
 	Command         []string
-	mu              sync.Mutex
+	gateOnce        sync.Once
+	gate            chan struct{}
 	catalog         atomic.Pointer[Catalog]
 	expires         time.Time
-	idleMu          sync.Mutex
-	idle            *readAdapter
+	listReader      adapterSlot
+	followReader    adapterSlot
 }
 
 type Writer interface {
@@ -91,10 +92,17 @@ func (r *Reader) NewWriter(ctx context.Context, projectID string) (string, Write
 	return "", nil, ErrMissingProject
 }
 
+// Serialize refreshes, but let disconnected callers leave the queue immediately.
+func (r *Reader) catalogGate() chan struct{} {
+	r.gateOnce.Do(func() { r.gate = make(chan struct{}, 1) })
+	return r.gate
+}
+
 func (r *Reader) invalidateCatalog() {
-	r.mu.Lock()
+	gate := r.catalogGate()
+	gate <- struct{}{}
 	r.expires = time.Time{}
-	r.mu.Unlock()
+	<-gate
 }
 
 // A successful listing publishes an immutable snapshot. A follow request for a
@@ -199,18 +207,36 @@ func (r *Reader) openAdapter(ctx context.Context, promptSuggestions bool) (*acp.
 	}
 	return c, nil
 }
+
 func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	gate := r.catalogGate()
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	saved, revision := r.Projects.snapshot()
 	if cat := r.catalog.Load(); cat != nil && revision == r.projectRevision && time.Now().Before(r.expires) {
 		return cat, nil
 	}
-	c, err := r.open(ctx)
+	catalog, err := withReader(ctx, r, &r.listReader, func(c *acp.Client) (*Catalog, error) {
+		return r.readCatalog(c, saved)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer c.Close()
+	r.projectRevision = revision
+	r.catalog.Store(catalog)
+	r.expires = time.Now().Add(30 * time.Second)
+	return catalog, nil
+}
+
+// Each attempt builds a new snapshot. Never merge pages from a failed listing.
+func (r *Reader) readCatalog(c *acp.Client, saved map[string]string) (*Catalog, error) {
 	catalog := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
 	projects := map[string]Project{}
 	var hidden map[string]bool
@@ -224,7 +250,7 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 			delete(hidden, projectPathKey(path))
 		}
 	}
-	err = c.ListSessions("", func(page []acp.SessionInfo) {
+	err := c.ListSessions("", func(page []acp.SessionInfo) {
 		for _, row := range page {
 			if _, seen := catalog.Sessions[row.ID]; seen {
 				continue
@@ -261,9 +287,6 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 		catalog.Projects = append(catalog.Projects, p)
 	}
 	sort.Slice(catalog.Projects, func(i, j int) bool { return catalog.Projects[i].Path < catalog.Projects[j].Path })
-	r.projectRevision = revision
-	r.catalog.Store(catalog)
-	r.expires = time.Now().Add(30 * time.Second)
 	return catalog, nil
 }
 
