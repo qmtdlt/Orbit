@@ -34,14 +34,37 @@ def start_host(temp, stack, binary, tls, platform=None):
     if platform:
         (temp / "history.json").write_text(json.dumps([["user_message", "marker", platform[0] + " 上的消息"]]))
     backend, admin = port(), port()
+    retry_id = None
     class Proxy(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
         def forward(self):
+            nonlocal retry_id
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", backend, timeout=40)) as conn:
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                prompt = json.loads(body) if temp.name == "ORBIT_SEND_INVITE" and self.path.endswith("/prompts") else None
+                if prompt and prompt["text"] == "Second":
+                    if retry_id is None:
+                        # The first attempt never reaches Core. Retry must reuse its ID.
+                        retry_id = prompt["requestId"]
+                        time.sleep(5)
+                        self.send_response(503)
+                        self.end_headers()
+                        self.wfile.write(b"{}")
+                        return
+                    assert retry_id == prompt["requestId"]
                 conn.request(self.command, self.path, body, dict(self.headers))
                 res = conn.getresponse()
+                if prompt and prompt["text"] == "First":
+                    time.sleep(5)  # Let live/history and typing race the HTTP reply.
+                elif prompt and prompt["text"] == "Second":
+                    # Core accepted the retry but only history can confirm it.
+                    assert res.status in (200, 202)
+                    res.read()
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+                    return
                 self.send_response(res.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -93,7 +116,9 @@ def main(temp, stack):
     tls.load_cert_chain(cert, key)
     run(["go", "build", "-o", temp/"core", "./cmd/orbit-core"], cwd=module)
     hosts = {}
-    for key, platform in [("ORBIT_UI_INVITE", None), ("ORBIT_KEYBOARD_INVITE", None), ("ORBIT_SCROLL_INVITE", None),
+    for key, platform in [("ORBIT_UI_INVITE", None), ("ORBIT_KEYBOARD_INVITE", None),
+                          ("ORBIT_SCROLL_INVITE", None), ("ORBIT_SEND_INVITE", None),
+                          ("ORBIT_PASSIVE_INVITE", None),
                           ("ORBIT_WIN_INVITE", ("Studio PC", "windows")), ("ORBIT_LINUX_INVITE", ("Linux 开发机", "linux"))]:
         directory = temp / key
         directory.mkdir()

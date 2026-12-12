@@ -13,6 +13,8 @@ def update(event, **fields):
 archive = Path(sys.argv[1])
 project = archive.parent / "Orbit"
 keyboard_case = archive.parent.name == "ORBIT_KEYBOARD_INVITE"
+send_case = archive.parent.name == "ORBIT_SEND_INVITE"
+passive_case = archive.parent.name == "ORBIT_PASSIVE_INVITE"
 active_session = "session"
 delayed_prompt = None
 new_history = archive.with_suffix(".new.json")
@@ -63,13 +65,15 @@ for line in sys.stdin:
             # A fence gives its final line a distinct accessibility element.
             reply = "".join(f"第 {i} 行，键盘收放时保持当前消息可见。\n" for i in range(140))
             rows = [("agent_message", "long", reply + "```swift\nlet value = 1\n```\n长消息最后一行")]
-        elif archive.parent.name == "ORBIT_SCROLL_INVITE":
+        elif send_case or passive_case or archive.parent.name == "ORBIT_SCROLL_INVITE":
             # Jump from inside a single huge user bubble in a long, lazy transcript.
             question = "\n\n".join(f"超长提问第 {i} 段，包含一行描述和多行需要检查的细节。\n- 第一项\n- 第二项" for i in range(60))
             rows = scrollback + [("user_message", "long-question", question),
                                  ("agent_message", "answer", "已收到长消息。"),
                                  ("user_message", "follow-up", "还有一条补充。"),
                                  ("agent_message", "tail", "这是最末尾的回复。")]
+            if archive.exists():
+                rows.extend(json.loads(archive.read_text()))
         elif active_session == "new-chat":
             rows = json.loads(new_history.read_text()) if new_history.exists() else []
         elif archive.exists():
@@ -102,7 +106,8 @@ for line in sys.stdin:
         update("state_update", state="idle")
         continue
     elif method == "session/prompt":
-        assert values == {"fast-mode": "on", "reasoning_effort": "high", "model": "Orbit Pro"}
+        if not (send_case or passive_case):
+            assert values == {"fast-mode": "on", "reasoning_effort": "high", "model": "Orbit Pro"}
         blocks = params["prompt"]
         text = blocks[0]["text"]
         ident = params["idempotencyKey"]
@@ -114,7 +119,27 @@ for line in sys.stdin:
         update("user_message", messageId=ident, content=blocks)
         update("state_update", state="running")
         emit(id=frame["id"], result={"messageId": ident})
-        if text in ("Hello Orbit", "Stop this reply"):
+        if passive_case:
+            # Keep one visible answer growing while the tool summary changes.
+            reply = "持续输出"
+            update("agent_message_chunk", messageId="stream", content=dict(type="text", text=reply))
+            for i in range(10):
+                tool = f"step-{i}"
+                update("tool_call", toolCallId=tool, kind="execute", title="git status", status="in_progress")
+                time.sleep(0.4)
+                update("tool_call_update", toolCallId=tool, status="completed")
+                chunk = f"\n进度 {i + 1}"
+                update("agent_message_chunk", messageId="stream", content=dict(type="text", text=chunk))
+                reply += chunk
+                time.sleep(0.2)
+            # Only history contains the suffix. The preview alone cannot pass.
+            save_row("agent_message", "stream", reply + "\n历史已同步")
+            update("state_update", state="idle")
+        elif send_case:
+            assert text in ("First", "Second")
+            save_row("agent_message", ident + "-answer", "已收到 " + text)
+            update("state_update", state="idle")
+        elif text in ("Hello Orbit", "Stop this reply"):
             update("agent_thought_chunk", messageId="thought", content=dict(type="text", text="fixture"))
             if text == "Stop this reply":
                 # An interrupted partial reply may never receive a persisted history ID.

@@ -149,11 +149,13 @@ private struct Pending: Codable, Sendable {
         }.value
     }
 
+    func write(to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
     func save(to url: URL) async throws {
-        try await Task.detached(priority: .userInitiated) {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
-        }.value
+        try await Task.detached(priority: .userInitiated) { try write(to: url) }.value
     }
 }
 
@@ -193,7 +195,10 @@ private struct OutgoingMessage {
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
     var queueOnly: Bool { writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
     var hasDraft: Bool { hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var canSend: Bool { hasDraft && !action && !loadingAttachment && writer.lease != nil && (writer.state == "ready" || (core.chatDelivery && writer.state == "busy")) }
+    var canSend: Bool {
+        hasDraft && pending == nil && !action && !loadingAttachment && writer.lease != nil &&
+        (writer.state == "ready" || (core.chatDelivery && writer.state == "busy"))
+    }
     var finishedAt: [String: Date] = [:]
     private var turn = TurnStatus()
     private var previews = ReplyBuffer()
@@ -206,7 +211,9 @@ private struct OutgoingMessage {
     var history: [Message] = []
     var writer = Writer(state: "loading")
     var live: Live?
-    var pending: Pending?
+    private(set) var pending: Pending?
+    private(set) var sending = false
+    private(set) var rejected = false
     private var liveConfirmed: Bool {
         confirmedNetwork == core.readGeneration && streamError == nil
     }
@@ -257,7 +264,8 @@ private struct OutgoingMessage {
     }
 
     var draft = ""
-    var action = false
+    private var otherAction = false
+    var action: Bool { sending || otherAction }
     var waiting = false
     var notice: String?
     var syncError: String?
@@ -319,7 +327,10 @@ private struct OutgoingMessage {
     }
 
     private func clearPending(accepted: Bool = false) {
-        defer { pending = nil }
+        defer {
+            pending = nil
+            rejected = false
+        }
         // A late response from a dismissed view must not erase a newer send.
         if let current = core.pendingRequestIDs[sessionID], current != pending?.requestId { return }
         core.pendingRequestIDs[sessionID] = nil
@@ -420,9 +431,6 @@ private struct OutgoingMessage {
                 if !action, let item = pending,
                    batch.writer.receipts?[item.requestId] != nil || batch.writer.outbox?.contains(where: { $0.id == item.requestId }) == true {
                     clearPending(accepted: true)
-                    draft = ""
-                    images = []
-                    files = []
                     notice = nil
                 }
                 syncError = nil
@@ -582,8 +590,8 @@ private struct OutgoingMessage {
     }
     func takeover() async {
         guard !action else { return }
-        action = true
-        defer { action = false; waiting = false }
+        otherAction = true
+        defer { otherAction = false; waiting = false }
         let end = Date().addingTimeInterval(90)
         while !Task.isCancelled {
             do {
@@ -641,22 +649,24 @@ private struct OutgoingMessage {
     }
 
     func copyDraft(to next: Chat) async {
-        if let item = pending {
-            next.draft = item.text
-            next.images = item.pictures
-            next.files = item.files ?? []
-        } else if !hasDraft, let item = await Pending.read(firstFile) {
-            next.draft = item.text
-            next.images = item.pictures
-            next.files = item.files ?? []
-        } else {
+        if hasDraft {
             next.draft = draft
             next.images = images
             next.files = files
+        } else if let item = pending {
+            next.draft = item.text
+            next.images = item.pictures
+            next.files = item.files ?? []
+        } else if let item = await Pending.read(firstFile) {
+            next.draft = item.text
+            next.images = item.pictures
+            next.files = item.files ?? []
         }
     }
 
     func finishDraftTransfer() {
+        // A newer draft took precedence. Keep the old unconfirmed send recoverable.
+        if hasDraft && pending != nil { return }
         if let current = core.pendingRequestIDs[sessionID], current != pending?.requestId { return }
         clearPending()
         try? FileManager.default.removeItem(at: firstFile)
@@ -671,17 +681,17 @@ private struct OutgoingMessage {
             requestHistory()
             return false
         }
-        action = true
+        otherAction = true
         var edit: Pending?
         let changesMembership = operation == .edit || operation == .remove
         if changesMembership, !core.queueEditsInFlight.insert(sessionID).inserted {
-            action = false
+            otherAction = false
             notice = "上一次队列操作正在确认，请稍后重试。"
             return false
         }
         defer {
             if changesMembership { core.queueEditsInFlight.remove(sessionID) }
-            action = false
+            otherAction = false
             editingQueueID = nil
             requestHistory()
         }
@@ -757,100 +767,140 @@ private struct OutgoingMessage {
         }
     }
 
+    // Capture and detach this draft at the tap, before any capability lookup
+    // or network suspension. Only the composer owns subsequent edits.
+    func send(_ requested: ChatSendMode) {
+        guard canSend, core.isPaired, let lease = writer.lease else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= 32768 else {
+            notice = "请输入不超过 32 KB 的消息。"; return
+        }
+        if live?.canSetGoal == true && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
+            let objective = text.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return }
+            guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return }
+        }
+        let mode = queueOnly ? ChatSendMode.queued : requested
+        let item = Pending(requestId: UUID().uuidString, text: text,
+                           mode: core.chatDelivery || core.hostInfo.isEmpty ? mode.rawValue : nil,
+                           images: images, files: files)
+        do {
+            try item.write(to: pendingFile)
+        } catch {
+            notice = "无法在手机上保存待发送消息，请检查可用空间。"
+            return
+        }
+        pending = item
+        draft = ""
+        images = []
+        files = []
+        beginSending(item, lease: lease)
+    }
+
+    func retry(_ id: String) {
+        guard !action, core.isPaired, let lease = writer.lease,
+              let item = pending, item.requestId == id else { return }
+        beginSending(item, lease: lease)
+    }
+
+    func discardRejected(_ id: String) {
+        guard rejected, !action, pending?.requestId == id else { return }
+        clearPending()
+        notice = nil
+    }
+
+    private func beginSending(_ item: Pending, lease: String) {
+        core.pendingRequestIDs[sessionID] = item.requestId
+        sending = true
+        rejected = false
+        notice = nil
+        Task { await deliver(item, lease: lease) }
+    }
+
+    private func deliver(_ item: Pending, lease: String) async {
+        defer { sending = false }
+        do {
+            // A cold-start chat can acquire its lease before /host returns.
+            if core.hostInfo.isEmpty { try await core.refreshHost() }
+            guard writer.lease == lease, core.isPaired else { requestHistory(); return }
+            let mode = core.chatDelivery ? item.mode : nil
+            var fields: [String: Any] = ["lease": lease]
+            let showInTranscript = mode != "queue" || (writer.state == "ready" && live?.running != true)
+            if showInTranscript {
+                if live?.running != true {
+                    awaitingStart = item.requestId
+                    turn = TurnStatus()
+                }
+                let imageIDs = item.pictures.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() }
+                showOutgoing(item.requestId, text: item.text, images: imageIDs, files: item.files?.map(\.name) ?? [])
+            }
+            fields["text"] = item.text
+            fields["requestId"] = item.requestId
+            fields["mode"] = mode
+            let blocks = item.pictures.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }
+            if blocks.count == 1 { fields["image"] = blocks[0] }
+            if blocks.count > 1 { fields["images"] = blocks }
+            if let files = item.files, !files.isEmpty {
+                fields["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
+            }
+            struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
+            let ack: Receipt = try await core.request(base + "prompts", fields)
+            guard writer.lease == lease else { requestHistory(); return }
+            if let id = ack.messageId { resolveOutgoing(item.requestId, as: id) }
+            if !showInTranscript, mode == "queue", let id = ack.id, writer.receipts?[id] == nil {
+                if !item.pictures.isEmpty || item.files?.isEmpty == false {
+                    let attachments = QueuedAttachments(images: item.pictures, files: item.files ?? [])
+                    queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
+                }
+                if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
+                    writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false)]
+                }
+            }
+            clearPending(accepted: true)
+            revision += 1
+            writeGeneration += 1
+            writer.state = "busy"
+            requestHistory()
+        } catch {
+            awaitingStart = nil
+            if let failure = error as? OrbitFailure, [400, 413, 429, 507].contains(failure.status) {
+                resolveOutgoing(item.requestId, as: nil)
+                // A definitive rejection can be edited in place only if the
+                // composer is still empty. Never replace the next draft.
+                if draft.isEmpty && !hasAttachments && !loadingAttachment {
+                    draft = item.text
+                    images = item.pictures
+                    files = item.files ?? []
+                    clearPending()
+                } else {
+                    rejected = true
+                }
+            }
+            if !Task.isCancelled { notice = error.localizedDescription }
+            requestHistory()
+        }
+    }
+
     func perform(_ path: String, body: [String: Any] = [:]) async {
         guard core.isPaired, !action, let lease = writer.lease else { return }
         if path == "stop" {
             guard let id = body["turn"] as? UInt64, id == stoppableTurn else { return }
             turn.stopping = id
         }
-        action = true
-        defer { action = false }
+        otherAction = true
+        defer { otherAction = false }
         var fields = body
         fields["lease"] = lease
         do {
-            if path == "prompts" {
-                // A cold-start chat can acquire its lease before /host returns.
-                // Join that request before deciding whether to send a queue mode.
-                if pending == nil && core.hostInfo.isEmpty {
-                    try await core.refreshHost()
-                    try Task.checkCancellation()
-                    guard writer.lease == lease, core.isPaired else { return }
-                }
-                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard pending != nil || ((!text.isEmpty || hasAttachments) && text.utf8.count <= 32768) else {
-                    notice = "请输入不超过 32 KB 的消息。"; return
-                }
-                if pending == nil && live?.canSetGoal == true && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
-                    let objective = text.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return }
-                    guard objective.utf16.count <= 4000 else {
-                        notice = "目标最多 4000 个字符。"; return
-                    }
-                }
-                let requestedMode = body["mode"] as? String ?? ChatSendMode.immediate.rawValue
-                let mode = queueOnly ? ChatSendMode.queued.rawValue : requestedMode
-                let item = pending ?? Pending(requestId: UUID().uuidString, text: text,
-                                              mode: core.chatDelivery ? mode : nil, images: images, files: files)
-                try FileManager.default.createDirectory(at: pendingFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(item).write(to: pendingFile, options: [.atomic, .completeFileProtection])
-                core.pendingRequestIDs[sessionID] = item.requestId
-                pending = item
-                let showInTranscript = item.mode != "queue" || (writer.state == "ready" && live?.running != true)
-                if showInTranscript {
-                    if live?.running != true {
-                        awaitingStart = item.requestId
-                        turn = TurnStatus()
-                    }
-                    let imageIDs = item.pictures.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() }
-                    showOutgoing(item.requestId, text: item.text, images: imageIDs, files: item.files?.map(\.name) ?? [])
-                }
-                fields["text"] = item.text
-                fields["requestId"] = item.requestId
-                fields["mode"] = item.mode
-                let blocks = item.pictures.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }
-                if blocks.count == 1 { fields["image"] = blocks[0] }
-                if blocks.count > 1 { fields["images"] = blocks }
-                if let files = item.files, !files.isEmpty {
-                    fields["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
-                }
-                struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
-                let ack: Receipt = try await core.request(base + path, fields)
-                guard writer.lease == lease else { requestHistory(); return }
-                if let id = ack.messageId { resolveOutgoing(item.requestId, as: id) }
-                if !showInTranscript, item.mode == "queue", let id = ack.id, writer.receipts?[id] == nil {
-                    if !item.pictures.isEmpty || item.files?.isEmpty == false {
-                        let attachments = QueuedAttachments(images: item.pictures, files: item.files ?? [])
-                        queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
-                    }
-                    if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
-                        writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false)]
-                    }
-                }
-                clearPending(accepted: true)
-                images = []
-                files = []
-                revision += 1
-                draft = ""
-                writeGeneration += 1
-                writer.state = "busy"
-                requestHistory()
-            } else {
-                let _: Bool = try await core.request(base + path, fields)
-                if path == "stop" { requestHistory() }
-                if path == "config", let key = body["configId"] as? String, ["model", "reasoning_effort"].contains(key), let value = body["value"] as? String {
-                    UserDefaults.standard.set(value, forKey: "orbit.last." + key)
-                }
-                if path == "release", writer.lease == lease { writeGeneration += 1; setWriter(Writer(state: "available")) }
+            let _: Bool = try await core.request(base + path, fields)
+            if path == "stop" { requestHistory() }
+            if path == "config", let key = body["configId"] as? String, ["model", "reasoning_effort"].contains(key), let value = body["value"] as? String {
+                UserDefaults.standard.set(value, forKey: "orbit.last." + key)
             }
+            if path == "release", writer.lease == lease { writeGeneration += 1; setWriter(Writer(state: "available")) }
             notice = nil
         } catch {
             if path == "stop", writer.lease == lease { turn.stopping = nil }
-            if path == "prompts" { awaitingStart = nil }
-            if let failure = error as? OrbitFailure, [400, 413, 429, 507].contains(failure.status), path == "prompts", let item = pending {
-                resolveOutgoing(item.requestId, as: nil)
-                draft = item.text; images = item.pictures; files = item.files ?? []
-                clearPending()
-            }
             if !Task.isCancelled { notice = error.localizedDescription }
         }
     }
@@ -913,7 +963,7 @@ struct ChatView: View {
             controls.padding(.horizontal, 11).padding(.vertical, 6)
         }
         .overlayPreferenceValue(ComposerBounds.self) { anchor in
-            if let anchor, chat.pending == nil {
+            if let anchor {
                 GeometryReader { geometry in
                     let bounds = geometry[anchor]
                     QuickPromptWheel(availableHeight: bounds.minY) { prompt in
@@ -1183,21 +1233,20 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     let queue = chat.visibleQueue
                     if !queue.isEmpty { queueView(queue) }
-                    if let pending = chat.pending {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if chat.action {
-                                ProgressView("正在发送")
-                            } else {
-                                Text(pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text).lineLimit(2)
-                                Button("重试同一条") { Task { await chat.perform("prompts") } }
-                                    .disabled(!chat.core.chatDelivery && chat.writer.state != "ready")
+                    if let pending = chat.pending, !chat.sending {
+                        HStack {
+                            Text(verbatim: pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text)
+                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            Button("重试同一条") { chat.retry(pending.requestId) }
+                                .disabled(chat.writer.lease == nil || (!chat.core.chatDelivery && chat.writer.state != "ready"))
+                            if chat.rejected {
+                                Button("移除", role: .destructive) { chat.discardRejected(pending.requestId) }
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .background(Color(uiColor: .systemBackground))
-                    } else {
-                        composer.disabled(chat.editingQueueID != nil)
+                        .font(.footnote).frame(minHeight: 44)
+                        .disabled(chat.action || dictation.phase != .idle)
                     }
+                    composer.disabled(chat.editingQueueID != nil)
                 }
                 .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
             case "readOnly": Label("只读 · 可在电脑管理页开启「允许提问」", systemImage: "eye").font(.footnote)
@@ -1266,7 +1315,7 @@ struct ChatView: View {
     }
 
     private var sendHint: String? {
-        guard chat.hasDraft, chat.core.chatDelivery, chat.live?.running == true else { return nil }
+        guard chat.pending == nil, chat.hasDraft, chat.core.chatDelivery, chat.live?.running == true else { return nil }
         return chat.queueOnly || sendMode == .queued ? "排队发送" : "补充当前任务"
     }
 
@@ -1358,7 +1407,7 @@ struct ChatView: View {
                         Image(systemName: "plus").font(.title2).frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("添加附件").accessibilityIdentifier("添加图片")
-                    .disabled(chat.loadingAttachment || chat.action)
+                    .disabled(chat.loadingAttachment || chat.editingQueueID != nil)
                 }
                 if model != nil || effort != nil {
                     Button { showOptions = true } label: {
@@ -1400,28 +1449,33 @@ struct ChatView: View {
                     }.accessibilityLabel("操作批准设置")
                 }
                 Button {
-                    composing = false
                     if let stopTurn {
+                        composing = false
                         Task { await chat.perform("stop", body: ["turn": stopTurn]) }
                     } else {
-                        Task { await chat.perform("prompts", body: ["mode": sendMode.rawValue]) }
+                        chat.send(sendMode)
                     }
                 } label: {
-                    Image(systemName: stopTurn == nil ? "arrow.up" : "stop.fill")
-                        .font(.body.bold())
-                        .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : .secondary)
-                        .frame(width: 32, height: 32)
-                        .background(enabled ? chatAccent : Color(uiColor: .tertiarySystemFill), in: Circle())
-                        .frame(width: 44, height: 44)
+                    Group {
+                        if chat.sending {
+                            ProgressView().controlSize(.small).tint(chatAccent)
+                        } else {
+                            Image(systemName: stopTurn == nil ? "arrow.up" : "stop.fill")
+                                .font(.body.bold())
+                                .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : .secondary)
+                        }
+                    }
+                    .frame(width: 32, height: 32)
+                    .background(enabled ? chatAccent : Color(uiColor: .tertiarySystemFill), in: Circle())
+                    .frame(width: 44, height: 44)
                 }
-                .accessibilityLabel(stopTurn == nil ? "发送" : "停止回复")
+                .accessibilityLabel(chat.sending ? "正在发送" : (stopTurn == nil ? "发送" : "停止回复"))
                 .accessibilityHint(sendHint ?? "")
                 .contextMenu {
                     if chat.core.chatDelivery && !chat.queueOnly && chat.canSend {
                         let alternate = sendMode.alternate
                         Button(alternate.title, systemImage: alternate == .immediate ? "arrow.up" : "list.bullet") {
-                            composing = false
-                            Task { await chat.perform("prompts", body: ["mode": alternate.rawValue]) }
+                            chat.send(alternate)
                         }
                     }
                 }
@@ -1447,9 +1501,28 @@ private struct ComposerBounds: PreferenceKey {
     }
 }
 
+// Move only full groups to history. At least one group stays in the
+// stable tail as the live reply and tool rows change.
+struct TranscriptPages {
+    static let groupSize = 6
+    let historyCount: Int
+    let tail: Range<Int>
+
+    init(count: Int) {
+        historyCount = max(0, count / Self.groupSize - 1)
+        tail = historyCount * Self.groupSize ..< count
+    }
+
+    func history(_ page: Int) -> Range<Int> {
+        let start = page * Self.groupSize
+        return start ..< (start + Self.groupSize)
+    }
+}
+
 private struct BottomEdge: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    enum Location: Equatable { case visible, near, away }
+    static let defaultValue = Location.away
+    static func reduce(value: inout Location, nextValue: () -> Location) { value = nextValue() }
 }
 
 // Keep the scroll destination distinct from message IDs and inline image paths.
@@ -1468,54 +1541,67 @@ private struct LatestMessageButton: View {
 @available(iOS 18.0, *)
 private struct FollowChatEdge: ViewModifier {
     let showingTools: Bool
-    @State private var position = ScrollPosition(idType: TranscriptTarget.self, edge: .bottom)
+    let proxy: ScrollViewProxy
     @State private var atBottom = true
+    @State private var following = true
     @State private var userScrolling = false
-    @State private var awaitingEnd = false
-    @State private var scrollGeneration = 0
+    @State private var idle = true
+    @State private var outsideBounds = false
+
+    private var pinBottom: Bool { following && !userScrolling && !showingTools }
+    private var needsRealignment: Bool {
+        pinBottom && idle && (!atBottom || outsideBounds)
+    }
+
+    private func jumpToEnd() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(TranscriptTarget.end, anchor: .bottom)
+        }
+    }
 
     func body(content: Content) -> some View {
         content
-            .scrollPosition($position, anchor: .bottom)
-            .onScrollTargetVisibilityChange(idType: TranscriptTarget.self) { visible in
-                atBottom = visible.contains(.end)
-                if atBottom { awaitingEnd = false }
+            // A jump targets the last page once. Keep the bottom edge fixed during
+            // the resize itself, without retaining a lazy row as the position.
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(pinBottom ? .bottom : nil, for: .sizeChanges)
+            .onPreferenceChange(BottomEdge.self) { atBottom = $0 == .visible }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let insets = geometry.contentInsets
+                let bottom = max(-insets.top, geometry.contentSize.height + insets.bottom - geometry.containerSize.height)
+                return abs(geometry.contentOffset.x + insets.leading) > 1 || geometry.contentOffset.y > bottom + 1
+            } action: { _, outside in
+                outsideBounds = outside
             }
             .onScrollPhaseChange { _, phase, context in
-                if phase == .tracking || phase == .interacting { awaitingEnd = false }
+                idle = phase == .idle
                 if phase == .interacting { userScrolling = true }
                 guard phase == .idle, userScrolling else { return }
                 userScrolling = false
-                // A drag clears the edge position. Restore it once, after deceleration.
+                // Only a drag changes the user's intent. A keyboard transition
+                // may briefly move the last page outside the reported visible rect.
                 let geometry = context.geometry
-                if !showingTools && abs(geometry.contentSize.height - geometry.visibleRect.maxY) < 80 {
-                    position.scrollTo(edge: .bottom)
-                }
+                following = geometry.contentSize.height <= geometry.containerSize.height ||
+                    abs(geometry.contentSize.height - geometry.visibleRect.maxY) < 80
             }
-            .id(scrollGeneration)
-            .onChange(of: showingTools) { _, expanded in
-                awaitingEnd = false
-                if expanded { position = ScrollPosition(idType: TranscriptTarget.self) }
-                else if atBottom && !userScrolling { position.scrollTo(edge: .bottom) }
-            }
-            .task(id: awaitingEnd) {
-                // A stale lazy layout can leave the entire viewport beyond the
-                // last row. Recover once for this tap only, never during a drag
-                // or in a geometry callback. Keep the chat and narration alive.
-                guard awaitingEnd else { return }
-                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-                guard !Task.isCancelled, awaitingEnd, !atBottom, !userScrolling else { return }
-                awaitingEnd = false
-                position = ScrollPosition(idType: TranscriptTarget.self, edge: .bottom)
-                scrollGeneration += 1
+            .task(id: needsRealignment) {
+                // Coalesce visibility and geometry updates for one layout pass.
+                // Never tear down the transcript or scroll on every offset change.
+                guard needsRealignment else { return }
+                await Task.yield()
+                guard !Task.isCancelled, needsRealignment else { return }
+                jumpToEnd()
             }
             .overlay(alignment: .bottom) {
                 if !atBottom && !userScrolling {
                     LatestMessageButton {
-                        // Target the actual footer. A distant edge depends on
-                        // the estimated height of every unmeasured lazy row.
-                        awaitingEnd = true
-                        position.scrollTo(id: TranscriptTarget.end, anchor: .bottom)
+                        // Entering follow mode already schedules the jump above.
+                        // Only issue it directly when that transition won't happen.
+                        let willRealign = !following && !showingTools && idle
+                        following = true
+                        if !willRealign { jumpToEnd() }
                     }
                 }
             }
@@ -1525,14 +1611,13 @@ private struct FollowChatEdge: ViewModifier {
 private struct LegacyFollowChatEdge: ViewModifier {
     let showingTools: Bool
     let proxy: ScrollViewProxy
-    let height: CGFloat
     let revision: Int
     @State private var follow = true
 
     func body(content: Content) -> some View {
         content
             .defaultScrollAnchor(.bottom)
-            .onPreferenceChange(BottomEdge.self) { follow = $0 < height + 100 }
+            .onPreferenceChange(BottomEdge.self) { follow = $0 != .away }
             .onChange(of: revision) { _, _ in
                 if follow && !showingTools { proxy.scrollTo(TranscriptTarget.end, anchor: .bottom) }
             }
@@ -1605,7 +1690,7 @@ private struct Transcript: View {
                               localData: chat.pending.flatMap { m.id == "sending/" + $0.requestId && $0.pictures.indices.contains(index) ? $0.pictures[index].data : nil })
         }
     }
-    private func rows(_ messages: [Message], progress: TranscriptProgress, width: CGFloat) -> some View {
+    private func rows(_ messages: ArraySlice<Message>, progress: TranscriptProgress, width: CGFloat) -> some View {
         ForEach(messages) { m in
             VStack(alignment: .leading, spacing: 0) {
                 if m.role == "user" {
@@ -1649,6 +1734,8 @@ private struct Transcript: View {
                     }
                 }
             }
+            .padding(.horizontal, 21)
+            .frame(width: width, alignment: .leading)
         }
     }
 
@@ -1657,41 +1744,46 @@ private struct Transcript: View {
             ScrollViewReader { proxy in
                 let messages = chat.messages
                 let progress = chat.transcriptProgress(for: messages)
-                let transcript = ScrollView {
-                    let content = Group {
-                        rows(messages, progress: progress, width: size.size.width)
-                        if let current = progress.trailing {
-                            progressRow(current)
-                        }
-                        Color.clear.frame(height: 13).id(TranscriptTarget.end)
-                    }
-                    // Short transcripts can have a single multi-screen row. Measure
-                    // it unconditionally, even when the keyboard narrows the viewport.
-                    // For longer histories keep all rows and the anchor in one lazy stack.
-                    Group {
-                        if messages.count <= 12 {
-                            VStack(alignment: .leading, spacing: 22) { content }
-                                .scrollTargetLayout()
-                        } else {
-                            LazyVStack(alignment: .leading, spacing: 22) { content }
-                                .scrollTargetLayout()
-                        }
-                    }
-                    .padding(.horizontal, 21).padding(.top, 12)
-                    .background {
-                        if #unavailable(iOS 18.0) {
-                            GeometryReader { content in
-                                Color.clear.preference(key: BottomEdge.self, value: content.frame(in: .named("chat")).maxY)
+                let pages = TranscriptPages(count: messages.count)
+                let transcript = ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        ForEach(0..<pages.historyCount, id: \.self) { page in
+                            VStack(alignment: .leading, spacing: 22) {
+                                rows(messages[pages.history(page)], progress: progress, width: size.size.width)
                             }
                         }
+                        // The scroll target and the live rows are one lazy item.
+                        // A separate spacer could outlive all the visible text.
+                        VStack(alignment: .leading, spacing: 22) {
+                            rows(messages[pages.tail], progress: progress, width: size.size.width)
+                            if let current = progress.trailing {
+                                progressRow(current)
+                                    .padding(.horizontal, 21)
+                                    .frame(width: size.size.width, alignment: .leading)
+                            }
+                        }
+                        .frame(width: size.size.width, alignment: .leading)
+                        .padding(.bottom, 35)
+                        .background {
+                            GeometryReader { tail in
+                                let bounds = tail.frame(in: .named("chat"))
+                                let fits = pages.historyCount == 0 && bounds.minY >= 0 && bounds.maxY <= size.size.height
+                                let gap = fits ? 0 : abs(bounds.maxY - size.size.height)
+                                Color.clear.preference(key: BottomEdge.self,
+                                    value: gap <= 12 ? .visible : (gap < 80 ? .near : .away))
+                            }
+                        }
+                        .id(TranscriptTarget.end)
                     }
+                    .frame(width: size.size.width, alignment: .leading)
+                    .padding(.top, 12)
                 }
                 .coordinateSpace(name: "chat").scrollDismissesKeyboard(.interactively)
                 if #available(iOS 18.0, *) {
-                    transcript.modifier(FollowChatEdge(showingTools: expandedTool != nil))
+                    transcript.modifier(FollowChatEdge(showingTools: expandedTool != nil, proxy: proxy))
                 } else {
                     transcript.modifier(LegacyFollowChatEdge(showingTools: expandedTool != nil, proxy: proxy,
-                                                             height: size.size.height, revision: chat.revision))
+                                                             revision: chat.revision))
                 }
             }
         }

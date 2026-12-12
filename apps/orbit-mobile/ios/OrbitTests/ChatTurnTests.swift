@@ -2,6 +2,19 @@ import XCTest
 @testable import Orbit
 
 final class ChatTurnTests: XCTestCase {
+    func testTranscriptPagesKeepRecentRowsTogetherAcrossHistoryUpdates() {
+        let size = TranscriptPages.groupSize
+        // Cross page boundaries in both directions as a live row is added,
+        // removed, or replaced by a durable history row.
+        for count in [0, 1, size, 2 * size - 1, 2 * size, 2 * size + 1, 2 * size, 2 * size - 1, 101] {
+            let pages = TranscriptPages(count: count)
+            let history = (0..<pages.historyCount).flatMap { pages.history($0) }
+            XCTAssertEqual(history + Array(pages.tail), Array(0..<count))
+            XCTAssertGreaterThanOrEqual(pages.tail.count, min(size, count))
+            XCTAssertLessThan(pages.tail.count, 2 * size)
+        }
+    }
+
     private func snapshot(_ phase: String, turn: UInt64? = 1, reply: String? = nil, text: String? = nil,
                           prompt: String? = nil, outcome: String? = nil, elapsed: Int? = nil,
                           steps: [Live.Activity] = []) -> Live {

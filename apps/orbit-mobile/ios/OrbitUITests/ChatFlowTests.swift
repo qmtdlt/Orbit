@@ -285,6 +285,9 @@ final class ChatFlowTests: XCTestCase {
         func queueDraft(_ text: String) -> XCUIElement {
             send.press(forDuration: 0.8)
             app.buttons["排队发送"].tap()
+            if keyboard.exists {
+                app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+            }
             let row = queueRows.containing(NSPredicate(format: "label == %@", text)).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 10))
             XCTAssertTrue(input.waitForExistence(timeout: 5))
@@ -395,32 +398,164 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Run the isolated Core scrolling fixture.")
         }
         let app = openFixtureChat(invite)
+        let take = app.buttons["接着问"]
+        XCTAssertTrue(take.waitForExistence(timeout: 10))
+        take.tap()
+        let input = app.descendants(matching: .any)["compose"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        let keyboard = app.keyboards.firstMatch
         let transcript = app.scrollViews.firstMatch
         let latest = app.buttons["回到最新消息"]
         let tail = transcript.staticTexts["这是最末尾的回复。"]
         let question = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "超长提问")).firstMatch
         XCTAssertTrue(tail.waitForExistence(timeout: 10))
-        XCTAssertTrue(tail.isHittable)
-        let bottomY = tail.frame.midY
-        func settled() -> Bool {
+        let status = transcript.descendants(matching: .any)["chat-progress"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !status.exists && tail.isHittable && !latest.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+        let bottomGap = transcript.frame.maxY - tail.frame.maxY
+        func tailVisible() -> Bool {
             !latest.exists && tail.exists && tail.isHittable &&
-            transcript.frame.contains(CGPoint(x: tail.frame.midX, y: tail.frame.midY)) &&
-            abs(tail.frame.midY - bottomY) <= 4
+            transcript.frame.contains(CGPoint(x: tail.frame.midX, y: tail.frame.midY))
+        }
+        func settled() -> Bool {
+            tailVisible() && abs(transcript.frame.maxY - tail.frame.maxY - bottomGap) <= 4
         }
         // The first tap must work before any fling to the bottom or manual correction.
-        for _ in 0..<2 {
+        for attempt in 0..<2 {
             for _ in 0..<3 { transcript.swipeDown(velocity: .slow) }
             XCTAssertTrue(latest.waitForExistence(timeout: 5))
             XCTAssertTrue(question.exists && question.frame.intersects(transcript.frame))
             XCTAssertFalse(tail.exists && tail.isHittable)
-            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            XCTAssertFalse(keyboard.exists)
             latest.tap()
             let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in settled() }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 2), .completed)
-            let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !settled() }, object: nil)
+            if attempt == 1 {
+                let rebound = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !settled() }, object: nil)
+                rebound.isInverted = true
+                XCTAssertEqual(XCTWaiter.wait(for: [rebound], timeout: 1.5), .completed)
+            }
+            // Focus immediately on the first pass. Waiting for a settled keyboard
+            // before checking the last reply misses a short blank viewport.
+            input.tap()
+            XCTAssertTrue(tailVisible())
+            let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !tailVisible() }, object: nil)
             lost.isInverted = true
             XCTAssertEqual(XCTWaiter.wait(for: [lost], timeout: 1.5), .completed)
+            XCTAssertTrue(keyboard.exists && settled())
+            transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+            let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !keyboard.exists && settled()
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         }
+        app.tabBars.buttons["设备管理"].tap()
+        returnToPairing(app)
+    }
+
+    func testTranscriptStaysVisibleDuringUnattendedStreaming() throws {
+        guard let invite = ProcessInfo.processInfo.environment["ORBIT_PASSIVE_INVITE"] else {
+            throw XCTSkip("Run the isolated Core streaming fixture.")
+        }
+        let app = openFixtureChat(invite)
+        let take = app.buttons["接着问"]
+        XCTAssertTrue(take.waitForExistence(timeout: 10))
+        take.tap()
+        let input = app.descendants(matching: .any)["compose"].firstMatch
+        let transcript = app.scrollViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("Observe")
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        let answers = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "持续输出"))
+        let answer = answers.firstMatch
+        let tool = transcript.buttons["tool-activity-summary"].firstMatch
+        app.buttons["发送"].tap()
+
+        // No gestures until the history-only suffix replaces the live preview.
+        XCTAssertTrue(answer.waitForExistence(timeout: 10))
+        let viewport = transcript.frame
+        func visible() -> Bool {
+            guard answer.exists, answer.isHittable else { return false }
+            let frame = answer.frame
+            let gap = viewport.maxY - frame.maxY
+            return abs(frame.minX - viewport.minX - 21) < 3 && (0...180).contains(gap)
+        }
+        var previews = Set<String>()
+        var sawTool = false
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            XCTAssertTrue(visible(), "The live reply left the bottom of the transcript.")
+            let label = answer.label
+            if label.hasSuffix("历史已同步") { break }
+            previews.insert(label)
+            if tool.exists && tool.isHittable && tool.label.hasPrefix("正在运行") { sawTool = true }
+        }
+        XCTAssertTrue(sawTool)
+        XCTAssertGreaterThanOrEqual(previews.count, 2)
+        XCTAssertTrue(answer.label.hasSuffix("历史已同步"))
+        XCTAssertEqual(answers.count, 1)
+        let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !visible() }, object: nil)
+        lost.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [lost], timeout: 1.5), .completed)
+        app.tabBars.buttons["设备管理"].tap()
+        returnToPairing(app)
+    }
+
+    func testDraftSurvivesSlowAcknowledgementAndRetry() throws {
+        guard let invite = ProcessInfo.processInfo.environment["ORBIT_SEND_INVITE"] else {
+            throw XCTSkip("Run the isolated Core delivery fixture.")
+        }
+        let app = openFixtureChat(invite)
+        let take = app.buttons["接着问"]
+        XCTAssertTrue(take.waitForExistence(timeout: 10))
+        take.tap()
+        let input = app.descendants(matching: .any)["compose"].firstMatch
+        let transcript = app.scrollViews.firstMatch
+        let send = app.buttons["发送"]
+        let sending = app.buttons["正在发送"]
+        let retry = app.buttons["重试同一条"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        input.typeText("First")
+
+        func startNextDraft(_ value: String) {
+            send.tap()
+            XCTAssertTrue(sending.waitForExistence(timeout: 2))
+            XCTAssertFalse(sending.isEnabled)
+            XCTAssertTrue(input.isHittable && app.keyboards.firstMatch.exists)
+            input.typeText(value)
+            XCTAssertEqual(input.value as? String, value)
+            XCTAssertTrue(sending.exists)
+        }
+        func checkConfirmed(_ original: String, draft: String) {
+            let last = transcript.staticTexts["已收到 " + original]
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                send.exists && send.isEnabled && !retry.exists && last.exists && last.isHittable &&
+                abs(last.frame.minX - transcript.frame.minX - 21) < 3 &&
+                transcript.frame.maxY - last.frame.maxY < 180
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 15), .completed)
+            XCTAssertEqual(input.value as? String, draft)
+            XCTAssertTrue(input.isHittable)
+            XCTAssertEqual(transcript.staticTexts.matching(identifier: original).count, 1)
+        }
+
+        startNextDraft("Second")
+        checkConfirmed("First", draft: "Second")
+        startNextDraft("Third")
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertEqual(input.value as? String, "Third")
+        XCTAssertFalse(send.isEnabled)
+        retry.tap()
+        checkConfirmed("Second", draft: "Third")
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        XCTAssertTrue(app.tabBars.buttons["设备管理"].waitForExistence(timeout: 5))
+        checkConfirmed("Second", draft: "Third")
         app.tabBars.buttons["设备管理"].tap()
         returnToPairing(app)
     }
@@ -448,6 +583,9 @@ final class ChatFlowTests: XCTestCase {
             app.buttons["发送"].tap()
             XCTAssertTrue(queue.staticTexts[command].waitForExistence(timeout: 10))
         }
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
         let rows = queue.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "queue-row-"))
         XCTAssertEqual(rows.count, 2)
         let twoRows = queue.frame.height
