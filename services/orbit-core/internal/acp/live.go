@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const CollaborationMode = "collaboration_mode"
@@ -52,6 +53,11 @@ type Activity struct {
 	BeforeMessageID string `json:"beforeMessageId,omitempty"`
 }
 
+type PlanStep struct {
+	Content string `json:"content"`
+	Status  string `json:"status"`
+}
+
 // TurnStatus stays on the writer after idle, even if a phone missed the whole
 // turn between polls. The writer lock protects transitions. ElapsedMS points
 // to an immutable value so a snapshot can outlive the next turn.
@@ -86,6 +92,10 @@ type Live struct {
 	Append           bool         `json:"append,omitempty"`
 	Activity         []Activity   `json:"activity,omitempty"`
 	ActivityVersion  uint64       `json:"activityVersion,omitempty"`
+	Thought          string       `json:"thought,omitempty"`
+	ThoughtVersion   uint64       `json:"thoughtVersion,omitempty"`
+	Plan             []PlanStep   `json:"plan,omitempty"`
+	PlanVersion      uint64       `json:"planVersion,omitempty"`
 	Version          uint64       `json:"version"`
 	Phase            string       `json:"phase"`
 	PromptMessageID  string       `json:"promptMessageId,omitempty"`
@@ -125,6 +135,11 @@ type liveFeed struct {
 	activity         []Activity
 	activityVersion  uint64
 	latestActivityID string
+	thought          bytes.Buffer
+	thoughtVersion   uint64
+	thoughtBreak     bool
+	plan             []PlanStep
+	planVersion      uint64
 	options          []Option
 	changed          chan struct{}
 }
@@ -242,7 +257,7 @@ func (l *liveFeed) snapshot() (Live, <-chan struct{}) {
 	turn := l.turn
 	if l.running {
 		activeTurn = turn.TurnID
-	} else if turn.Outcome == "" {
+	} else if turn.Outcome == "" && turn.ElapsedMS == nil {
 		// The next user message can precede the running notification.
 		turn = TurnStatus{}
 	}
@@ -261,6 +276,8 @@ func (l *liveFeed) snapshot() (Live, <-chan struct{}) {
 		TurnStatus: turn, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
 		Phase: l.phase, PromptMessageID: l.promptMessageID, ID: l.id, Text: l.reply.String(), Options: l.options,
 		Activity: activity, ActivityVersion: l.activityVersion, LatestActivityID: latest,
+		Thought: l.thought.String(), ThoughtVersion: l.thoughtVersion,
+		Plan: slices.Clone(l.plan), PlanVersion: l.planVersion,
 		PlanMode: l.planMode, CanSetGoal: l.canSetGoal,
 	}, l.changed
 }
@@ -277,6 +294,11 @@ func (l *liveFeed) finishReplay() {
 		l.activity = nil
 		l.activityVersion = 0
 		l.latestActivityID = ""
+		l.thought.Reset()
+		l.thoughtVersion = 0
+		l.thoughtBreak = false
+		l.plan = nil
+		l.planVersion = 0
 	}
 }
 
@@ -295,6 +317,9 @@ func (l *liveFeed) updateTool(id, title, status, kind string, v1 bool) {
 	// about the next step when a previous tool's completion arrives.
 	if v1 && l.running {
 		l.phase = "working"
+		if l.thought.Len() > 0 {
+			l.thoughtBreak = true
+		}
 	}
 	for i := range l.activity {
 		if l.activity[i].ID == id {
@@ -350,6 +375,11 @@ func (l *liveFeed) resetPreview(promptID string) {
 	l.activity = nil
 	l.activityVersion = 0
 	l.latestActivityID = ""
+	l.thought.Reset()
+	l.thoughtVersion = 0
+	l.thoughtBreak = false
+	l.plan = nil
+	l.planVersion = 0
 	l.id, l.phase, l.overflow = "", "working", false
 	l.reply.Reset()
 }
@@ -421,12 +451,23 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 		var blocks []struct{ Type, Text string }
 		if kind == "agent_message_chunk" {
 			var b struct{ Type, Text string }
-			if json.Unmarshal(content, &b) != nil || b.Type != "text" {
+			if json.Unmarshal(content, &b) != nil || b.Type != "text" || b.Text == "" {
 				return
 			}
 			blocks = append(blocks, b)
 		} else if json.Unmarshal(content, &blocks) != nil {
 			return
+		} else {
+			hasText := false
+			for _, b := range blocks {
+				if b.Type == "text" && b.Text != "" {
+					hasText = true
+					break
+				}
+			}
+			if !hasText {
+				return
+			}
 		}
 		if l.id != id {
 			// A single phone poll can cover several tool calls and the start
@@ -511,6 +552,99 @@ func (l *V1Feed) Finish(outcome string) Completion {
 func (l *V1Feed) Tool(id, title, status, kind string)              { l.updateTool(id, title, status, kind, true) }
 func (l *V1Feed) Content(kind, id string, content json.RawMessage) { l.event(kind, "", id, content) }
 func (l *V1Feed) Snapshot() (Live, <-chan struct{})                { return l.snapshot() }
+
+func (l *V1Feed) Thought(kind string, content json.RawMessage) {
+	var blocks []struct{ Type, Text string }
+	if len(content) > 0 {
+		if kind == "agent_thought_chunk" || content[0] == '{' {
+			var b struct{ Type, Text string }
+			if json.Unmarshal(content, &b) == nil && b.Type == "text" {
+				blocks = append(blocks, b)
+			}
+		} else {
+			_ = json.Unmarshal(content, &blocks)
+		}
+	}
+	var chunk strings.Builder
+	for _, b := range blocks {
+		if b.Type == "text" {
+			chunk.WriteString(b.Text)
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.turn.Outcome != "" {
+		return
+	}
+	changed := l.phase != "thinking"
+	l.phase = "thinking"
+	if text := chunk.String(); text != "" {
+		if kind == "agent_thought" {
+			l.thought.Reset()
+			l.thoughtBreak = false
+		} else if l.thoughtBreak && l.thought.Len() > 0 {
+			existing := l.thought.Bytes()
+			if existing[len(existing)-1] != '\n' && text[0] != '\n' {
+				l.thought.WriteString("\n\n")
+			}
+			l.thoughtBreak = false
+		}
+		l.thought.WriteString(text)
+		if l.thought.Len() > 16<<10 {
+			trimmed := trimThought(l.thought.String(), 16<<10, 12<<10)
+			l.thought.Reset()
+			l.thought.WriteString(trimmed)
+		}
+		l.thoughtVersion = l.version + 1
+		changed = true
+	}
+	if changed {
+		l.signal()
+	}
+}
+
+func (l *V1Feed) Plan(entries []PlanStep) {
+	limit := len(entries)
+	if limit > 64 {
+		limit = 64
+	}
+	cleaned := make([]PlanStep, 0, limit)
+	for _, entry := range entries {
+		content := strings.TrimSpace(entry.Content)
+		if content == "" {
+			continue
+		}
+		cleaned = append(cleaned, PlanStep{Content: activityTitle(content), Status: entry.Status})
+		if len(cleaned) >= 64 {
+			break
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.turn.Outcome != "" {
+		return
+	}
+	l.plan = cleaned
+	l.planVersion = l.version + 1
+	l.signal()
+}
+
+func trimThought(s string, maxBytes, keepBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - keepBytes
+	if start < 0 {
+		start = 0
+	}
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	if nl := strings.IndexByte(s[start:], '\n'); nl >= 0 && start+nl+1 < len(s) {
+		start += nl + 1
+	}
+	return "…\n" + s[start:]
+}
 
 func (w *Writer) Configure(id, value string) error {
 	snapshot, _ := w.Snapshot()

@@ -184,7 +184,7 @@ struct DevicesView: View {
                     lastActivity[link.project.id] = max(lastActivity[link.project.id] ?? .distantPast, date)
                 }
                 chats.append(RecentShortcut(id: link.id, agent: link.project.agent, title: link.conversation.title,
-                                            detail: "\(device.name) · \(link.project.agent.rawValue) · \(link.project.folderName)",
+                                            detail: "\(device.name) · \(link.project.folderName)",
                                             platform: platform, updated: link.date, conversationCore: device,
                                             open: { openConversation(link) }))
             }
@@ -195,10 +195,10 @@ struct DevicesView: View {
             }
         }
         return VStack(alignment: .leading, spacing: 20) {
-            RecentSection(title: "最近对话", icon: "bubble.left.and.bubble.right", titleWeight: .regular, identifier: "recent-conversation",
+            RecentSection(title: "最近对话", titleWeight: .regular, identifier: "recent-conversation",
                           rows: store.history.conversations.firstThree(chats, updated: \.updated, by: \.id, agent: \.agent, title: \.title),
                           selection: pane.selection)
-            RecentSection(title: "最近项目", icon: "folder", titleWeight: .semibold, identifier: "recent-project",
+            RecentSection(title: "最近项目", titleWeight: .semibold, identifier: "recent-project",
                           rows: store.history.projects.firstThree(projects, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
             if !libraries.pending.isEmpty {
                 ProgressView("正在读取最近记录").font(.callout)
@@ -235,7 +235,6 @@ private struct RecentShortcut: Identifiable {
 
 private struct RecentSection: View {
     let title: String
-    let icon: String
     let titleWeight: Font.Weight
     let identifier: String
     let rows: [RecentShortcut]
@@ -251,7 +250,13 @@ private struct RecentSection: View {
                         let selected = selection == row.id
                         Button(action: row.open) {
                             HStack(spacing: 12) {
-                                Image(systemName: icon).frame(width: 24).accessibilityHidden(true)
+                                if row.conversationCore != nil {
+                                    Image(row.agent.icon).renderingMode(.original).resizable().scaledToFit()
+                                        .frame(width: 24, height: 24)
+                                        .accessibilityLabel(row.agent.rawValue)
+                                } else {
+                                    Image(systemName: "folder").frame(width: 24).accessibilityHidden(true)
+                                }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(row.title).fontWeight(titleWeight).lineLimit(2)
                                     HStack(alignment: .firstTextBaseline, spacing: 4) {

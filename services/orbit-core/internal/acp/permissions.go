@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 type PermissionOption struct {
@@ -116,10 +117,7 @@ func (c *Client) queuePermission(f frame) bool {
 	if title == "" {
 		title = "操作请求批准"
 	}
-	detail := strings.Join(details, "\n")
-	if len(detail) > 128<<10 {
-		return false
-	}
+	detail := truncatePermissionDetail(strings.Join(details, "\n"), 32<<10)
 	p.mu.Lock()
 	if len(p.pending) >= 32 {
 		p.mu.Unlock()
@@ -129,6 +127,17 @@ func (c *Client) queuePermission(f frame) bool {
 	p.mu.Unlock()
 	p.changed()
 	return true
+}
+
+func truncatePermissionDetail(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "\n…（内容过长已截断）"
 }
 
 var ErrPermissionExpired = errors.New("permission or choice is no longer available")

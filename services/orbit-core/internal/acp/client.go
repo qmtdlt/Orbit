@@ -157,7 +157,7 @@ func (c *Client) decode(f frame, result any) error {
 		}
 		return RPCError(f.Error.Code)
 	}
-	if len(f.Result) == 0 || f.Result[0] != '{' || json.Unmarshal(f.Result, result) != nil {
+	if len(f.Result) == 0 || (f.Result[0] != '{' && string(f.Result) != "null") || json.Unmarshal(f.Result, result) != nil {
 		return ProtocolError("invalid result")
 	}
 	return nil
