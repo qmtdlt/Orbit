@@ -81,32 +81,48 @@ struct DraftImagePreview: View {
 }
 
 struct RecentScreenshotButton: View {
+    static let maximumSize = CGSize(width: 112, height: 240)
     let select: (PHAsset) -> Void
     let notice: (String) -> Void
-    @State private var preview: (asset: PHAsset, image: UIImage)?
+    @Environment(\.displayScale) private var displayScale
+    @State private var preview: (asset: PHAsset, image: UIImage?)?
     @State private var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var requested = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(spacing: 0) {
             if status == .notDetermined {
                 Button { requested = true } label: {
-                    AttachmentMenuLabel("最近截图", icon: "camera.viewfinder")
-                }
-            } else if let preview {
-                Button { select(preview.asset) } label: {
-                    HStack(spacing: 12) {
-                        Image(uiImage: preview.image)
-                            .resizable().scaledToFill().frame(width: 40, height: 40)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
-                        Text("最近截图")
+                    VStack(spacing: 6) {
+                        Image(systemName: "camera.viewfinder").font(.title2)
+                        Text("最近截图").font(.caption)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, minHeight: 76)
+                    .background(.regularMaterial, in: shape)
                 }
                 .accessibilityLabel("添加最近截图")
+            } else if let preview {
+                if let image = preview.image {
+                    Button { select(preview.asset) } label: {
+                        Image(uiImage: image)
+                            .resizable().scaledToFit()
+                            .clipShape(shape)
+                            .overlay { shape.strokeBorder(.primary.opacity(0.16), lineWidth: 1) }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("添加最近截图")
+                } else {
+                    ProgressView().frame(width: 48, height: 48)
+                        .background(.regularMaterial, in: shape)
+                }
             }
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .frame(maxHeight: Self.maximumSize.height, alignment: .bottom)
         .task(id: requested) {
             status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             if requested && status == .notDetermined {
@@ -130,20 +146,26 @@ struct RecentScreenshotButton: View {
                 return
             }
             if requested { select(asset); return }
+            preview = (asset, nil)
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
+            let targetSize = CGSize(width: Self.maximumSize.width * displayScale,
+                                    height: Self.maximumSize.height * displayScale)
             let thumbnail: UIImage? = await withCheckedContinuation { continuation in
-                PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 162, height: 210),
+                PHImageManager.default().requestImage(for: asset, targetSize: targetSize,
                                                       contentMode: .aspectFit, options: options) { image, info in
                     guard info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
                     continuation.resume(returning: image)
                 }
             }
             let remaining = date.addingTimeInterval(120).timeIntervalSinceNow
-            guard !Task.isCancelled, let thumbnail, remaining > 0 else { return }
+            guard !Task.isCancelled else { return }
+            guard let thumbnail, remaining > 0 else { preview = nil; return }
             preview = (asset, thumbnail)
-            try? await Task.sleep(for: .seconds(remaining))
+            do {
+                try await Task.sleep(for: .seconds(remaining))
+            } catch { return }
             preview = nil
         }
     }

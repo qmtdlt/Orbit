@@ -143,21 +143,7 @@ struct ChatAttachmentPicker: View {
             if isOpen {
                 Color.clear.contentShape(Rectangle()).onTapGesture { isOpen = false }
                     .accessibilityHidden(true)
-                let inset = max(8, bounds.minX)
-                let bottom = max(0, min(size.height - 4, bounds.maxY - 42))
-                ViewThatFits(in: .vertical) {
-                    rows.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { rows }.scrollBounceBehavior(.basedOnSize)
-                }
-                .padding(.horizontal, 20).padding(.vertical, 10)
-                .frame(width: max(0, min(320, size.width - inset * 2)))
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: 30).strokeBorder(.primary.opacity(0.14), lineWidth: 0.6) }
-                .shadow(color: .black.opacity(0.15), radius: 15, y: 5)
-                .padding(.leading, inset)
-                .frame(height: bottom, alignment: .bottomLeading)
-                .accessibilityAddTraits(.isModal)
-                .accessibilityAction(.escape) { isOpen = false }
+                menu
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -204,6 +190,39 @@ struct ChatAttachmentPicker: View {
         .onDisappear { work?.cancel(); loading = false; isOpen = false }
     }
 
+    private var menu: some View {
+        let inset = max(8, bounds.minX)
+        let bottom = max(0, min(size.height - 4, bounds.maxY - 42))
+        let availableWidth = max(0, size.width - inset * 2)
+        let gap: CGFloat = 12
+        let screenshotWidth = min(RecentScreenshotButton.maximumSize.width, availableWidth * 0.27)
+        let menuWidth = max(0, min(280, availableWidth - gap - screenshotWidth))
+
+        return HStack(alignment: .bottom, spacing: gap) {
+            ViewThatFits(in: .vertical) {
+                rows.fixedSize(horizontal: false, vertical: true)
+                ScrollView { rows }.scrollBounceBehavior(.basedOnSize)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(width: menuWidth)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 30).strokeBorder(.primary.opacity(0.14), lineWidth: 0.6) }
+            .shadow(color: .black.opacity(0.15), radius: 15, y: 5)
+
+            RecentScreenshotButton(select: addScreenshot) { message in
+                isOpen = false
+                notice = message
+            }
+            .frame(width: screenshotWidth)
+            .disabled(!canAdd)
+        }
+        .padding(.leading, inset)
+        .frame(height: bottom, alignment: .bottomLeading)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { isOpen = false }
+    }
+
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
@@ -213,7 +232,6 @@ struct ChatAttachmentPicker: View {
                 Button { open(.files) } label: { AttachmentMenuLabel(allowFiles ? "文件" : "从文件选图", icon: "paperclip") }
                     .accessibilityHint(allowFiles ? "从文件 App 选择附件" : "从文件 App 选择图片")
                 Button { paste() } label: { AttachmentMenuLabel("粘贴图片", icon: "doc.on.clipboard") }
-                RecentScreenshotButton(select: addScreenshot) { message in isOpen = false; notice = message }
             }
             .disabled(!canAdd)
             if let choosePlugin {
