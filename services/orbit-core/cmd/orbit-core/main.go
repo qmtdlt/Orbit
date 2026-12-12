@@ -11,11 +11,38 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/core"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
 )
+
+func antigravityPath(option string) (string, error) {
+	if option == "off" || option == "" {
+		return "", nil
+	}
+	if option != "auto" {
+		return exec.LookPath(option)
+	}
+
+	candidates := []string{"agy"}
+	// A terminal opened before installation can keep its old PATH across Core restarts.
+	if runtime.GOOS == "windows" {
+		if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
+			candidates = append(candidates, filepath.Join(local, "agy", "bin", "agy.exe"))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		candidates = append(candidates, filepath.Join(home, ".local", "bin", "agy"))
+	}
+	for _, candidate := range candidates {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path, nil
+		}
+	}
+	return "", nil
+}
 
 func main() {
 	dir, err := os.UserConfigDir()
@@ -34,23 +61,15 @@ func main() {
 	host := fmt.Sprintf("127.0.0.1:%d", *admin)
 	primary := &history.Reader{Command: flag.Args()}
 	var archive core.Archive = primary
-	if *agy != "off" {
-		path := *agy
-		if path == "auto" {
-			path, _ = exec.LookPath("agy")
-			if path == "" {
-				home, _ := os.UserHomeDir()
-				path, _ = exec.LookPath(filepath.Join(home, ".local", "bin", "agy"))
-			}
-		}
-		if path != "" {
-			resolved, err := exec.LookPath(path)
-			if err != nil {
-				log.Fatal(err)
-			}
-			archive = history.NewAgents(primary, resolved)
-			log.Print("Orbit Core: Antigravity ACP enabled")
-		}
+	path, err := antigravityPath(*agy)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if path != "" {
+		archive = history.NewAgents(primary, path)
+		log.Printf("Orbit Core: Antigravity ACP enabled (%s)", path)
+	} else if *agy == "auto" {
+		log.Print("Orbit Core: agy not found, Antigravity disabled")
 	}
 	s, err := core.New(archive, *state, *public, host)
 	if err != nil {

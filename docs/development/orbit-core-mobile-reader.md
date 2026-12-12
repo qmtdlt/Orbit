@@ -76,7 +76,9 @@ Windows 上使用 codex-acp 2.13.0 读取进行中的桌面会话，并用独立
 
 ### 在同一台主机使用 Antigravity
 
-Orbit Core 启动时从 PATH 或用户目录的 `.local/bin/agy` 查找 Antigravity CLI。也可以在 `--` 前传入 `-antigravity <可执行文件路径>`，或用 `-antigravity off` 关闭接入。CLI 使用运行 Core 的系统用户的登录状态。
+Orbit Core 启动时先从 PATH 查找 `agy`。如果找不到，Windows 会再检查 `%LOCALAPPDATA%\agy\bin\agy.exe`，各平台最后检查用户目录下的 `.local/bin/agy`。直接运行 Core 时，也可以在 `--` 前传入 `-antigravity <可执行文件路径>`，或用 `-antigravity off` 关闭接入。CLI 使用运行 Core 的系统用户的登录状态。
+
+安装 CLI 后重启 Core。启动日志出现 `Antigravity ACP enabled` 和可执行文件路径时，在 iOS 设备页下拉刷新即可显示图标，无需重新配对。如果日志显示 `agy not found`，请检查运行 Core 的用户及安装路径。
 
 在 iOS 的设备页选择「Antigravity」。项目来自 `agy acp` 分页返回的会话工作目录，以及通过该助手页面右上角「+」手动添加的目录。手动选择的目录按助手保存在主机的 `projects.json`，没有会话时也能显示。同一路径由两个助手分别使用时，各自显示自己的会话数。Codex Desktop 的无项目聊天目录过滤只作用于 Codex。读取和提问沿用现有的设备配对权限。
 
