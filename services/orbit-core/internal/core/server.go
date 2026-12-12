@@ -233,7 +233,7 @@ func (s *Server) Public() http.Handler {
 		if _, ok := s.archive.(*history.Agents); ok {
 			agent = "Codex · Antigravity"
 		}
-		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "outboxSendNow": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
+		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "outboxSendNow": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
 	})
 	api.HandleFunc("POST /v1/push", s.registerPush)
 	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)
@@ -241,6 +241,7 @@ func (s *Server) Public() http.Handler {
 	api.HandleFunc("POST /v1/folders", s.browseFolders)
 	api.HandleFunc("POST /v1/projects", s.addProject)
 	api.HandleFunc("GET /v1/projects", s.library)
+	api.HandleFunc("POST /v1/projects/{id}/remove", s.removeProject)
 	api.HandleFunc("POST /v1/projects/{id}/html-preview", s.htmlPreview)
 	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
 	api.HandleFunc("POST /v1/projects/{id}/sessions", s.createSession)
@@ -344,7 +345,8 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		for _, row := range cat.Sessions {
 			rows = append(rows, row)
 		}
-		send(w, 200, map[string]any{"projects": cat.Projects, "sessions": s.includeNewRows(rows, "", cat)})
+		listed, removed := s.projects.SplitByVisibility(cat.Projects)
+		send(w, 200, map[string]any{"projects": listed, "removedProjects": removed, "sessions": s.includeNewRows(rows, "", cat)})
 		return
 	}
 	if id := r.PathValue("id"); id != "" {
@@ -368,5 +370,6 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, rows)
 		return
 	}
-	send(w, 200, cat.Projects)
+	listed, _ := s.projects.SplitByVisibility(cat.Projects)
+	send(w, 200, listed)
 }

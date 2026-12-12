@@ -21,6 +21,7 @@ paths:
                   conversationIndex: {const: '1', description: 支持一次读取整台电脑的会话目录}
                   accountUsage: {const: '1', description: 支持只读查询电脑登录账户的订阅额度}
                   addProject: {const: '1', description: 支持浏览电脑文件夹及保存项目}
+                  removeProject: {const: '1', description: 支持从本机对应助手的项目列表移除项目}
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
@@ -105,6 +106,10 @@ paths:
                   projects:
                     type: array
                     items: {$ref: '#/components/schemas/Project'}
+                  removedProjects:
+                    description: 已移除的项目，仅用于关联历史对话。
+                    type: array
+                    items: {$ref: '#/components/schemas/Project'}
                   sessions:
                     type: array
                     items: {$ref: '#/components/schemas/Session'}
@@ -146,7 +151,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /v1/projects:
     post:
-      description: 需要提问权限。将现有目录保存为项目，重复添加返回相同的项目 ID。
+      description: 需要提问权限。将现有目录保存为项目，重新添加会恢复该助手下原有的项目 ID 和会话列表。
       requestBody:
         required: true
         content:
@@ -164,6 +169,23 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Project'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{id}/remove:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}}
+    post:
+      description: 需要提问权限。从此主机对应助手的项目列表移除，保留文件、历史对话和进行中的会话。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: 项目已从列表移除。
+          content:
+            application/json:
+              schema: {const: true}
         default: {$ref: '#/components/responses/Error'}
   /v1/projects/{id}/html-preview:
     parameters:

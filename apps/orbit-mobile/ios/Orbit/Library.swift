@@ -33,6 +33,9 @@ struct ProjectsView: View {
     @State private var refreshVersion = 0
     @State private var error: String?
     @State private var createError: String?
+    @State private var projectToRemove: Project?
+    @State private var removingProject = false
+    @State private var removalError: String?
     @State private var choosingFolder = false
     @State private var addedProject: String?
 
@@ -70,6 +73,7 @@ struct ProjectsView: View {
                         projectOrder = store.history.projects
                         expanded.insert(project.id)
                         addedProject = project.id
+                        Task { await load(force: true) }
                     }
                 }
         }
@@ -104,11 +108,21 @@ struct ProjectsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("添加项目", systemImage: "plus") { choosingFolder = true }
+                    .disabled(removingProject)
             }
         }
         .alert("无法新建会话", isPresented: Binding(get: { createError != nil }, set: { if !$0 { createError = nil } })) {
             Button("好") { createError = nil }
         } message: { Text(createError ?? "") }
+        .alert("从项目列表移除？", isPresented: Binding(get: { projectToRemove != nil }, set: { if !$0 { projectToRemove = nil } }), presenting: projectToRemove) { project in
+            Button("移除", role: .destructive) { Task { await remove(project) } }
+            Button("取消", role: .cancel) {}
+        } message: { project in
+            Text("\(project.folderName)\n\(project.path)\n\n电脑上的文件和历史对话都会保留。重新添加此文件夹即可恢复。")
+        }
+        .alert("无法移除项目", isPresented: Binding(get: { removalError != nil }, set: { if !$0 { removalError = nil } })) {
+            Button("好") { removalError = nil }
+        } message: { Text(removalError ?? "") }
     }
 
     private func projectHeader(_ project: Project, showPath: Bool) -> some View {
@@ -135,6 +149,12 @@ struct ProjectsView: View {
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
             .accessibilityHint("\(project.path)，\(project.count) 个对话")
             .accessibilityIdentifier("project-row")
+            .contextMenu {
+                Button("从项目列表移除", systemImage: "folder.badge.minus", role: .destructive) {
+                    projectToRemove = project
+                }
+                .disabled(removingProject)
+            }
             if core.hostInfo["createSession"] == "1" {
                 Button { create(in: project) } label: {
                     Image(systemName: "square.and.pencil").foregroundStyle(.secondary).frame(width: 44, height: 44)
@@ -165,6 +185,23 @@ struct ProjectsView: View {
             }
             error = nil
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+
+    private func remove(_ project: Project) async {
+        guard !removingProject else { return }
+        removingProject = true
+        defer { removingProject = false }
+        do {
+            let info = try await core.refreshHost()
+            guard info["removeProject"] == "1" else {
+                throw OrbitFailure(message: "请先更新这台电脑上的 Orbit Core，再下拉刷新。")
+            }
+            try await core.removeProject(project)
+            expanded.remove(project.id)
+            legacyRows?.removeAll { $0.id == project.id }
+            legacySessions[project.id] = nil
+            sessionErrors[project.id] = nil
+        } catch { removalError = error.localizedDescription }
     }
 
     private func create(in project: Project) {

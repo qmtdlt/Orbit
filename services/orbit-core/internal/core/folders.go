@@ -1,12 +1,15 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
 )
@@ -146,4 +149,36 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, 200, project)
+}
+
+func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authorized(w, r); !ok || !body(w, r, &struct{}{}) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+	defer cancel()
+	if !waitForSlot(ctx, s.catalogSlots, w) {
+		return
+	}
+	defer func() { <-s.catalogSlots }()
+	catalog, err := s.archive.Catalog(ctx)
+	if err != nil {
+		archiveProblem(w, ctx, "catalog", err, "读取项目列表失败，请重试")
+		return
+	}
+	id := r.PathValue("id")
+	if !slices.ContainsFunc(catalog.Projects, func(p history.Project) bool { return p.ID == id }) {
+		problem(w, 404, "找不到该项目")
+		return
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if _, ok := s.authorized(w, r); !ok {
+		return
+	}
+	if err := s.projects.Remove(id); err != nil {
+		problem(w, 500, "未能从项目列表移除，请重试")
+		return
+	}
+	send(w, 200, true)
 }
