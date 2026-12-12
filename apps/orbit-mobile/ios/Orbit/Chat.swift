@@ -253,9 +253,19 @@ struct ChatView: View {
                 })
             controls.padding(.horizontal, 16).padding(.vertical, 6)
         }
-        .background(Color.black)
+        .overlayPreferenceValue(ComposerBounds.self) { anchor in
+            if let anchor {
+                GeometryReader { geometry in
+                    QuickPromptWheel(availableHeight: geometry[anchor].minY) { prompt in
+                        if !chat.draft.isEmpty && !chat.draft.hasSuffix("\n") { chat.draft += "\n" }
+                        chat.draft += prompt.text
+                        composing = true
+                    }
+                }
+            }
+        }
+        .background(Color(uiColor: .systemBackground))
         .toolbar(.hidden, for: .tabBar)
-        .preferredColorScheme(.dark)
         .sheet(item: $preview) { file in
             HTMLPreview(core: chat.core, projectID: projectID, file: file)
         }
@@ -375,8 +385,9 @@ struct ChatView: View {
                         }.accessibilityLabel(chat.writer.state == "busy" && chat.core.chatDelivery ? "排队发送" : "发送").disabled(!chat.canSend)
                     }
                     .padding(.horizontal, 3)
-                    .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 23))
-                    .overlay { RoundedRectangle(cornerRadius: 23).strokeBorder(.white.opacity(0.12)) }
+                    .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 23))
+                    .overlay { RoundedRectangle(cornerRadius: 23).strokeBorder(Color(uiColor: .separator)) }
                 }
                 if chat.writer.state == "busy" || ["thinking", "answering", "working"].contains(chat.live?.phase ?? "") {
                     Label(chat.live?.phase == "thinking" ? "正在思考" : chat.live?.phase == "answering" ? "正在回复" : "正在处理", systemImage: "waveform")
@@ -397,6 +408,13 @@ struct ChatView: View {
             default: ProgressView(chat.writer.state == "loading" ? "正在同步会话" : "正在连接会话")
             }
         }
+    }
+}
+
+private struct ComposerBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let bounds = nextValue() { value = bounds }
     }
 }
 

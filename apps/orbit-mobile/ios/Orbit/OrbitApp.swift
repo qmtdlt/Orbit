@@ -4,12 +4,13 @@ import AVFoundation
 
 @main struct OrbitApp: App {
     @State private var store = DeviceStore()
+    @State private var quickPrompts = QuickPromptStore()
     var body: some Scene {
-        WindowGroup { OrbitHome(store: store) }
+        WindowGroup { OrbitHome(store: store).environment(quickPrompts) }
     }
 }
 
-private enum HomeTab { case devices, conversations }
+private enum HomeTab { case devices, conversations, settings }
 
 private struct OrbitHome: View {
     let store: DeviceStore
@@ -43,9 +44,12 @@ private struct OrbitHome: View {
             }
             .environment(\.horizontalSizeClass, sizeClass)
             .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right") }.tag(HomeTab.conversations)
+
+            NavigationStack { SettingsView() }
+                .environment(\.horizontalSizeClass, sizeClass)
+                .tabItem { Label("设置", systemImage: "gearshape") }.tag(HomeTab.settings)
         }
         .environment(\.horizontalSizeClass, .compact)
-        .preferredColorScheme(.dark)
         .tint(.primary)
         .task(id: phase) { if phase == .active { store.restore() } }
         .onChange(of: store.devices.map(\.id)) { _, ids in
@@ -53,6 +57,21 @@ private struct OrbitHome: View {
             if let link = chatPath.first, !ids.contains(link.deviceID) { chatPath = [] }
         }
         .sheet(isPresented: $pairing) { NavigationStack { PairView(store: store) } }
+    }
+}
+
+private struct SettingsView: View {
+    @State private var showQuickPrompts = false
+    var body: some View {
+        Form {
+            Section {
+                Button { showQuickPrompts = true } label: {
+                    Label("快捷提示词", systemImage: "text.quote")
+                }
+            }
+        }
+        .navigationTitle("设置")
+        .sheet(isPresented: $showQuickPrompts) { QuickPromptSettings() }
     }
 }
 

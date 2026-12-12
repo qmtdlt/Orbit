@@ -12,6 +12,7 @@
 		3447A3B681A36436E8CC5D77 /* Conversations.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACADFBB322671BB69A938C61 /* Conversations.swift */; };
 		355625C5290682D41BE1F963 /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972FD2D2EFAA9556198DF982 /* Connection.swift */; };
 		3C1966F6FD30FFB17B924D6C /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A17DE78E955A8861D45B386 /* Chat.swift */; };
+		BA733E7587DA4E199E9E1139 /* QuickPrompts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */; };
 		413FC6EE97061466A1A237F6 /* AnswerText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22EB8F05B5028081B6FC1CBE /* AnswerText.swift */; };
 		81FB9A8AAA5A4BC43503F489 /* Devices.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38BA8B3A5C682F3D8CE6DB3 /* Devices.swift */; };
 		96C00425795E94A845FC98A9 /* ChatImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEA27CE82A7E0CA3ABD7DD99 /* ChatImages.swift */; };
@@ -36,6 +37,7 @@
 		26EB023126B42D85C78E726C /* OrbitApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitApp.swift; sourceTree = "<group>"; };
 		32A784DA33982FF4B2555275 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		3A17DE78E955A8861D45B386 /* Chat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chat.swift; sourceTree = "<group>"; };
+		C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPrompts.swift; sourceTree = "<group>"; };
 		444AC380C2C310CC0A50365C /* HTMLPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLPreview.swift; sourceTree = "<group>"; };
 		45BD3BA3016A8B9A13CDDA3C /* ChatFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatFlowTests.swift; sourceTree = "<group>"; };
 		93E43D9E19F5EF7D480B0771 /* Orbit.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Orbit.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -53,6 +55,7 @@
 				22EB8F05B5028081B6FC1CBE /* AnswerText.swift */,
 				20936134E6681D18358932B7 /* Assets.xcassets */,
 				3A17DE78E955A8861D45B386 /* Chat.swift */,
+				C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */,
 				BEA27CE82A7E0CA3ABD7DD99 /* ChatImages.swift */,
 				972FD2D2EFAA9556198DF982 /* Connection.swift */,
 				ACADFBB322671BB69A938C61 /* Conversations.swift */,
@@ -181,6 +184,7 @@
 			files = (
 				413FC6EE97061466A1A237F6 /* AnswerText.swift in Sources */,
 				3C1966F6FD30FFB17B924D6C /* Chat.swift in Sources */,
+				BA733E7587DA4E199E9E1139 /* QuickPrompts.swift in Sources */,
 				96C00425795E94A845FC98A9 /* ChatImages.swift in Sources */,
 				355625C5290682D41BE1F963 /* Connection.swift in Sources */,
 				3447A3B681A36436E8CC5D77 /* Conversations.swift in Sources */,
