@@ -1,5 +1,6 @@
 """Synthetic ACP subprocess for the isolated iOS HTTPS test; no model credentials."""
 from pathlib import Path
+import base64
 import json
 import sys
 import time
@@ -15,6 +16,7 @@ project = archive.parent / "Orbit"
 keyboard_case = archive.parent.name == "ORBIT_KEYBOARD_INVITE"
 send_case = archive.parent.name == "ORBIT_SEND_INVITE"
 passive_case = archive.parent.name == "ORBIT_PASSIVE_INVITE"
+edge_case = archive.parent.name == "ORBIT_EDGE_INVITE"
 active_session = "session"
 delayed_prompt = None
 new_history = archive.with_suffix(".new.json")
@@ -65,6 +67,11 @@ for line in sys.stdin:
             # A fence gives its final line a distinct accessibility element.
             reply = "".join(f"第 {i} 行，键盘收放时保持当前消息可见。\n" for i in range(140))
             rows = [("agent_message", "long", reply + "```swift\nlet value = 1\n```\n长消息最后一行")]
+        elif edge_case:
+            image = base64.b64encode((project / "生成 预览.png").read_bytes()).decode()
+            rows = [("user_message", "photo", [dict(type="text", text="帮我看看这张图。"),
+                                                dict(type="image", mimeType="image/png", data=image)]),
+                    ("agent_message", "short", "我来检查图片和执行记录。")]
         elif send_case or passive_case or archive.parent.name == "ORBIT_SCROLL_INVITE":
             # Jump from inside a single huge user bubble in a long, lazy transcript.
             question = "\n\n".join(f"超长提问第 {i} 段，包含一行描述和多行需要检查的细节。\n- 第一项\n- 第二项" for i in range(60))
@@ -88,7 +95,9 @@ for line in sys.stdin:
     elif method == "session/resume":
         active_session = params["sessionId"]
         result = {"sessionId": active_session, "configOptions": options()}
-        update("state_update", state="running" if keyboard_case else "idle")
+        update("state_update", state="running" if keyboard_case or edge_case else "idle")
+        if edge_case:
+            update("tool_call", toolCallId="status", kind="execute", title="git status", status="in_progress")
     elif method == "session/set_config_option":
         if params["configId"] == "fast-mode":
             assert params["type"] == "boolean" and isinstance(params["value"], bool)

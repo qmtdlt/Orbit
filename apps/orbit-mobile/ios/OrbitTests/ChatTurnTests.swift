@@ -1,7 +1,25 @@
+import SwiftUI
 import XCTest
 @testable import Orbit
 
 final class ChatTurnTests: XCTestCase {
+    @available(iOS 18.0, *)
+    func testTranscriptDistanceAccountsForShortContentAndBounce() {
+        func metrics(height: CGFloat, offset: CGFloat) -> TranscriptScrollMetrics {
+            TranscriptScrollMetrics(ScrollGeometry(
+                contentOffset: CGPoint(x: 0, y: offset),
+                contentSize: CGSize(width: 390, height: height),
+                contentInsets: EdgeInsets(),
+                containerSize: CGSize(width: 390, height: 600)))
+        }
+        XCTAssertFalse(metrics(height: 300, offset: -50).awayFromBottom)
+        XCTAssertFalse(metrics(height: 300, offset: -160).awayFromBottom)
+        XCTAssertFalse(metrics(height: 1000, offset: 500).awayFromBottom)
+        XCTAssertFalse(metrics(height: 1000, offset: 400).needsAlignment)
+        XCTAssertFalse(metrics(height: 1000, offset: 321).awayFromBottom)
+        XCTAssertTrue(metrics(height: 1000, offset: 320).awayFromBottom)
+    }
+
     func testTranscriptPagesKeepRecentRowsTogetherAcrossHistoryUpdates() {
         let size = TranscriptPages.groupSize
         // Cross page boundaries in both directions as a live row is added,

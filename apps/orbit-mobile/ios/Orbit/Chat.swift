@@ -1522,14 +1522,22 @@ struct TranscriptPages {
     }
 }
 
-private struct BottomEdge: PreferenceKey {
-    enum Location: Equatable { case visible, near, away }
-    static let defaultValue = Location.away
-    static func reduce(value: inout Location, nextValue: () -> Location) { value = nextValue() }
+private let followDistance: CGFloat = 80
 
-    static func location(remaining: CGFloat) -> Location {
-        // Space below the last row isn't unread content, even in a paged chat.
-        remaining <= 12 ? .visible : (remaining < 80 ? .near : .away)
+@available(iOS 18.0, *)
+struct TranscriptScrollMetrics: Equatable {
+    let awayFromBottom: Bool
+    let needsAlignment: Bool
+
+    init(_ geometry: ScrollGeometry) {
+        // A translucent navigation bar can make the visible rect taller than
+        // the container. Compare both edges in scroll content coordinates.
+        let height = geometry.contentSize.height
+        let remaining = height - geometry.visibleRect.maxY
+        let scrollable = height > geometry.containerSize.height
+        awayFromBottom = scrollable && remaining >= followDistance
+        needsAlignment = (scrollable && (remaining > 12 || remaining < -1)) ||
+            abs(geometry.contentOffset.x + geometry.contentInsets.leading) > 1
     }
 }
 
@@ -1550,15 +1558,14 @@ private struct LatestMessageButton: View {
 private struct FollowChatEdge: ViewModifier {
     let showingTools: Bool
     let proxy: ScrollViewProxy
-    @State private var edge = BottomEdge.Location.visible
+    @State private var metrics: TranscriptScrollMetrics?
     @State private var following = true
     @State private var userScrolling = false
     @State private var idle = true
-    @State private var outsideBounds = false
 
     private var pinBottom: Bool { following && !userScrolling && !showingTools }
     private var needsRealignment: Bool {
-        pinBottom && idle && (edge != .visible || outsideBounds)
+        pinBottom && idle && metrics?.needsAlignment == true
     }
 
     private func jumpToEnd() {
@@ -1575,27 +1582,24 @@ private struct FollowChatEdge: ViewModifier {
             // the resize itself, without retaining a lazy row as the position.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(pinBottom ? .bottom : nil, for: .sizeChanges)
-            .onPreferenceChange(BottomEdge.self) { edge = $0 }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                let insets = geometry.contentInsets
-                let bottom = max(-insets.top, geometry.contentSize.height + insets.bottom - geometry.containerSize.height)
-                return abs(geometry.contentOffset.x + insets.leading) > 1 || geometry.contentOffset.y > bottom + 1
-            } action: { _, outside in
-                outsideBounds = outside
+            .onScrollGeometryChange(for: TranscriptScrollMetrics.self) { geometry in
+                TranscriptScrollMetrics(geometry)
+            } action: { _, current in
+                metrics = current
             }
             .onScrollPhaseChange { _, phase, context in
                 idle = phase == .idle
                 if phase == .interacting { userScrolling = true }
                 guard phase == .idle, userScrolling else { return }
                 userScrolling = false
-                // Only a drag changes the user's intent. A keyboard transition
-                // may briefly move the last page outside the reported visible rect.
-                let geometry = context.geometry
-                following = geometry.contentSize.height <= geometry.containerSize.height ||
-                    BottomEdge.location(remaining: geometry.contentSize.height - geometry.visibleRect.maxY) != .away
+                // Only a completed drag can opt out of following. A keyboard
+                // resize or a new reply must not bring up the button on its own.
+                let current = TranscriptScrollMetrics(context.geometry)
+                metrics = current
+                following = !current.awayFromBottom
             }
             .task(id: needsRealignment) {
-                // Coalesce visibility and geometry updates for one layout pass.
+                // Coalesce phase and geometry updates for one layout pass.
                 // Never tear down the transcript or scroll on every offset change.
                 guard needsRealignment else { return }
                 await Task.yield()
@@ -1603,17 +1607,20 @@ private struct FollowChatEdge: ViewModifier {
                 jumpToEnd()
             }
             .overlay(alignment: .bottom) {
-                if edge == .away && !userScrolling {
+                if !following && !userScrolling && metrics?.awayFromBottom == true {
                     LatestMessageButton {
-                        // Entering follow mode already schedules the jump above.
-                        // Only issue it directly when that transition won't happen.
-                        let willRealign = !following && !showingTools && idle
                         following = true
-                        if !willRealign { jumpToEnd() }
+                        // Otherwise entering follow mode schedules the jump above.
+                        if showingTools || !idle { jumpToEnd() }
                     }
                 }
             }
     }
+}
+
+private struct LegacyAwayFromBottom: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 private struct LegacyFollowChatEdge: ViewModifier {
@@ -1625,7 +1632,7 @@ private struct LegacyFollowChatEdge: ViewModifier {
     func body(content: Content) -> some View {
         content
             .defaultScrollAnchor(.bottom)
-            .onPreferenceChange(BottomEdge.self) { follow = $0 != .away }
+            .onPreferenceChange(LegacyAwayFromBottom.self) { follow = !$0 }
             .onChange(of: revision) { _, _ in
                 if follow && !showingTools { proxy.scrollTo(TranscriptTarget.end, anchor: .bottom) }
             }
@@ -1772,19 +1779,23 @@ private struct Transcript: View {
                         }
                         .frame(width: size.size.width, alignment: .leading)
                         .padding(.bottom, 35)
-                        .background {
-                            GeometryReader { tail in
-                                let remaining = tail.frame(in: .named("chat")).maxY - size.size.height
-                                Color.clear.preference(key: BottomEdge.self,
-                                    value: BottomEdge.location(remaining: remaining))
-                            }
-                        }
                         .id(TranscriptTarget.end)
                     }
                     .frame(width: size.size.width, alignment: .leading)
                     .padding(.top, 12)
+                    .background {
+                        if #unavailable(iOS 18.0) {
+                            // Measure the stack itself, which stays mounted even
+                            // when the final page has been recycled.
+                            GeometryReader { stack in
+                                let remaining = stack.frame(in: .named("chat")).maxY - size.size.height
+                                Color.clear.preference(key: LegacyAwayFromBottom.self, value: remaining >= followDistance)
+                            }
+                        }
+                    }
                 }
                 .coordinateSpace(name: "chat").scrollDismissesKeyboard(.interactively)
+                .accessibilityIdentifier("chat-transcript")
                 if #available(iOS 18.0, *) {
                     transcript.modifier(FollowChatEdge(showingTools: expandedTool != nil, proxy: proxy))
                 } else {

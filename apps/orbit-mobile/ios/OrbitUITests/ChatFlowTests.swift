@@ -83,7 +83,7 @@ final class ChatFlowTests: XCTestCase {
     }
 
     private func checkTranscriptBottom(in app: XCUIApplication, lastMessage: XCUIElement) {
-        let transcript = app.scrollViews.firstMatch
+        let transcript = app.scrollViews["chat-transcript"]
         let latest = app.buttons["回到最新消息"]
         XCTAssertTrue(lastMessage.isHittable)
         let bottomY = lastMessage.frame.midY
@@ -231,7 +231,7 @@ final class ChatFlowTests: XCTestCase {
         // stayed on screen as the keyboard and attachment tray took up space.
         let stoppedReply = app.scrollViews.staticTexts["已停止测试回复"]
         XCTAssertTrue(stoppedReply.isHittable)
-        app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        app.scrollViews["chat-transcript"].coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
         XCTAssertTrue(stoppedReply.isHittable)
@@ -287,7 +287,7 @@ final class ChatFlowTests: XCTestCase {
             send.press(forDuration: 0.8)
             app.buttons["排队发送"].tap()
             if keyboard.exists {
-                app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+                app.scrollViews["chat-transcript"].coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
             }
             let row = queueRows.containing(NSPredicate(format: "label == %@", text)).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -338,7 +338,7 @@ final class ChatFlowTests: XCTestCase {
         let thumbnail = app.buttons["查看聊天图片"].firstMatch
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 10))
         let caption = app.scrollViews.staticTexts["Use screenshot"]
-        if !caption.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        if !caption.isHittable { app.scrollViews["chat-transcript"].swipeDown() }
         XCTAssertTrue(caption.waitForExistence(timeout: 10))
         XCTAssertLessThan(thumbnail.frame.maxY, caption.frame.minY)
         XCTAssertEqual(thumbnail.frame.maxX, caption.frame.maxX, accuracy: 16)
@@ -347,7 +347,7 @@ final class ChatFlowTests: XCTestCase {
         preview.lifetime = .keepAlways
         add(preview)
         for _ in 0..<3 where !thumbnail.isHittable {
-            app.scrollViews.firstMatch.swipeDown()
+            app.scrollViews["chat-transcript"].swipeDown()
         }
         XCTAssertTrue(thumbnail.isHittable)
         thumbnail.tap()
@@ -371,7 +371,7 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 3"), object: app.buttons.matching(identifier: "查看聊天图片"))], timeout: 10) == .completed)
         // The navigation title can also contain the first question. Count only messages.
         let original = app.scrollViews.staticTexts.matching(identifier: "Hello Orbit")
-        if original.count == 0 { app.scrollViews.firstMatch.swipeDown() }
+        if original.count == 0 { app.scrollViews["chat-transcript"].swipeDown() }
         XCTAssertEqual(original.count, 1)
         app.terminate()
         app.launch()
@@ -383,8 +383,13 @@ final class ChatFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
+        // A failed test may have left its device paired. Open this test's host.
+        let agents = app.buttons.matching(identifier: "device-agent-Codex")
+        let index = agents.count
         pair(invite, in: app)
-        app.buttons["device-agent-Codex"].firstMatch.tap()
+        let agent = agents.element(boundBy: index)
+        XCTAssertTrue(agent.waitForExistence(timeout: 10))
+        agent.tap()
         let project = app.buttons["project-row"].firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 10))
         project.tap()
@@ -392,6 +397,54 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(session.waitForExistence(timeout: 10))
         session.tap()
         return app
+    }
+
+    private func captureTranscript(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testShortTranscriptHidesLatestAfterKeyboardResize() throws {
+        guard let invite = ProcessInfo.processInfo.environment["ORBIT_EDGE_INVITE"] else {
+            throw XCTSkip("Run the isolated Core short transcript fixture.")
+        }
+        let app = openFixtureChat(invite)
+        let take = app.buttons["接着问"]
+        XCTAssertTrue(take.waitForExistence(timeout: 10))
+        take.tap()
+        let transcript = app.scrollViews["chat-transcript"]
+        let image = transcript.buttons["查看聊天图片"].firstMatch
+        let reply = transcript.staticTexts["我来检查图片和执行记录。"]
+        let tool = transcript.buttons["tool-activity-summary"].firstMatch
+        let latest = app.buttons["回到最新消息"]
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 10))
+        XCTAssertTrue(tool.waitForExistence(timeout: 10))
+
+        func checkBottom(_ name: String, keyboardShown: Bool) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                keyboard.exists == keyboardShown && reply.isHittable && tool.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            captureTranscript(app, name)
+            if !keyboardShown {
+                XCTAssertTrue(image.isHittable)
+                XCTAssertLessThan(tool.frame.maxY - image.frame.minY, transcript.frame.height)
+            }
+            XCTAssertFalse(latest.exists)
+            XCTAssertFalse(latest.waitForExistence(timeout: 1))
+        }
+
+        transcript.swipeUp(velocity: .fast)
+        checkBottom("Short conversation at bottom without arrow", keyboardShown: false)
+        app.descendants(matching: .any)["compose"].firstMatch.tap()
+        checkBottom("Short conversation with keyboard without arrow", keyboardShown: true)
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        checkBottom("Short conversation after keyboard dismissal without arrow", keyboardShown: false)
+        app.buttons["设备管理"].tap()
+        returnToPairing(app)
     }
 
     func testFirstJumpToLatestFromLongUserBubble() throws {
@@ -405,7 +458,7 @@ final class ChatFlowTests: XCTestCase {
         let input = app.descendants(matching: .any)["compose"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         let keyboard = app.keyboards.firstMatch
-        let transcript = app.scrollViews.firstMatch
+        let transcript = app.scrollViews["chat-transcript"]
         let latest = app.buttons["回到最新消息"]
         let tail = transcript.staticTexts["这是最末尾的回复。"]
         let question = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "超长提问")).firstMatch
@@ -452,7 +505,16 @@ final class ChatFlowTests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         }
-        app.tabBars.buttons["设备管理"].tap()
+        transcript.swipeDown(velocity: .slow)
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        captureTranscript(app, "Long conversation reading history with arrow")
+        transcript.swipeUp(velocity: .fast)
+        let bottom = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in settled() }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [bottom], timeout: 5), .completed)
+        captureTranscript(app, "Long conversation after manual return without arrow")
+        XCTAssertFalse(latest.waitForExistence(timeout: 1))
+        XCTAssertTrue(settled())
+        app.buttons["设备管理"].tap()
         returnToPairing(app)
     }
 
@@ -465,7 +527,7 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(take.waitForExistence(timeout: 10))
         take.tap()
         let input = app.descendants(matching: .any)["compose"].firstMatch
-        let transcript = app.scrollViews.firstMatch
+        let transcript = app.scrollViews["chat-transcript"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
         input.typeText("Observe")
@@ -504,7 +566,7 @@ final class ChatFlowTests: XCTestCase {
         let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !visible() }, object: nil)
         lost.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for: [lost], timeout: 1.5), .completed)
-        app.tabBars.buttons["设备管理"].tap()
+        app.buttons["设备管理"].tap()
         returnToPairing(app)
     }
 
@@ -517,7 +579,7 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(take.waitForExistence(timeout: 10))
         take.tap()
         let input = app.descendants(matching: .any)["compose"].firstMatch
-        let transcript = app.scrollViews.firstMatch
+        let transcript = app.scrollViews["chat-transcript"]
         let send = app.buttons["发送"]
         let sending = app.buttons["正在发送"]
         let retry = app.buttons["重试同一条"]
@@ -556,9 +618,9 @@ final class ChatFlowTests: XCTestCase {
         retry.tap()
         checkConfirmed("Second", draft: "Third")
         transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
-        XCTAssertTrue(app.tabBars.buttons["设备管理"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["设备管理"].waitForExistence(timeout: 5))
         checkConfirmed("Second", draft: "Third")
-        app.tabBars.buttons["设备管理"].tap()
+        app.buttons["设备管理"].tap()
         returnToPairing(app)
     }
 
@@ -573,7 +635,7 @@ final class ChatFlowTests: XCTestCase {
 
         let input = app.descendants(matching: .any)["compose"].firstMatch
         let keyboard = app.keyboards.firstMatch
-        let transcript = app.scrollViews.firstMatch
+        let transcript = app.scrollViews["chat-transcript"]
         let tail = transcript.staticTexts["长消息最后一行"]
         let queue = app.scrollViews["chat-queue"]
         XCTAssertTrue(app.buttons["停止回复"].waitForExistence(timeout: 10))
@@ -594,7 +656,8 @@ final class ChatFlowTests: XCTestCase {
 
         func checkVisible(keyboardShown: Bool) {
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                keyboard.exists == keyboardShown && tail.exists && tail.isHittable &&
+                keyboard.exists == keyboardShown && !app.buttons["回到最新消息"].exists &&
+                tail.exists && tail.isHittable &&
                 transcript.frame.contains(CGPoint(x: tail.frame.midX, y: tail.frame.midY)) &&
                 tail.frame.maxY <= queue.frame.minY + 1 &&
                 (keyboardShown ? queue.frame.height < twoRows : abs(queue.frame.height - twoRows) < 1)
@@ -615,7 +678,7 @@ final class ChatFlowTests: XCTestCase {
             checkVisible(keyboardShown: false)
             XCTAssertEqual(rows.count, 2)
         }
-        app.tabBars.buttons["设备管理"].tap()
+        app.buttons["设备管理"].tap()
         returnToPairing(app)
     }
 

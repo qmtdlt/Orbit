@@ -85,7 +85,10 @@ def start_host(temp, stack, binary, tls, platform=None):
     proxy.socket = tls.wrap_socket(proxy.socket, server_side=True)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     stack.callback(proxy.shutdown)
-    process = subprocess.Popen([binary, "-port", str(backend), "-admin-port", str(admin), "-public", public, "-state", temp/"devices.json", "--", sys.executable, ios/"Tests/adapter.py", temp/"history.json"])
+    # Keep the fixture independent of any local Antigravity installation and history.
+    process = subprocess.Popen([binary, "-port", str(backend), "-admin-port", str(admin), "-public", public,
+                                "-state", temp/"devices.json", "-antigravity", "off", "--",
+                                sys.executable, ios/"Tests/adapter.py", temp/"history.json"])
     stack.callback(process.wait)
     stack.callback(process.terminate)
     manager = f"http://127.0.0.1:{admin}"
@@ -118,7 +121,7 @@ def main(temp, stack):
     hosts = {}
     for key, platform in [("ORBIT_UI_INVITE", None), ("ORBIT_KEYBOARD_INVITE", None),
                           ("ORBIT_SCROLL_INVITE", None), ("ORBIT_SEND_INVITE", None),
-                          ("ORBIT_PASSIVE_INVITE", None),
+                          ("ORBIT_PASSIVE_INVITE", None), ("ORBIT_EDGE_INVITE", None),
                           ("ORBIT_WIN_INVITE", ("Studio PC", "windows")), ("ORBIT_LINUX_INVITE", ("Linux 开发机", "linux"))]:
         directory = temp / key
         directory.mkdir()
