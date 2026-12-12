@@ -99,12 +99,18 @@ type PromptSuggestion struct {
 	Text    string `json:"text"`
 }
 
+// Copy the finished turn before a queued prompt can reset the live preview.
+type Completion struct {
+	Outcome string
+	Reply   string
+}
+
 type liveFeed struct {
 	planMode         *bool
 	canSetGoal       bool
 	skills           []Command
 	suggestion       *PromptSuggestion
-	onCompletion     func()
+	onCompletion     func(Completion)
 	mu               sync.Mutex
 	turn             TurnStatus
 	running          bool
@@ -467,7 +473,7 @@ func (l *liveFeed) finish(outcome string) {
 		l.running = false
 		l.turn.Finish(outcome)
 		if l.onCompletion != nil {
-			go l.onCompletion()
+			go l.onCompletion(Completion{Outcome: outcome, Reply: l.reply.String()})
 		}
 	}
 }
@@ -494,11 +500,12 @@ func (l *V1Feed) Start(promptID string) {
 	l.signal()
 }
 
-func (l *V1Feed) Finish(outcome string) {
+func (l *V1Feed) Finish(outcome string) Completion {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.finish(outcome)
 	l.signal()
+	return Completion{Outcome: outcome, Reply: l.reply.String()}
 }
 
 func (l *V1Feed) Tool(id, title, status, kind string)              { l.updateTool(id, title, status, kind, true) }
@@ -525,7 +532,7 @@ func (w *Writer) Configure(id, value string) error {
 }
 
 // Installed after resume replay, before the writer accepts mobile prompts.
-func (w *Writer) OnCompletion(callback func()) {
+func (w *Writer) OnCompletion(callback func(Completion)) {
 	w.live.mu.Lock()
 	defer w.live.mu.Unlock()
 	w.live.onCompletion = callback

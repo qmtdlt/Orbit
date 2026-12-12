@@ -719,6 +719,11 @@ final class ChatFlowTests: XCTestCase {
             XCTAssertTrue(app.staticTexts[host + " 上的消息"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.tabBars.buttons["对话"].isSelected)
             let devicesTab = app.tabBars.buttons["设备管理"]
+            app.scrollViews["chat-transcript"].swipeRight()
+            XCTAssertTrue(app.buttons["session-row"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(devicesTab.isSelected)
+            app.tabBars.buttons["对话"].tap()
+            XCTAssertTrue(app.staticTexts[host + " 上的消息"].waitForExistence(timeout: 5))
             devicesTab.tap()
             XCTAssertTrue(app.buttons["project-row"].firstMatch.waitForExistence(timeout: 5))
             devicesTab.tap()

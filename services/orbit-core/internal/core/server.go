@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
@@ -45,6 +46,7 @@ type Server struct {
 	archive      Archive
 	p            *pairs
 	public       string
+	lan          atomic.Pointer[lanInfo]
 	adminHost    string
 	slots        chan struct{}
 	catalogSlots chan struct{}
@@ -208,7 +210,9 @@ func (s *Server) Public() http.Handler {
 		if s.p.valid(b.Ticket) {
 			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: b.Ticket, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: int(lifetime.Seconds())})
 			name, _ := os.Hostname()
-			send(w, 200, map[string]string{"status": "paired", "name": name, "os": runtime.GOOS})
+			info := map[string]string{"status": "paired", "name": name, "os": runtime.GOOS}
+			s.addLANInfo(info)
+			send(w, 200, info)
 			return
 		}
 		if s.p.waiting(b.Ticket) {
@@ -216,6 +220,15 @@ func (s *Server) Public() http.Handler {
 			return
 		}
 		problem(w, 403, "申请已过期或被拒绝，请重新扫码")
+	})
+	return s.mobileAPI(m)
+}
+
+// The LAN listener starts with an empty mux. Browser assets and pairing
+// endpoints are only registered by Public on the loopback Serve backend.
+func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
+	m.HandleFunc("GET /orbit/ready", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
 	})
 	api := http.NewServeMux()
 	api.HandleFunc("GET /v1/host", func(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +247,10 @@ func (s *Server) Public() http.Handler {
 		if _, ok := s.archive.(*history.Agents); ok {
 			agent = "Codex · Antigravity"
 		}
-		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
+		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
+		info["pushDetails"] = "1"
+		s.addLANInfo(info)
+		send(w, 200, info)
 	})
 	api.HandleFunc("POST /v1/push", s.registerPush)
 	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)

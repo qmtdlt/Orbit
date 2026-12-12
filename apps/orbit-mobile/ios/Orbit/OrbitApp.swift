@@ -21,12 +21,52 @@ private enum HomeTab: String, CaseIterable {
     case conversations = "对话"
     case settings = "设置"
 
-    var icon: String {
-        switch self {
-        case .devices: "square.grid.2x2"
-        case .conversations: "bubble.left.and.bubble.right"
-        case .settings: "gearshape"
+    func icon(selected: Bool) -> some View {
+        Canvas { context, _ in
+            let ink = GraphicsContext.Shading.foreground
+            let pen = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+            // Keep translucent strokes from darkening where they overlap.
+            context.blendMode = .copy
+            func draw(_ path: Path) {
+                if selected { context.fill(path, with: ink) }
+                context.stroke(path, with: ink, style: pen)
+            }
+            func line(_ start: CGFloat, _ end: CGFloat, at y: CGFloat) {
+                var path = Path()
+                path.move(to: CGPoint(x: start, y: y))
+                path.addLine(to: CGPoint(x: end, y: y))
+                context.stroke(path, with: ink, style: pen)
+            }
+
+            switch self {
+            case .devices:
+                draw(Path(roundedRect: CGRect(x: 1.45, y: 3, width: 21.1, height: 14.4), cornerRadius: 3.8))
+                line(8.1, 15.9, at: 21)
+            case .conversations:
+                var bubble = Path()
+                bubble.move(to: .init(x: 2, y: 11))
+                bubble.addCurve(to: .init(x: 12, y: 2.5), control1: .init(x: 2, y: 5.7), control2: .init(x: 5.6, y: 2.5))
+                bubble.addCurve(to: .init(x: 22, y: 11), control1: .init(x: 18.4, y: 2.5), control2: .init(x: 22, y: 5.7))
+                bubble.addCurve(to: .init(x: 12, y: 19.6), control1: .init(x: 22, y: 16.6), control2: .init(x: 18.2, y: 19.6))
+                bubble.addCurve(to: .init(x: 9.1, y: 19.35), control1: .init(x: 10.8, y: 19.6), control2: .init(x: 10, y: 19.5))
+                bubble.addCurve(to: .init(x: 4.7, y: 21.3), control1: .init(x: 7.75, y: 20.4), control2: .init(x: 6.4, y: 21))
+                bubble.addQuadCurve(to: .init(x: 4.1, y: 20.55), control: .init(x: 3.8, y: 21.45))
+                bubble.addQuadCurve(to: .init(x: 4.9, y: 17.4), control: .init(x: 4.8, y: 19))
+                bubble.addCurve(to: .init(x: 2, y: 11), control1: .init(x: 2.95, y: 15.9), control2: .init(x: 2, y: 13.7))
+                bubble.closeSubpath()
+                draw(bubble)
+                if selected { context.blendMode = .clear }
+                line(8, 16, at: 9.25)
+                line(8, 13, at: 13.05)
+            case .settings:
+                for center in [CGPoint(x: 15.8, y: 7), CGPoint(x: 8.2, y: 17)] {
+                    line(2.5, center.x - 2.8, at: center.y)
+                    line(center.x + 2.8, 21.5, at: center.y)
+                    draw(Path(ellipseIn: CGRect(x: center.x - 2.8, y: center.y - 2.8, width: 5.6, height: 5.6)))
+                }
+            }
         }
+        .frame(width: 24, height: 24)
     }
 }
 
@@ -46,11 +86,16 @@ private struct OrbitHome: View {
     @State private var devicePath: [DeviceDestination] = []
     @State private var activeConversation: ConversationLink?
     @State private var pairing = false
+    @AppStorage("orbit.pushDetails") private var pushDetails = false
     @Namespace private var tabHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var pageBackground: Color {
-        Color(uiColor: tab == .settings ? .systemGroupedBackground : .systemBackground)
+    @ViewBuilder private var pageBackground: some View {
+        if tab == .devices && devicePath.isEmpty {
+            DevicesView.pageBackground
+        } else {
+            Color(uiColor: tab == .settings ? .systemGroupedBackground : .systemBackground)
+        }
     }
 
     var body: some View {
@@ -86,8 +131,8 @@ private struct OrbitHome: View {
             if state == .active { store.setBackgrounded(false) }
         }
         .task(id: phase) { if phase == .active { store.restore(); await notifications.refresh() } }
-        .task(id: "\(phase == .active)-\(notifications.denied)-\(notifications.token ?? "")-\(store.devices.map(\.id))") {
-            if phase == .active { await notifications.sync(store.devices) }
+        .task(id: "\(phase == .active)-\(notifications.denied)-\(notifications.token ?? "")-\(pushDetails)-\(store.devices.map(\.id))") {
+            if phase == .active { await notifications.sync(store.devices, showDetails: pushDetails) }
         }
         .task(id: notifications.destination) {
             guard let route = notifications.destination else { return }
@@ -145,7 +190,7 @@ private struct OrbitHome: View {
                 if let link = activeConversation,
                    let core = store.devices.first(where: { $0.id == link.deviceID }) {
                     ChatView(core: core, conversation: link.conversation, project: link.project, host: core.name,
-                             creationFields: link.creationFields) { row in
+                             creationFields: link.creationFields, showHome: { tab = .devices }) { row in
                         guard activeConversation?.id == link.id else { return }
                         var resolved = ConversationLink(core: core, project: link.project, conversation: row)
                         resolved.routeID = link.navigationID
@@ -171,7 +216,7 @@ private struct OrbitHome: View {
             .tag(HomeTab.conversations)
 
             NavigationStack {
-                SettingsView(store: store)
+                SettingsView(store: store, pushDetails: $pushDetails)
             }
             .environment(\.horizontalSizeClass, sizeClass)
             .toolbar(.hidden, for: .tabBar)
@@ -191,9 +236,7 @@ private struct OrbitHome: View {
                         tab = item
                     }
                 } label: {
-                    Image(systemName: item.icon)
-                        .symbolVariant(selected ? .fill : .none)
-                        .font(.system(size: 20, weight: .semibold))
+                    item.icon(selected: selected)
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
                         .frame(width: 66, height: 40)
                         .background {
@@ -225,6 +268,7 @@ private struct OrbitHome: View {
 
 private struct SettingsView: View {
     let store: DeviceStore
+    @Binding var pushDetails: Bool
     @State private var showQuickPrompts = false
     @AppStorage(ChatSendMode.preferenceKey) private var sendMode = ChatSendMode.immediate
     @AppStorage("orbit.autoRead") private var autoRead = false
@@ -243,6 +287,9 @@ private struct SettingsView: View {
                 Text("回复进行中时，立刻发送会补充到当前任务，排队发送会等本轮结束。仅支持排队的会话会自动排队。")
             }
             Section {
+                NavigationLink { ConnectionSettingsView(store: store) } label: {
+                    Label("通讯方式", systemImage: "network")
+                }
                 NavigationLink { UsageSettingsView(store: store) } label: {
                     Label("用量与限额", systemImage: "gauge.with.dots.needle.67percent")
                 }
@@ -260,13 +307,18 @@ private struct SettingsView: View {
             } footer: {
                 Text("停留在对话中时，自动朗读新出现的回复文字。")
             }
-            Section("任务完成通知") {
+            Section {
                 Button(notifications.denied || notifications.token != nil ? "系统通知设置" : "开启通知") {
                     if notifications.denied || notifications.token != nil {
                         if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                     } else { Task { await notifications.refresh(request: true) } }
                 }
+                Toggle("显示任务详情", isOn: $pushDetails)
                 if !notifications.status.isEmpty { Text(notifications.status).font(.footnote) }
+            } header: {
+                Text("任务完成通知")
+            } footer: {
+                Text("开启后，助手、项目、对话标题和回复节选会经 Apple 推送，可能显示在锁屏上。更改在各台电脑同步成功后生效。")
             }
             Section("关于 Orbit") {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知")
@@ -274,6 +326,73 @@ private struct SettingsView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showQuickPrompts) { QuickPromptSettings() }
+    }
+}
+
+private struct ConnectionSettingsView: View {
+    let store: DeviceStore
+    @State private var saveError: String?
+
+    var body: some View {
+        Group {
+            if !store.loaded {
+                ContentUnavailableView {
+                    Label("无法读取设备", systemImage: "desktopcomputer")
+                } description: {
+                    Text(store.notice ?? "请解锁后重试。")
+                } actions: {
+                    Button("重新读取设备") { store.restore() }
+                }
+            } else if store.devices.isEmpty {
+                ContentUnavailableView("尚未配对电脑", systemImage: "desktopcomputer",
+                                       description: Text("先在「设备管理」中添加电脑，再为它选择通讯方式。"))
+            } else {
+                Form {
+                    ForEach(store.devices) { core in
+                        Section {
+                            Picker("通讯方式", selection: policy(for: core)) {
+                                ForEach(ConnectionPolicy.allCases) { option in
+                                    Text(option.title).tag(option)
+                                        .disabled(option == .lanOnly && !core.lanReady)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            LabeledContent("当前连接", value: core.routeLabel ?? "未连接")
+                        } header: {
+                            Text(core.name).textCase(nil)
+                        } footer: {
+                            if !core.lanReady {
+                                Text("请先通过 Tailscale 连接已更新的 Orbit Core，验证电脑身份后即可使用局域网。")
+                            } else if core.policy == .automatic {
+                                Text("优先使用局域网，无法直连时自动使用 Tailscale。")
+                            } else if core.policy == .lanOnly && core.routeLabel == nil {
+                                Text("请在系统设置中允许 Orbit 访问本地网络，并确认这台设备与电脑在同一子网。")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("通讯方式")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .alert("无法保存通讯方式", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) {
+            Button("好") { saveError = nil }
+        } message: { Text(saveError ?? "") }
+    }
+
+    private func policy(for core: Connection) -> Binding<ConnectionPolicy> {
+        Binding(get: { core.policy }, set: { option in
+            guard option != core.policy else { return }
+            guard option != .lanOnly || core.lanReady else {
+                saveError = "请先通过 Tailscale 连接「\(core.name)」并验证电脑身份。"
+                return
+            }
+            do { try core.setPolicy(option) }
+            catch { saveError = error.localizedDescription }
+        })
     }
 }
 
@@ -338,7 +457,8 @@ struct PairView: View {
                     let result: [String: String] = try await OrbitHTTP.pair("pair/status", ["ticket": pending.pair.ticket], at: pending.pair.origin)
                     error = nil
                     if result["status"] == "paired" {
-                        try store.add(PairedHost(credentials: pending.pair, name: result["name"], os: result["os"]))
+                        try store.add(PairedHost(credentials: pending.pair, name: result["name"], os: result["os"],
+                                                 lan: LANIdentity(info: result)))
                         dismiss()
                         return
                     }

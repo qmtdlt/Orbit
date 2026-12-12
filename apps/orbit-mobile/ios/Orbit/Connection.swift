@@ -43,7 +43,13 @@ enum Vault {
         }
         guard status == errSecSuccess else { throw OrbitFailure(message: "无法保存到本机钥匙串，请解锁后重试。") }
     }
-    static func remove(_ key: String) { SecItemDelete(query(key) as CFDictionary) }
+    static func remove(_ key: String) { try? delete(key) }
+    static func delete(_ key: String) throws {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw OrbitFailure(message: "无法删除钥匙串中的配置，请解锁后重试。")
+        }
+    }
 }
 
 struct Credentials: Codable, Equatable {
@@ -72,13 +78,6 @@ struct Invitation {
     }
 }
 
-final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 enum OrbitHTTP {
     static let log = Logger(subsystem: "com.qmtdlt.OrbitMobile", category: "network")
 
@@ -90,13 +89,17 @@ enum OrbitHTTP {
         return parts.joined(separator: "/")
     }
 
-    static func makeSession() -> URLSession {
+    static func makeSession(for endpoint: OrbitEndpoint? = nil) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.timeoutIntervalForRequest = 105
         config.timeoutIntervalForResource = 150
-        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+        if endpoint?.isLAN == true {
+            config.allowsCellularAccess = false
+            config.connectionProxyDictionary = [:]
+        }
+        return URLSession(configuration: config, delegate: NoRedirect(endpoint: endpoint), delegateQueue: nil)
     }
 
     private static let pairingSession = makeSession()
@@ -141,7 +144,8 @@ enum OrbitHTTP {
     }
 
     static func fetch(_ path: String, _ body: [String: Any]?, at origin: URL, ticket: String?,
-                      session: URLSession? = nil, timeout: TimeInterval = 105) async throws -> (Data, HTTPURLResponse) {
+                      session: URLSession? = nil, timeout: TimeInterval = 105,
+                      pairedOrigin: URL? = nil) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         var req = URLRequest(url: origin.appendingPathComponent(path))
         req.timeoutInterval = timeout
@@ -150,7 +154,7 @@ enum OrbitHTTP {
         }
         if let body {
             req.httpMethod = "POST"
-            req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+            req.setValue((pairedOrigin ?? origin).absoluteString, forHTTPHeaderField: "Origin")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("1", forHTTPHeaderField: "X-Orbit-Permissions")
             req.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
@@ -186,7 +190,7 @@ enum OrbitHTTP {
 
 // A request retains its sessions while encoding its body and awaiting a response.
 // Retiring a generation must not invalidate a pending upload before data(for:) starts.
-@MainActor private final class HostSessions {
+@MainActor final class HostSessions {
     enum Channel {
         case live, history, other
         init(_ path: String) {
@@ -199,16 +203,33 @@ enum OrbitHTTP {
     }
 
     final class Reader {
-        let session = OrbitHTTP.makeSession()
+        let session: URLSession
+        init(_ endpoint: OrbitEndpoint) { session = OrbitHTTP.makeSession(for: endpoint) }
         deinit { session.finishTasksAndInvalidate() }
     }
 
     private var reads = [Channel: Reader]()
-    let transfers = OrbitHTTP.makeSession()
+    let endpoint: OrbitEndpoint
+    let transfers: URLSession
+
+    init(_ endpoint: OrbitEndpoint) {
+        self.endpoint = endpoint
+        transfers = OrbitHTTP.makeSession(for: endpoint)
+    }
+
+    func checkReady(timeout: TimeInterval) async throws {
+        var request = URLRequest(url: endpoint.url.appendingPathComponent("orbit/ready"))
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (_, response) = try await reader(.other).session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode
+        // The previous Core has no readiness route after a rollback.
+        guard status == 204 || (!endpoint.isLAN && status == 404) else { throw URLError(.badServerResponse) }
+    }
 
     func reader(_ channel: Channel) -> Reader {
         if let reader = reads[channel] { return reader }
-        let reader = Reader()
+        let reader = Reader(endpoint)
         reads[channel] = reader
         return reader
     }
@@ -218,8 +239,8 @@ enum OrbitHTTP {
         if reads[channel] === reader { reads[channel] = nil }
     }
 
-    func cancelReads() {
-        for reader in reads.values {
+    func cancelReads(only target: Channel? = nil) {
+        for (channel, reader) in reads where target == nil || target == channel {
             reader.session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
         }
     }
@@ -236,6 +257,8 @@ struct PairedHost: Codable, Equatable {
     var os: String?
 
     var pushRegistered: Bool?
+    var policy: ConnectionPolicy?
+    var lan: LANIdentity?
 
     var originKey: String {
         let url = credentials.origin
@@ -251,7 +274,7 @@ struct PairedHost: Codable, Equatable {
 
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var previousPath: NWPath?
-    @ObservationIgnored private var backgrounded = false
+    @ObservationIgnored fileprivate private(set) var backgrounded = false
     @ObservationIgnored private var recovery: Task<Void, Never>?
 
     init() {
@@ -259,7 +282,12 @@ struct PairedHost: Codable, Equatable {
             Task { @MainActor in
                 guard let self else { return }
                 defer { self.previousPath = path }
-                guard let previous = self.previousPath, previous != path, path.status == .satisfied else { return }
+                guard let previous = self.previousPath, previous != path else { return }
+                if path.status != .satisfied {
+                    self.recovery?.cancel()
+                    for device in self.devices { device.suspendRouting() }
+                    return
+                }
                 self.scheduleRecovery()
             }
         }
@@ -269,10 +297,19 @@ struct PairedHost: Codable, Equatable {
     deinit { monitor.cancel() }
 
     func setBackgrounded(_ background: Bool) {
-        guard backgrounded != background else { return }
+        if !background && !backgrounded {
+            // The local-network permission sheet can cause inactive → active
+            // without a background transition or an NWPath change.
+            for device in devices { device.retryLANDiscovery() }
+            return
+        }
         backgrounded = background
-        if background { recovery?.cancel() }
-        else { scheduleRecovery() }
+        if background {
+            recovery?.cancel()
+            for device in devices { device.suspendRouting() }
+        } else {
+            for device in devices { device.refreshHostAfterSync() }
+        }
     }
 
     private func scheduleRecovery() {
@@ -306,7 +343,7 @@ struct PairedHost: Codable, Equatable {
     func add(_ record: PairedHost) throws {
         guard loaded else { throw OrbitFailure(message: "请先解锁并重新读取设备列表。") }
         if let existing = devices.first(where: { $0.record.credentials == record.credentials }) {
-            try update(existing, name: record.name, os: record.os)
+            try update(existing, name: record.name, os: record.os, lan: record.lan)
             return
         }
         let connection = Connection(record: record, store: self)
@@ -314,6 +351,9 @@ struct PairedHost: Codable, Equatable {
         var next = devices
         if let index = next.firstIndex(where: { $0.record.originKey == record.originKey }) {
             connection.record.nickname = next[index].record.nickname
+            if record.lan != nil || next[index].policy != .lanOnly {
+                connection.record.policy = next[index].record.policy
+            }
             next[index] = connection
         } else {
             next.append(connection)
@@ -334,18 +374,21 @@ struct PairedHost: Codable, Equatable {
             device.discardCache()
             history.forget(host: record.originKey)
             if reason == nil, record.pushRegistered == true {
-                Task { _ = try? await OrbitHTTP.fetch("v1/push", ["token": ""], at: record.credentials.origin, ticket: record.credentials.ticket) }
+                Task { await device.unregisterPushAfterRemoval() }
             }
             notice = reason
         } catch { notice = error.localizedDescription }
     }
 
-    func update(_ device: Connection, name: String? = nil, os: String? = nil, pushRegistered: Bool? = nil, nickname: String? = nil) throws {
+    func update(_ device: Connection, name: String? = nil, os: String? = nil, pushRegistered: Bool? = nil,
+                nickname: String? = nil, policy: ConnectionPolicy? = nil, lan: LANIdentity? = nil) throws {
         guard let index = devices.firstIndex(where: { $0 === device }) else { throw CancellationError() }
         var record = device.record
         record.name = name?.isEmpty == false ? name : record.name
         record.os = os?.isEmpty == false ? os : record.os
         record.pushRegistered = pushRegistered ?? record.pushRegistered
+        record.policy = policy ?? record.policy
+        record.lan = lan ?? record.lan
         if let nickname {
             let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
             record.nickname = trimmed.isEmpty ? nil : trimmed
@@ -384,8 +427,14 @@ struct PairedHost: Codable, Equatable {
     @ObservationIgnored var pendingRequestIDs = [String: String]()
     // Keep polling separate from uploads and commands. A bad connection to one
     // computer must not interrupt a send, or the connection to another computer.
-    @ObservationIgnored private var network = HostSessions()
-    @ObservationIgnored private var lastReset: TimeInterval?
+    private let router = HostRouter()
+    var policy: ConnectionPolicy { record.policy ?? .automatic }
+    var lanReady: Bool { record.lan != nil }
+    var routeLabel: String? { router.label }
+    var connectedLANAddress: String? {
+        guard router.label != nil, let endpoint = router.active?.endpoint, endpoint.isLAN else { return nil }
+        return endpoint.url.host
+    }
     // A replaced read connection invalidates the last live status even while
     // fetch is transparently retrying the request on the new connection.
     private(set) var readGeneration = 0
@@ -407,6 +456,7 @@ struct PairedHost: Codable, Equatable {
     }
 
     func discardCache() {
+        Vault.remove(record.sshKey)
         activity.discard()
         let visits = store?.history.conversations.ids.filter { $0.host == record.originKey }.map(\.item) ?? []
         let sessions = Set(visits).union(cachedLibrary?.index.sessions.map(\.id) ?? [])
@@ -417,7 +467,7 @@ struct PairedHost: Codable, Equatable {
         pendingRequestIDs.removeAll()
         libraryRequest?.cancel()
         hostRequest?.cancel()
-        network.cancelReads()
+        router.reset()
         cachedLibrary = nil
         Task { [cache, unconfirmed] in
             if let index = await cache.library() {
@@ -429,6 +479,17 @@ struct PairedHost: Codable, Equatable {
     }
 
     var refreshInFlight: Bool { hostRequest != nil || libraryRequest != nil }
+
+    func setPolicy(_ policy: ConnectionPolicy) throws {
+        guard isPaired, let store else { throw CancellationError() }
+        guard policy != self.policy else { return }
+        guard policy != .lanOnly || lanReady else {
+            throw OrbitFailure(message: "请先通过 Tailscale 连接已更新的 Orbit Core。")
+        }
+        try store.update(self, policy: policy)
+        reconnect()
+        refreshHostAfterSync()
+    }
 
     // Explicit retry must not join the very request the user is trying to escape.
     func reconnect() {
@@ -443,19 +504,31 @@ struct PairedHost: Codable, Equatable {
 
     fileprivate func recoverConnection() {
         guard isPaired else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        if let lastReset, now - lastReset < 1 { return }
         replaceSessions()
         refreshHostAfterSync()
     }
 
+    fileprivate func suspendRouting() {
+        replaceSessions()
+    }
+
+    fileprivate func retryLANDiscovery() {
+        guard lanReady, policy != .tailscaleOnly else { return }
+        if router.active == nil {
+            // The permission alert may have outlasted the discovery window.
+            // Wake pre-dispatch waiters so they can retry with the new grant.
+            replaceSessions()
+            refreshHostAfterSync()
+        } else {
+            router.considerLAN(for: record, force: true)
+        }
+    }
+
     private func replaceSessions() {
         readGeneration += 1
-        lastReset = ProcessInfo.processInfo.systemUptime
         hostUpdated = nil
         libraryUpdated = nil
-        network.cancelReads()
-        network = HostSessions()
+        router.reset()
         OrbitHTTP.log.info("Recreated host network sessions")
     }
 
@@ -492,7 +565,10 @@ struct PairedHost: Codable, Equatable {
         chatDelivery = info["chatDelivery"] == "1"
         outboxSendNow = info["outboxSendNow"] == "1"
         htmlPreview = info["htmlPreview"] == "1"
-        try store?.update(self, name: info["name"], os: info["os"])
+        let lan = LANIdentity(info: info, previous: record.lan)
+        let changed = lan != nil && lan != record.lan
+        try store?.update(self, name: info["name"], os: info["os"], lan: lan)
+        router.considerLAN(for: record, force: changed)
         hostInfo = info
         hostUpdated = Date()
         return info
@@ -508,9 +584,19 @@ struct PairedHost: Codable, Equatable {
         return fields
     }
 
-    func registerPush(_ token: String) async throws {
-        let _: Bool = try await request("v1/push", ["token": token])
+    func registerPush(_ token: String, showDetails: Bool = false) async throws {
+        var fields: [String: Any] = ["token": token]
+        if showDetails { fields["details"] = true }
+        let _: Bool = try await request("v1/push", fields)
         try store?.update(self, name: nil, os: nil, pushRegistered: !token.isEmpty)
+    }
+
+    fileprivate func unregisterPushAfterRemoval() async {
+        defer { router.reset() }
+        guard let sessions = try? await router.sessions(for: record) else { return }
+        _ = try? await OrbitHTTP.fetch("v1/push", ["token": ""], at: sessions.endpoint.url,
+                                       ticket: record.credentials.ticket, session: sessions.transfers,
+                                       pairedOrigin: record.credentials.origin)
     }
 
     func request<T: Decodable>(_ path: String, _ body: [String: Any]? = nil) async throws -> T {
@@ -518,43 +604,94 @@ struct PairedHost: Codable, Equatable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    private func monitorRead(_ path: String, on sessions: HostSessions) -> Task<Void, Never>? {
+        guard policy == .automatic, lanReady,
+              path == "v1/host" || path == "v1/conversations" || path.hasSuffix("/updates"),
+              sessions.endpoint.isLAN || LANDiscovery.hasLocalInterface else { return nil }
+        return Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            if !sessions.endpoint.isLAN, self?.router.active?.endpoint.isLAN == true {
+                // A slow remote response can be normal for a large history.
+                // Abandon it only if the old connection also fails readiness.
+                do { try await sessions.checkReady(timeout: 2) }
+                catch { if !Task.isCancelled { sessions.cancelReads() } }
+                return
+            }
+            self?.router.checkAfterStall(sessions) { [weak self] in
+                self?.router.failed(sessions, invalidate: true)
+                self?.readGeneration += 1
+            }
+        }
+    }
+
     func fetch(_ path: String, _ body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
         let readTimeout = OrbitHTTP.readTimeout(path, body: body)
         let channel = HostSessions.Channel(path)
         var timeout = readTimeout ?? 105
         var retry = false
+        var reselected = false
         while true {
+            guard isPaired, store?.backgrounded == false, !Task.isCancelled else { throw CancellationError() }
+            let generation = router.generation
+            let current: HostSessions
+            do {
+                current = try await router.sessions(for: record)
+                guard generation == router.generation else { throw URLError(.networkConnectionLost) }
+            } catch {
+                // A path change before dispatch is safe even for commands.
+                guard generation != router.generation, !reselected, !Task.isCancelled else { throw error }
+                reselected = true
+                continue
+            }
             guard isPaired, !Task.isCancelled else { throw CancellationError() }
-            let current = network
             let reader = readTimeout == nil ? nil : current.reader(channel)
-            defer { withExtendedLifetime((current, reader)) {} }
+            let monitor = reader == nil ? nil : monitorRead(path, on: current)
+            defer {
+                monitor?.cancel()
+                withExtendedLifetime((current, reader)) {}
+            }
             let session = reader?.session ?? current.transfers
             let fields = retry ? OrbitHTTP.retryBody(path, body) : body
             do {
-                let result = try await OrbitHTTP.fetch(path, fields, at: record.credentials.origin,
-                                                       ticket: record.credentials.ticket, session: session, timeout: timeout)
+                let result = try await OrbitHTTP.fetch(path, fields, at: current.endpoint.url,
+                                                       ticket: record.credentials.ticket, session: session, timeout: timeout,
+                                                       pairedOrigin: record.credentials.origin)
                 guard isPaired, !Task.isCancelled else { throw CancellationError() }
-                if readTimeout != nil, current !== network { throw URLError(.cancelled) }
+                if readTimeout != nil, generation != router.generation { throw URLError(.cancelled) }
+                router.connected(current)
+                if case let .lan(url, key) = current.endpoint, var lan = record.lan, lan.key == key,
+                   router.active === current, lan.lastAddress != url.host {
+                    lan.lastAddress = url.host
+                    try? store?.update(self, lan: lan)
+                }
                 return result
             } catch let error as OrbitFailure {
-                if error.status == 401 {
-                    store?.remove(self, reason: "这台电脑需要重新配对。")
-                } else if readTimeout != nil, current !== network {
+                if readTimeout != nil, generation != router.generation {
                     // In particular, a late session_missing must not erase a new transcript.
                     guard !retry else { throw URLError(.cancelled) }
                     retry = true
                     continue
+                } else if error.status == 401 {
+                    store?.remove(self, reason: "这台电脑需要重新配对。")
                 }
                 throw error
             } catch let error as URLError {
                 guard isPaired, !Task.isCancelled else { throw CancellationError() }
-                guard let reader, !retry else { throw error }
-                let stillCurrent = current === network
+                let stillCurrent = router.active === current
+                // A failed write may already have reached Core. Invalidate its
+                // path for subsequent work, but never dispatch the write twice.
                 if stillCurrent {
-                    guard error.code != .cancelled else { throw error }
-                    current.retire(channel, reader: reader)
-                    if channel == .live { readGeneration += 1 }
+                    let invalidate = current.endpoint.isLAN || (policy == .automatic && lanReady)
+                    router.failed(current, invalidate: invalidate)
+                    if invalidate {
+                        readGeneration += 1
+                    } else {
+                        guard error.code != .cancelled else { throw error }
+                        if let reader { current.retire(channel, reader: reader) }
+                        if channel == .live { readGeneration += 1 }
+                    }
                 }
+                guard reader != nil, !retry else { throw error }
                 retry = true
                 // An expired cursor can turn a small delta into a full replay.
                 // Give that one retry the Core's complete history-read budget.
@@ -562,7 +699,7 @@ struct PairedHost: Codable, Equatable {
                     _ = try await refreshHost()
                     timeout = 105
                 }
-                if stillCurrent { try await Task.sleep(for: .milliseconds(350)) }
+                if stillCurrent && router.active != nil { try await Task.sleep(for: .milliseconds(350)) }
             }
         }
     }

@@ -31,7 +31,7 @@ type agySession struct {
 	echoed       bool
 	retryKey     string
 	retryID      string
-	onCompletion func()
+	onCompletion func(acp.Completion)
 	pendingID    string
 	options      []acp.Option
 }
@@ -85,8 +85,12 @@ func (w *agySession) LastActivity() time.Time {
 	defer w.mu.Unlock()
 	return w.lastActivity
 }
-func (w *agySession) Busy() bool            { w.mu.Lock(); defer w.mu.Unlock(); return w.busy }
-func (w *agySession) OnCompletion(f func()) { w.mu.Lock(); defer w.mu.Unlock(); w.onCompletion = f }
+func (w *agySession) Busy() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.busy }
+func (w *agySession) OnCompletion(f func(acp.Completion)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onCompletion = f
+}
 
 // ACP v1 describes an option with "id" but addresses it with "configId".
 type agyConfigOption struct {
@@ -329,8 +333,9 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 	w.mu.Lock()
 	w.busy = false
 	w.pendingID = ""
+	var completion acp.Completion
 	if id != "" {
-		w.live.Finish(agyOutcome(result.StopReason, err))
+		completion = w.live.Finish(agyOutcome(result.StopReason, err))
 		w.retryID, w.retryKey = "", ""
 		if err != nil {
 			// No echo or reply: undo only this attempt's provisional user row.
@@ -351,8 +356,8 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 	if err != nil {
 		return "", err
 	}
-	if callback != nil {
-		go callback()
+	if callback != nil && id != "" {
+		go callback(completion)
 	}
 	return id, nil
 }

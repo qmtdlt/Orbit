@@ -11,7 +11,7 @@ Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可�
 - [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
 - [Orbit 架构方案](docs/architecture/orbit-architecture.html)包含架构图、Core 模块职责、协议、恢复策略、验收目标和开发阶段。可从本地或 Codespaces 下载后用浏览器阅读。
 
-原生 iPhone 和 iPad 客户端支持附图提问、前台流式回复和会话设置。Codex 工作时可以立即插队，也可以把下一项任务留在电脑上排队。[安装与配对](docs/development/orbit-ios.md)
+原生 iPhone 和 iPad 客户端默认优先直连同一局域网的电脑，外出时使用已连接的 Tailscale。可在「设置 → 通讯方式」为每台电脑指定连接方式。客户端支持附图提问、前台流式回复和会话设置。Codex 工作时可以立即插队，也可以把下一项任务留在电脑上排队。[安装与配对](docs/development/orbit-ios.md)
 
 ## 云端开发
 

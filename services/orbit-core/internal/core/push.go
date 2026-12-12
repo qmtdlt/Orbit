@@ -9,7 +9,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
+	"strings"
 	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
 )
 
 type pushProvider struct {
@@ -39,7 +44,10 @@ func loadPushProvider() (*pushProvider, error) {
 }
 
 func (s *Server) registerPush(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Token string }
+	var b struct {
+		Token   string
+		Details bool
+	}
 	if !body(w, r, &b) {
 		return
 	}
@@ -65,8 +73,10 @@ func (s *Server) registerPush(w http.ResponseWriter, r *http.Request) {
 		problem(w, 401, "请重新配对")
 		return
 	}
-	if device.PushToken != b.Token {
+	details := b.Token != "" && b.Details
+	if device.PushToken != b.Token || device.PushDetails != details {
 		device.PushToken = b.Token
+		device.PushDetails = details
 		next[key] = device
 		if err := p.save(next); err != nil {
 			problem(w, 500, "无法保存通知设置")
@@ -77,32 +87,99 @@ func (s *Server) registerPush(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) attachNotifications(id string, v *writeSession) {
-	source, ok := v.client.(interface{ OnCompletion(func()) })
+	source, ok := v.client.(interface{ OnCompletion(func(acp.Completion)) })
 	if !ok || s.push == nil {
 		return
 	}
-	source.OnCompletion(func() {
+	source.OnCompletion(func(turn acp.Completion) {
 		s.p.mu.Lock()
-		var token string
+		var owner Device
 		for _, d := range s.p.devices {
 			if d.ID == v.owner && d.CanPrompt && d.Until.After(time.Now()) {
-				token = d.PushToken
+				owner = d
 				break
 			}
 		}
 		s.p.mu.Unlock()
-		if token == "" {
+		if owner.PushToken == "" {
 			return
 		}
-		if err := s.push.send(token, s.public, id); err != nil {
+		alert := map[string]string{"title": "Orbit", "body": "本轮任务已结束，点按查看对话。"}
+		if owner.PushDetails {
+			alert["title"], alert["subtitle"] = s.pushLabels(id)
+			alert["body"] = pushBody(turn)
+		}
+		if err := s.push.send(owner.PushToken, s.public, id, alert); err != nil {
 			log.Printf("Orbit 任务通知: %v", err)
 		}
 	})
 }
 
-func (p *pushProvider) send(token, origin, session string) error {
+func (s *Server) pushLabels(id string) (string, string) {
+	row := history.Session{ID: id}
+	s.writeMu.Lock()
+	for _, c := range s.creates {
+		if c.row.ID == id {
+			row = c.row
+			break
+		}
+	}
+	s.writeMu.Unlock()
+	project, title := "", row.Title
+	if labels, ok := s.archive.(interface {
+		CachedLabels(history.Session) (string, string)
+	}); ok {
+		project, title = labels.CachedLabels(row)
+	}
+	title = pushText(title, 32)
+	if title == "" || title == "新会话" || title == "未命名会话" {
+		title = "对话 " + digest(id)[:6]
+	}
+	source := "Codex"
+	if strings.HasPrefix(id, "agy-") {
+		source = "Antigravity"
+	}
+	if project = pushText(project, 18); project != "" {
+		source += " · " + project
+	}
+	return source, title
+}
+
+var pushLink = regexp.MustCompile(`!?\[([^\]\n]*)\]\([^\n)]*\)`)
+
+func pushText(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	runes := []rune(text)
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return text
+}
+
+func pushBody(turn acp.Completion) string {
+	switch turn.Outcome {
+	case "stopped":
+		return "本轮已停止。"
+	case "failed":
+		return "本轮执行失败，点按查看详情。"
+	case "completed":
+		// Use only the assistant's reply, never tool output or thoughts.
+		text, _, _ := strings.Cut(turn.Reply, "<oai-mem-citation>")
+		text, _, _ = strings.Cut(text, "```")
+		text = pushLink.ReplaceAllString(text, "$1")
+		text = strings.NewReplacer("**", "", "`", "", "__", "").Replace(text)
+		if excerpt := pushText(strings.TrimLeft(text, " \t\r\n#>-*"), 100); excerpt != "" {
+			return excerpt
+		}
+		return "本轮已完成，点按查看对话。"
+	default:
+		return "本轮任务已结束，点按查看对话。"
+	}
+}
+
+func (p *pushProvider) send(token, origin, session string, alert map[string]string) error {
 	payload, err := json.Marshal(map[string]any{
-		"aps":    map[string]any{"alert": map[string]string{"title": "Orbit", "body": "本轮任务已结束，点按查看对话。"}, "sound": "default"},
+		"aps":    map[string]any{"alert": alert, "sound": "default"},
 		"origin": origin, "session": session,
 	})
 	if err != nil {

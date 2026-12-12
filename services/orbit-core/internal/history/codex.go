@@ -205,6 +205,27 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 	return r.catalogSnapshot(ctx, "")
 }
 
+// A writer has already looked up its project. Don't start an adapter or
+// delay a notification to refresh the catalog when a turn ends.
+func (r *Reader) CachedLabels(row Session) (project, title string) {
+	cat := r.catalog.Load()
+	if cat == nil {
+		return "", row.Title
+	}
+	if listed, ok := cat.Sessions[row.ID]; ok {
+		row.Project = listed.Project
+		if listed.Title != "" && listed.Title != "未命名会话" && listed.Title != "新会话" {
+			row.Title = listed.Title
+		}
+	}
+	for _, p := range cat.Projects {
+		if p.ID == row.Project {
+			return p.Name, row.Title
+		}
+	}
+	return "", row.Title
+}
+
 func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalog, error) {
 	gate := r.catalogGate()
 	select {

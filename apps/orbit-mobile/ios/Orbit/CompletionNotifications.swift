@@ -38,22 +38,28 @@ import UserNotifications
         status = "注册通知失败：" + error.localizedDescription
     }
 
-    func sync(_ devices: [Connection]) async {
+    func sync(_ devices: [Connection], showDetails: Bool) async {
         guard let token else {
             if denied {
                 for core in devices where core.record.pushRegistered == true { try? await core.registerPush("") }
             }
             return
         }
+        status = "正在同步通知设置…"
         var details: [String] = []
         for core in devices {
             do {
                 let info = try await core.refreshHost()
+                try Task.checkCancellation()
                 guard info["completionPush"] == "1" else {
                     details.append(core.name + " 尚未配置推送")
                     continue
                 }
-                try await core.registerPush(token)
+                let supported = info["pushDetails"] == "1"
+                try await core.registerPush(token, showDetails: showDetails && supported)
+                if showDetails && !supported {
+                    details.append(core.name + " 需要更新 Core 才能显示任务详情")
+                }
             } catch { details.append(core.name + "：" + error.localizedDescription) }
         }
         guard !Task.isCancelled else { return }

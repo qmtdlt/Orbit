@@ -1,6 +1,6 @@
 # Orbit 文档索引
 
-[Orbit 架构方案 v1.3](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0002](decisions/0002-tailscale.md) 记录手机手动启用 Tailscale、访问 Core 及真机验收的约定，取代此前的阿里云中转方案。
+[Orbit 架构方案 v1.3](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0002](decisions/0002-tailscale.md) 确定通过 Tailscale 配对和远程访问。[ADR 0003](decisions/0003-lan-routing.md) 补充原生 iOS 客户端的局域网优先策略。
 
 ## 组件与源码位置
 

@@ -783,16 +783,16 @@ private struct OutgoingMessage {
 
     // Capture and detach this draft at the tap, before any capability lookup
     // or network suspension. Only the composer owns subsequent edits.
-    func send(_ requested: ChatSendMode) {
-        guard canSend, core.isPaired, let lease = writer.lease else { return }
+    func send(_ requested: ChatSendMode) -> Bool {
+        guard canSend, core.isPaired, let lease = writer.lease else { return false }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 32768 else {
-            notice = "请输入不超过 32 KB 的消息。"; return
+            notice = "请输入不超过 32 KB 的消息。"; return false
         }
         if live?.canSetGoal == true && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
             let objective = text.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return }
-            guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return }
+            guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return false }
+            guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return false }
         }
         let mode = queueOnly ? ChatSendMode.queued : requested
         let item = Pending(requestId: UUID().uuidString, text: text,
@@ -802,13 +802,14 @@ private struct OutgoingMessage {
             try item.write(to: pendingFile)
         } catch {
             notice = "无法在手机上保存待发送消息，请检查可用空间。"
-            return
+            return false
         }
         pending = item
         draft = ""
         images = []
         files = []
         beginSending(item, lease: lease)
+        return true
     }
 
     func retry(_ id: String) {
@@ -935,6 +936,7 @@ struct ChatView: View {
     @State private var recoveryCreation: [String: String]?
     private var creationFields: [String: String]? { recoveryCreation ?? initialCreation }
     @State private var confirmRecovery = false
+    let showHome: () -> Void
     let created: (Conversation) -> Void
     @State private var openedFromCreate: Bool
     @State private var createAttempt = 0
@@ -955,9 +957,12 @@ struct ChatView: View {
     @State private var dictation = ChatDictation()
     @FocusState private var composing: Bool
     @Environment(\.scenePhase) private var phase
-    init(core: Connection, conversation: Conversation, project: Project, host: String, creationFields: [String: String]? = nil, created: @escaping (Conversation) -> Void = { _ in }) {
+    init(core: Connection, conversation: Conversation, project: Project, host: String,
+         creationFields: [String: String]? = nil, showHome: @escaping () -> Void,
+         created: @escaping (Conversation) -> Void = { _ in }) {
         _openedFromCreate = State(initialValue: creationFields != nil)
         self.initialCreation = creationFields
+        self.showHome = showHome
         self.created = created
         self.context = host + " · " + project.name
         self.projectID = project.id
@@ -970,6 +975,7 @@ struct ChatView: View {
                 .id("\(chat.base)#\(transcriptGeneration)")
                 .contentShape(Rectangle())
                 .onTapGesture { composing = false }
+                .modifier(ChatHomeSwipe(showHome: showHome))
                 .environment(\.openURL, OpenURLAction { url in
                     guard let file = ProjectHTML(previewURL: url) else { return .systemAction }
                     preview = file
@@ -1471,8 +1477,8 @@ struct ChatView: View {
                     if let stopTurn {
                         composing = false
                         Task { await chat.perform("stop", body: ["turn": stopTurn]) }
-                    } else {
-                        chat.send(sendMode)
+                    } else if chat.send(sendMode) {
+                        composing = false
                     }
                 } label: {
                     Group {
@@ -1484,7 +1490,7 @@ struct ChatView: View {
                                 .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : .secondary)
                         }
                     }
-                    .frame(width: 32, height: 32)
+                    .frame(width: 28, height: 28)
                     .background(enabled ? chatAccent : Color(uiColor: .tertiarySystemFill), in: Circle())
                     .frame(width: 44, height: 44)
                 }
@@ -1494,7 +1500,7 @@ struct ChatView: View {
                     if chat.core.chatDelivery && !chat.queueOnly && chat.canSend {
                         let alternate = sendMode.alternate
                         Button(alternate.title, systemImage: alternate == .immediate ? "arrow.up" : "list.bullet") {
-                            chat.send(alternate)
+                            if chat.send(alternate) { composing = false }
                         }
                     }
                 }
@@ -1688,6 +1694,31 @@ struct ReplyNarration {
         let prefix = spoken.updateValue(reply.text, forKey: reply.id) ?? ""
         reply.text = String(reply.text.dropFirst(prefix.count))
         return reply
+    }
+}
+
+struct ChatCodeBounds: PreferenceKey {
+    static let space = "chat-home-swipe"
+    static var defaultValue: [CGRect] { [] }
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct ChatHomeSwipe: ViewModifier {
+    let showHome: () -> Void
+    @State private var codeBounds: [CGRect] = []
+
+    func body(content: Content) -> some View {
+        content
+            .coordinateSpace(name: ChatCodeBounds.space)
+            .onPreferenceChange(ChatCodeBounds.self) { codeBounds = $0 }
+            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                let delta = drag.translation
+                guard delta.width >= 64, delta.width > 2 * abs(delta.height),
+                      !codeBounds.contains(where: { $0.contains(drag.startLocation) }) else { return }
+                showHome()
+            })
     }
 }
 

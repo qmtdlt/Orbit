@@ -7,7 +7,10 @@ param(
     [string]$Adapter = "$env:LOCALAPPDATA/Orbit/dev-tools/codex-acp-2.13.0/node_modules/@agentclientprotocol/codex-acp/dist/index.js",
     [ValidateRange(1, 65535)]
     [ValidateScript({ $_ -notin 47821, 47822 })]
-    [int]$HttpsPort = 8443
+    [int]$HttpsPort = 8443,
+    [ValidateRange(0, 65535)]
+    [ValidateScript({ $_ -notin 47821, 47822 })]
+    [int]$LanPort = 47823
 )
 $ErrorActionPreference = 'Stop'
 
@@ -91,7 +94,9 @@ try {
     $start.FileName = $exe
     $start.UseShellExecute = $false
     $start.WorkingDirectory = $PWD.Path
-    $start.Arguments = '-public "{0}" -- "{1}" "{2}"' -f $origin, $Node, $Adapter
+    # Omit the default flag for compatibility with pre-LAN Core binaries.
+    $lanOption = if ($PSBoundParameters.ContainsKey('LanPort')) { " -lan-port $LanPort" } else { '' }
+    $start.Arguments = '-public "{0}"{1} -- "{2}" "{3}"' -f $origin, $lanOption, $Node, $Adapter
     $delays = @(1, 2, 4, 8, 16)
     Assert-OrbitServePortFree
     for ($coreFailures = 0; ; $coreFailures++) {

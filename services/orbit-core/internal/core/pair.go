@@ -28,12 +28,13 @@ func secret(n int) string {
 func digest(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 type Device struct {
-	PushToken string    `json:"pushToken,omitempty"`
-	Grant     string    `json:"grant,omitempty"`
-	CanPrompt bool      `json:"canPrompt,omitempty"`
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Until     time.Time `json:"until"`
+	PushToken   string    `json:"pushToken,omitempty"`
+	PushDetails bool      `json:"pushDetails,omitempty"`
+	Grant       string    `json:"grant,omitempty"`
+	CanPrompt   bool      `json:"canPrompt,omitempty"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Until       time.Time `json:"until"`
 }
 type request struct {
 	ID    string    `json:"id"`

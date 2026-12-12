@@ -1,13 +1,20 @@
 openapi: 3.1.0
 info:
   title: Orbit 手机会话接续
-  version: 1.4.0
+  version: 1.5.0
 security:
   - device: []
 paths:
+  /orbit/ready:
+    get:
+      security: []
+      description: Tailscale 和局域网共用的无凭据探测。局域网须先验证配对电脑的 TLS 公钥。
+      responses:
+        '204':
+          description: 入口可用，无响应正文。设备授权仍由业务接口校验。
   /v1/host:
     get:
-      description: 获取已配对电脑的名称、操作系统和功能。配对批准后的 /pair/status 也返回 name 和 os。
+      description: 获取已配对电脑的名称、操作系统和功能。配对批准后的 /pair/status 也返回 name、os 和可选的局域网字段。
       responses:
         '200':
           description: 旧版 Core 可能省略 os 和 conversationIndex。
@@ -18,12 +25,16 @@ paths:
                 properties:
                   name: {type: string}
                   os: {type: string, description: 主机的 Go 操作系统名，如 windows、darwin 或 linux}
+                  lanKey: {type: string, pattern: '^[0-9a-f]{64}$', description: 局域网 TLS 叶证书的 P-256 未压缩公钥（65 字节）的 SHA-256 指纹}
+                  lanPort: {type: string, description: 局域网 HTTPS 端口的十进制表示，默认 47823}
+                  lanAddresses: {type: string, description: 逗号分隔的私有 IPv4 候选列表，可为空。候选地址不能证明对端身份。}
                   conversationIndex: {const: '1', description: 支持一次读取整台电脑的会话目录}
                   accountUsage: {const: '1', description: 支持只读查询电脑登录账户的订阅额度}
                   addProject: {const: '1', description: 支持浏览电脑文件夹及保存项目}
                   removeProject: {const: '1', description: 支持从本机对应助手的项目列表移除项目}
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
+                  pushDetails: {const: '1', description: 支持按设备选择任务通知是否包含对话标题和回复节选}
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
@@ -90,6 +101,7 @@ paths:
               required: [token]
               properties:
                 token: {type: string}
+                details: {type: boolean, default: false, description: 仅在 pushDetails 为 1 时可传。省略或取消注册时关闭通知详情。}
       responses:
         '200': {description: 已保存此设备的通知设置}
         default: {$ref: '#/components/responses/Error'}

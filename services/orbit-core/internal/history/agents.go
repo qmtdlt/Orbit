@@ -27,6 +27,15 @@ func NewAgents(primary *Reader, executable string) *Agents {
 func (a *Agents) SetProjects(store *ProjectStore) { a.primary.Projects = store; a.agy.Projects = store }
 func (a *Agents) SetMedia(store media.Store)      { a.primary.Media = store; a.agy.Media = store }
 
+func (a *Agents) CachedLabels(row Session) (string, string) {
+	if native, ok := strings.CutPrefix(row.ID, agyPrefix); ok {
+		row.ID = native
+		row.Project = strings.TrimPrefix(row.Project, agyPrefix)
+		return a.agy.CachedLabels(row)
+	}
+	return a.primary.CachedLabels(row)
+}
+
 func (a *Agents) antigravityCatalog(ctx context.Context) (*Catalog, error) {
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

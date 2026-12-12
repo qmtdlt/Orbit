@@ -234,7 +234,7 @@ func TestMobileOptions(t *testing.T) {
 func TestCompletionFiresOncePerRunningTurn(t *testing.T) {
 	var w Writer
 	completions := make(chan struct{}, 8)
-	w.OnCompletion(func() { completions <- struct{}{} })
+	w.OnCompletion(func(Completion) { completions <- struct{}{} })
 	for _, state := range []string{"idle", "running", "running", "idle", "idle", "running", "idle"} {
 		w.live.event("state_update", state, "", nil)
 	}
@@ -249,6 +249,25 @@ func TestCompletionFiresOncePerRunningTurn(t *testing.T) {
 	case <-completions:
 		t.Fatal("duplicate completion")
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestCompletionKeepsFinishedTurnReply(t *testing.T) {
+	var w Writer
+	done := make(chan Completion, 1)
+	w.OnCompletion(func(turn Completion) { done <- turn })
+	w.live.event("state_update", "running", "", nil)
+	w.live.event("agent_message_chunk", "", "first", json.RawMessage(`{"type":"text","text":"编译通过，尚未部署。"}`))
+	w.live.event("state_update", "idle", "", nil)
+	w.live.event("state_update", "running", "", nil)
+	w.live.event("agent_message_chunk", "", "second", json.RawMessage(`{"type":"text","text":"开始部署。"}`))
+	select {
+	case turn := <-done:
+		if turn.Outcome != "completed" || turn.Reply != "编译通过，尚未部署。" {
+			t.Fatalf("wrong completion: %+v", turn)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing completion")
 	}
 }
 

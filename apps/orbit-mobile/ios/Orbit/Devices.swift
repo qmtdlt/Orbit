@@ -23,12 +23,17 @@ private enum HostPlatform {
 }
 
 struct DevicesView: View {
+    static var pageBackground: some View {
+        Color(uiColor: .systemBackground).overlay(.primary.opacity(0.015))
+    }
+
     let store: DeviceStore
     let add: () -> Void
     let openDevice: (UUID, ProjectAgent) -> Void
     let openProject: (UUID, Project) -> Void
     let openConversation: (ConversationLink) -> Void
     @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 112
+    @State private var terminal: Connection?
     @State private var renaming: Connection?
     @State private var nameDraft = ""
     @State private var removing: Connection?
@@ -62,7 +67,7 @@ struct DevicesView: View {
                 recentSections
             }
         }
-        .background(Color(uiColor: .systemBackground).overlay(.primary.opacity(0.015)))
+        .background(Self.pageBackground)
         .task(id: phase == .active ? store.devices.map(\.id) : nil) {
             if phase == .active { await libraries.load(store.devices) }
         }
@@ -71,6 +76,9 @@ struct DevicesView: View {
         .toolbar {
             Button(action: add) { Label("添加设备", systemImage: "plus") }
                 .disabled(!store.loaded).accessibilityIdentifier("add-device")
+        }
+        .fullScreenCover(item: $terminal) { core in
+            SSHTerminalScreen(core: core)
         }
         .alert("重命名设备", isPresented: Binding(
             get: { renaming != nil }, set: { if !$0 { renaming = nil } }
@@ -93,36 +101,53 @@ struct DevicesView: View {
         let icon = HostPlatform(core.record.os).icon
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: icon.symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(icon.color)
-                    .accessibilityHidden(true)
-                Text(core.name).font(.headline).lineLimit(2)
-                    .accessibilityLabel("\(core.name)，\(icon.label)")
-                    .accessibilityIdentifier("device-name")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: icon.symbol)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(icon.color)
+                        .accessibilityHidden(true)
+                    Text(core.name).font(.headline).lineLimit(2)
+                        .accessibilityLabel("\(core.name)，\(icon.label)")
+                        .accessibilityIdentifier("device-name")
+                }
+                let route = core.routeLabel ?? "未连接"
+                Text(route).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityLabel("当前连接，\(route)")
+                    .accessibilityIdentifier("device-route")
             }
             Spacer(minLength: 0)
-            if let agents = core.agents, !agents.isEmpty {
-                HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                if let agents = core.agents, !agents.isEmpty {
                     ForEach(agents, id: \.self) { agent in
                         Button { openDevice(core.id, agent) } label: {
                             Image(agent.icon).renderingMode(.original).resizable().scaledToFit()
-                                .frame(width: 40, height: 40)
-                                .frame(width: 44, height: 44)
+                                .frame(maxWidth: 40, maxHeight: 40)
+                                .frame(minWidth: 32, maxWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(core.name)，\(agent.rawValue)")
                         .accessibilityIdentifier("device-agent-\(agent.rawValue)")
+                        if agent != agents.last { Spacer(minLength: 0).frame(maxWidth: 8) }
                     }
+                } else if libraries.errors[core.id] != nil {
+                    Button("重试") { Task { await libraries.load(core, force: true) } }
+                        .frame(minHeight: 44)
+                } else {
+                    ProgressView().accessibilityLabel("正在读取可用应用")
+                        .frame(height: 44)
                 }
-            } else if libraries.errors[core.id] != nil {
-                Button("重试") { Task { await libraries.load(core, force: true) } }
-                    .frame(minHeight: 44)
-            } else {
-                ProgressView().accessibilityLabel("正在读取可用应用")
-                    .frame(height: 44)
+                Spacer(minLength: 0)
+                Button { terminal = core } label: {
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 23))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(core.name)，SSH 终端")
+                .accessibilityIdentifier("device-ssh")
             }
         }
         .padding(14)

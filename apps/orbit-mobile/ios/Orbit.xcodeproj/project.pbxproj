@@ -15,6 +15,8 @@
 		FE90BB1F1A074F4890000030 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE90BB1F1A074F4890000031 /* ConnectionTests.swift */; };
 		3545BFA3625A42D657A282CC /* RecentHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 125BDB70EC9EFE06E1F6AACF /* RecentHistoryTests.swift */; };
 		355625C5290682D41BE1F963 /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972FD2D2EFAA9556198DF982 /* Connection.swift */; };
+		61F59B7BD0644B9EA1234000 /* ConnectionRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */; };
+		61F59B7BD0644B9EA1234001 /* LANDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */; };
 		3A225FAB0F64D6448B638801 /* silence.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 7D222E24C75738A15EBE73AE /* silence.mp3 */; };
 		3C1966F6FD30FFB17B924D6C /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A17DE78E955A8861D45B386 /* Chat.swift */; };
 		2FDB7DB1BF314D17BBF739A4 /* ChatProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3ACBA80222647D982F495FE /* ChatProgressView.swift */; };
@@ -39,6 +41,12 @@
 		E5E21E175CEC5C3E4A63DC82 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32A784DA33982FF4B2555275 /* Library.swift */; };
 		A72ACBA688524B50A0CBAC51 /* ProjectFolderPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAE1B98D2DA24976AE26F42B /* ProjectFolderPicker.swift */; };
 		FE1F71420B0761A4E62AA824 /* OrbitApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26EB023126B42D85C78E726C /* OrbitApp.swift */; };
+		0633686241C3653A01FB98D6 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 4DC87C29406DE41B78C09588 /* NIOSSH */; };
+		2F169B27AC1ECA61187A4C2C /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = 34DA534B36BC6C72EC7C88E6 /* NIOPosix */; };
+		35C484C64A73D7D6377A1926 /* SSHTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 126EB657ABFCE66D94DE7E96 /* SSHTransport.swift */; };
+		873A3B554C2E9B9F43ACDAE0 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = C6FA1EE3729EBF2025F5D87A /* NIOCore */; };
+		B9A20D102EDC5D16C99782B6 /* SSHTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7542D6AF668D64A20F4A50D /* SSHTerminal.swift */; };
+		E05C83BEE79A56EF66E13D22 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 3E1BDD661D1C0F68B456CE86 /* SwiftTerm */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -87,6 +95,8 @@
 		876A4155C011E08FEBBD1DE7 /* OrbitTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OrbitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		93E43D9E19F5EF7D480B0771 /* Orbit.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Orbit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		972FD2D2EFAA9556198DF982 /* Connection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connection.swift; sourceTree = "<group>"; };
+		61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionRouting.swift; sourceTree = "<group>"; };
+		61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANDiscovery.swift; sourceTree = "<group>"; };
 		AA0E97AE18D6AF113D5ECCC8 /* Orbit.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Orbit.entitlements; sourceTree = "<group>"; };
 		ACADFBB322671BB69A938C61 /* Conversations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Conversations.swift; sourceTree = "<group>"; };
 		B74C6BC763E00FD91024D63A /* OrbitUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OrbitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -95,7 +105,23 @@
 		C38BA8B3A5C682F3D8CE6DB3 /* Devices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Devices.swift; sourceTree = "<group>"; };
 		E45598C0E83128B89326663B /* MicrosoftSpeechTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrosoftSpeechTests.swift; sourceTree = "<group>"; };
 		F12DF88B256EA96144964554 /* ReplyReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyReader.swift; sourceTree = "<group>"; };
+		126EB657ABFCE66D94DE7E96 /* SSHTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTransport.swift; sourceTree = "<group>"; };
+		B7542D6AF668D64A20F4A50D /* SSHTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTerminal.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AC23419267EB092E8D8A05AB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				873A3B554C2E9B9F43ACDAE0 /* NIOCore in Frameworks */,
+				2F169B27AC1ECA61187A4C2C /* NIOPosix in Frameworks */,
+				0633686241C3653A01FB98D6 /* NIOSSH in Frameworks */,
+				E05C83BEE79A56EF66E13D22 /* SwiftTerm in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		00ECA7FF55D55998AD25B1CA /* Orbit */ = {
@@ -112,6 +138,8 @@
 				C74707CDE243302D7BAB1992 /* ChatPlugins.swift */,
 				8749EDDC61CCE2C19ADA3C2E /* CompletionNotifications.swift */,
 				972FD2D2EFAA9556198DF982 /* Connection.swift */,
+				61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */,
+				61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */,
 				ACADFBB322671BB69A938C61 /* Conversations.swift */,
 				C38BA8B3A5C682F3D8CE6DB3 /* Devices.swift */,
 				444AC380C2C310CC0A50365C /* HTMLPreview.swift */,
@@ -123,6 +151,8 @@
 				26EB023126B42D85C78E726C /* OrbitApp.swift */,
 				FE90BB1F1A074F4890000011 /* OfflineCache.swift */,
 				5F1D8AD58210D86433247B3E /* RecentHistory.swift */,
+				B7542D6AF668D64A20F4A50D /* SSHTerminal.swift */,
+				126EB657ABFCE66D94DE7E96 /* SSHTransport.swift */,
 				F12DF88B256EA96144964554 /* ReplyReader.swift */,
 				C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */,
 				6DC3A6346DAF57A1B730862D /* SpeechSettingsView.swift */,
@@ -218,6 +248,7 @@
 			buildPhases = (
 				1A83EACBC247740EBC0E6135 /* Sources */,
 				744EABC5C142532226634E12 /* Resources */,
+				AC23419267EB092E8D8A05AB /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -225,6 +256,10 @@
 			);
 			name = Orbit;
 			packageProductDependencies = (
+				C6FA1EE3729EBF2025F5D87A /* NIOCore */,
+				34DA534B36BC6C72EC7C88E6 /* NIOPosix */,
+				4DC87C29406DE41B78C09588 /* NIOSSH */,
+				3E1BDD661D1C0F68B456CE86 /* SwiftTerm */,
 			);
 			productName = Orbit;
 			productReference = 93E43D9E19F5EF7D480B0771 /* Orbit.app */;
@@ -254,6 +289,11 @@
 			);
 			mainGroup = C5F01767FDAE31EE06DFF523;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				E57559CEF434B10A90930C2E /* XCRemoteSwiftPackageReference "SwiftTerm" */,
+				3CE52E8010D99FDDAEB9AE7B /* XCRemoteSwiftPackageReference "swift-nio" */,
+				68D212D03669F0428914D137 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */,
+			);
 			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
@@ -299,6 +339,8 @@
 				23503473F7296AFCC6199AA5 /* ChatPlugins.swift in Sources */,
 				73FACAD4C5A85DCA5709958A /* CompletionNotifications.swift in Sources */,
 				355625C5290682D41BE1F963 /* Connection.swift in Sources */,
+				61F59B7BD0644B9EA1234000 /* ConnectionRouting.swift in Sources */,
+				61F59B7BD0644B9EA1234001 /* LANDiscovery.swift in Sources */,
 				3447A3B681A36436E8CC5D77 /* Conversations.swift in Sources */,
 				81FB9A8AAA5A4BC43503F489 /* Devices.swift in Sources */,
 				DD41BB77A4FD08DDEC1BEA88 /* HTMLPreview.swift in Sources */,
@@ -309,6 +351,8 @@
 				FE1F71420B0761A4E62AA824 /* OrbitApp.swift in Sources */,
 				FE90BB1F1A074F4890000010 /* OfflineCache.swift in Sources */,
 				BF714B11752957BD758BE803 /* RecentHistory.swift in Sources */,
+				B9A20D102EDC5D16C99782B6 /* SSHTerminal.swift in Sources */,
+				35C484C64A73D7D6377A1926 /* SSHTransport.swift in Sources */,
 				592D8EC83E4DF6DD1C08AA38 /* ReplyReader.swift in Sources */,
 				BA733E7587DA4E199E9E1139 /* QuickPrompts.swift in Sources */,
 				773506B0A3E8340E9C3D042F /* SpeechSettingsView.swift in Sources */,
@@ -357,6 +401,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Orbit/Orbit.entitlements;
+				INFOPLIST_FILE = "Orbit-Info.plist";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
@@ -412,7 +457,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -443,6 +488,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Orbit/Orbit.entitlements;
+				INFOPLIST_FILE = "Orbit-Info.plist";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
@@ -546,7 +592,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -635,6 +681,56 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		3CE52E8010D99FDDAEB9AE7B /* XCRemoteSwiftPackageReference "swift-nio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.106.0;
+			};
+		};
+		68D212D03669F0428914D137 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-nio-ssh.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.15.4;
+			};
+		};
+		E57559CEF434B10A90930C2E /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.99.6;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		34DA534B36BC6C72EC7C88E6 /* NIOPosix */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3CE52E8010D99FDDAEB9AE7B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOPosix;
+		};
+		3E1BDD661D1C0F68B456CE86 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E57559CEF434B10A90930C2E /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
+		};
+		4DC87C29406DE41B78C09588 /* NIOSSH */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 68D212D03669F0428914D137 /* XCRemoteSwiftPackageReference "swift-nio-ssh" */;
+			productName = NIOSSH;
+		};
+		C6FA1EE3729EBF2025F5D87A /* NIOCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3CE52E8010D99FDDAEB9AE7B /* XCRemoteSwiftPackageReference "swift-nio" */;
+			productName = NIOCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 0A57824173AF238C16E5DFDB /* Project object */;
 }
