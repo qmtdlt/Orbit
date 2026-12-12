@@ -368,6 +368,7 @@ struct PairedHost: Codable, Equatable {
         return record.credentials.origin.host ?? "电脑"
     }
     let cache: OfflineCache
+    let activity: ConversationActivity
     let unconfirmed: UnconfirmedFiles
     let chatImages = ChatImageStore()
     var cachedLibrary: HostLibrary?
@@ -400,11 +401,13 @@ struct PairedHost: Codable, Equatable {
     init(record: PairedHost, store: DeviceStore) {
         self.record = record
         cache = OfflineCache(record)
+        activity = ConversationActivity(record)
         unconfirmed = UnconfirmedFiles(record.credentials)
         self.store = store
     }
 
     func discardCache() {
+        activity.discard()
         let visits = store?.history.conversations.ids.filter { $0.host == record.originKey }.map(\.item) ?? []
         let sessions = Set(visits).union(cachedLibrary?.index.sessions.map(\.id) ?? [])
             .union(pendingRequestIDs.keys).union(queueEditsInFlight)

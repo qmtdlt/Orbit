@@ -525,6 +525,11 @@ private struct OutgoingMessage {
                     let ending = event.phase == "idle" && (previous?.running == true || changed)
                     let interrupted = event.outcome == nil && turn.stopping != nil && !changed
                     if event.running || ending { awaitingStart = nil }
+                    if event.running {
+                        core.activity.started(sessionID, cursor: cursor)
+                    } else if ending, writer.waitingItems.allSatisfy({ $0.id == writer.delivering || $0.failed == true }) {
+                        core.activity.ended(sessionID, completed: !interrupted && event.outcome != "stopped" && event.outcome != "failed")
+                    }
                     previews.receive(event, after: previous, generation: historyPass + 1, stopping: interrupted)
                     turn.receive(event, after: previous, now: now)
                     live = event
@@ -587,6 +592,14 @@ private struct OutgoingMessage {
             }
         }
         writer = next
+        if next.state == "busy", next.outbox?.first?.failed != true, live == nil || !core.modern {
+            core.activity.started(sessionID, cursor: cursor)
+        } else if next.state == "ready" || next.state == "available" || next.outbox?.first?.failed == true {
+            // A resumed chat can miss the whole turn while the app is suspended.
+            if core.activity.viewing == sessionID {
+                core.activity.ended(sessionID, completed: false)
+            }
+        }
     }
     func takeover() async {
         guard !action else { return }
@@ -751,6 +764,7 @@ private struct OutgoingMessage {
                     writer.outbox?.insert(promoted, at: 0)
                 }
             case .retry:
+                core.activity.started(sessionID, cursor: cursor)
                 if let index = writer.outbox?.firstIndex(where: { $0.id == id }) {
                     writer.outbox?[index].failed = false
                 }
@@ -860,6 +874,7 @@ private struct OutgoingMessage {
             revision += 1
             writeGeneration += 1
             writer.state = "busy"
+            core.activity.started(sessionID, cursor: cursor)
             requestHistory()
         } catch {
             awaitingStart = nil

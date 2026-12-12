@@ -232,9 +232,7 @@ struct ProjectsView: View {
                 }
                 ForEach(store.history.conversations.ordered(rows) { VisitID(host: core.record.originKey, item: $0.id) }) { session in
                     Button { openConversation(ConversationLink(core: core, project: project, conversation: session)) } label: {
-                        Text(session.title).lineLimit(2)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                        ConversationRowLabel(core: core, session: session)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("session-row")
@@ -252,5 +250,43 @@ struct ProjectsView: View {
             legacySessions[project.id] = rows
             sessionErrors[project.id] = nil
         } catch { if !Task.isCancelled { sessionErrors[project.id] = error.localizedDescription } }
+    }
+}
+
+private struct ConversationRowLabel: View {
+    let core: Connection
+    let session: Conversation
+    @Environment(\.scenePhase) private var phase
+    @State private var disconnected = false
+
+    var body: some View {
+        let status = core.activity[session.id]
+        let watching = status == .running && phase == .active && core.activity.viewing != session.id
+        HStack(spacing: 10) {
+            Text(session.title).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if status == .unread {
+                Circle().fill(.blue).frame(width: 8, height: 8)
+                    .frame(width: 36).accessibilityLabel("已完成，未读")
+            } else if watching && !disconnected {
+                ProgressView().controlSize(.small)
+                    .frame(width: 36).accessibilityLabel("正在执行")
+            }
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .task(id: watching) {
+            guard watching else { return }
+            while !Task.isCancelled, core.isPaired, core.activity[session.id] == .running {
+                do {
+                    try await core.activity.refresh(session.id, core: core)
+                    disconnected = false
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    disconnected = true
+                }
+                try? await Task.sleep(for: .seconds(disconnected ? 6 : 2))
+            }
+        }
     }
 }

@@ -1,4 +1,84 @@
+import CryptoKit
 import SwiftUI
+
+// The library timestamp can change for edits and partial replies. Only track
+// work accepted by this pairing or observed running in the open chat.
+@MainActor @Observable final class ConversationActivity {
+    enum Status: String, Codable { case running, unread }
+
+    private let key: String
+    private var states: [String: Status]
+    @ObservationIgnored private var cursors: [String: String] = [:]
+    var viewing: String? {
+        didSet {
+            if let viewing, states[viewing] == .unread { set(nil, for: viewing) }
+        }
+    }
+
+    init(_ host: PairedHost) {
+        let scope = host.originKey + "/" + host.credentials.ticket
+        key = "orbit.activity." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        states = UserDefaults.standard.data(forKey: key).flatMap {
+            try? JSONDecoder().decode([String: Status].self, from: $0)
+        } ?? [:]
+    }
+
+    func discard() {
+        states.removeAll()
+        cursors.removeAll()
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    subscript(id: String) -> Status? { states[id] }
+
+    private func set(_ status: Status?, for id: String) {
+        guard states[id] != status else { return }
+        states[id] = status
+        if status != .running { cursors[id] = nil }
+        UserDefaults.standard.set(try? JSONEncoder().encode(states), forKey: key)
+    }
+
+    func started(_ id: String, cursor: String) {
+        cursors[id] = cursor
+        set(.running, for: id)
+    }
+
+    func ended(_ id: String, completed: Bool) {
+        guard states[id] == .running else { return }
+        set(completed && viewing != id ? .unread : nil, for: id)
+    }
+
+    // The list only requests deltas for visible, pending rows. Its cursor is
+    // independent of the transcript so checking status cannot consume messages.
+    func refresh(_ id: String, core: Connection) async throws {
+        struct Update: Decodable {
+            struct Change: Decodable { let role: String }
+            let changes: [Change]
+            let cursor: String
+            let writer: Writer
+        }
+        let base = "v1/sessions/\(id)/"
+        let update: Update = try await core.request(base + "updates", ["cursor": cursors[id] ?? ""])
+        try Task.checkCancellation()
+        guard core.isPaired, viewing != id, states[id] == .running else { return }
+        let writer = update.writer
+        if writer.state == "busy", writer.outbox?.first?.failed != true {
+            cursors[id] = update.cursor
+            return
+        }
+        // Core releases idle writers after a few minutes. In that case use
+        // the actual reply in history, never the catalog modification date.
+        var completed = update.changes.last?.role == "assistant"
+        if let lease = writer.lease, core.modern {
+            let live: Live = try await core.request(base + "live", ["lease": lease, "after": 0])
+            try Task.checkCancellation()
+            guard core.isPaired, viewing != id, !live.running else { return }
+            completed = live.phase == "idle" && live.outcome != "failed" && live.outcome != "stopped"
+                && writer.outbox?.first?.failed != true && (live.outcome == "completed" || live.messageId != nil || completed)
+        }
+        ended(id, completed: completed)
+    }
+}
 
 struct ConversationLink: Hashable, Identifiable {
     let id: VisitID

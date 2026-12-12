@@ -76,6 +76,11 @@ private struct OrbitHome: View {
         }
         .background(pageBackground.ignoresSafeArea())
         .tint(.primary)
+        .onChange(of: tab == .conversations && phase == .active ? activeConversation?.id : nil, initial: true) { _, visible in
+            for core in store.devices {
+                core.activity.viewing = visible?.host == core.record.originKey ? visible?.item : nil
+            }
+        }
         .onChange(of: phase) { _, state in
             if state == .background { store.setBackgrounded(true) }
             if state == .active { store.setBackgrounded(false) }
