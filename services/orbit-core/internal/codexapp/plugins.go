@@ -25,9 +25,9 @@ func InstalledPlugins(ctx context.Context, cwd string) ([]Plugin, error) {
 			}
 		}
 	}
-	err := Read(ctx, "plugin/installed", params, &catalog)
+	err := Call(ctx, "plugin/installed", params, &catalog)
 	if errors.Is(err, errUnknownMethod) {
-		err = Read(ctx, "plugin/list", map[string]any{"cwds": []string{cwd}, "forceRefetch": false}, &catalog)
+		err = Call(ctx, "plugin/list", map[string]any{"cwds": []string{cwd}, "forceRefetch": false}, &catalog)
 	}
 	if err != nil {
 		return nil, err

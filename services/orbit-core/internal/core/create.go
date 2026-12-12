@@ -13,12 +13,13 @@ import (
 // A retry with the same device-scoped request ID recovers the original session.
 // Keep its row visible while the adapter waits for the first prompt to be saved.
 type creation struct {
-	done    chan struct{}
-	sent    bool
-	lease   string
-	project string
-	row     history.Session
-	until   time.Time
+	done     chan struct{}
+	sent     bool
+	archived bool
+	lease    string
+	project  string
+	row      history.Session
+	until    time.Time
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -60,13 +61,17 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 		s.writeMu.Lock()
 		fresh, allowed := s.authorized(w, r)
-		row := c.row
+		row, archived := c.row, c.archived
 		s.writeMu.Unlock()
 		if !allowed {
 			return
 		}
 		if fresh.ID != d.ID || fresh.Grant != d.Grant {
 			problem(w, 403, "设备授权已变化")
+			return
+		}
+		if archived {
+			problem(w, 409, "该对话已归档")
 			return
 		}
 		if row.ID == "" {
@@ -149,7 +154,7 @@ func (s *Server) newSessionState(id string) (known, empty bool) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	for _, c := range s.creates {
-		if c.row.ID == id {
+		if !c.archived && c.row.ID == id {
 			v := s.writers[id]
 			if !c.sent && v == nil {
 				// No writer and no durable history. Keep the phone's draft.
@@ -170,7 +175,7 @@ func (s *Server) includeNewRows(rows []history.Session, project string, cat *his
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	for _, c := range s.creates {
-		if (project == "" || c.project == project) && c.row.ID != "" && (s.writers[c.row.ID] != nil || (c.sent && time.Now().Before(c.until))) {
+		if !c.archived && (project == "" || c.project == project) && c.row.ID != "" && (s.writers[c.row.ID] != nil || (c.sent && time.Now().Before(c.until))) {
 			if _, listed := cat.Sessions[c.row.ID]; !listed {
 				rows = append(rows, c.row)
 			}

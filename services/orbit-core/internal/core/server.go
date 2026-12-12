@@ -33,6 +33,7 @@ type Archive interface {
 	NewWriter(context.Context, string) (string, history.Writer, error)
 	Catalog(context.Context) (*history.Catalog, error)
 	HasSession(context.Context, string) (bool, error)
+	ArchiveSession(context.Context, string) error
 	Read(context.Context, string) ([]history.Message, error)
 	Follow(context.Context, string, string) (history.Batch, error)
 	OpenWriter(context.Context, string) (history.Writer, error)
@@ -53,6 +54,7 @@ type Server struct {
 	createSlots  chan struct{}
 	writeMu      sync.Mutex
 	writers      map[string]*writeSession
+	archiving    map[string]bool
 	creates      map[string]*creation
 }
 
@@ -249,6 +251,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		}
 		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
 		info["pushDetails"] = "1"
+		info["archiveCodexSession"] = "1"
 		s.addLANInfo(info)
 		send(w, 200, info)
 	})
@@ -264,6 +267,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 	api.HandleFunc("POST /v1/projects/{id}/sessions", s.createSession)
 	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)
 	api.HandleFunc("POST /v1/sessions/{sid}/updates", s.library)
+	api.HandleFunc("POST /v1/sessions/{sid}/archive", s.archiveSession)
 	api.HandleFunc("POST /v1/sessions/{sid}/takeover", s.takeover)
 	api.HandleFunc("POST /v1/sessions/{sid}/prompts", s.prompt)
 	api.HandleFunc("POST /v1/sessions/{sid}/outbox", s.editOutbox)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/codexapp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
 
@@ -124,6 +125,24 @@ func (r *Reader) HasSession(ctx context.Context, id string) (bool, error) {
 	}
 	_, ok := cat.Sessions[id]
 	return ok, nil
+}
+
+func (r *Reader) ArchiveSession(ctx context.Context, id string) error {
+	if r.antigravity || strings.HasPrefix(id, agyPrefix) {
+		return ErrMissingSession
+	}
+	// Serialize with listing so no earlier refresh can republish the thread.
+	gate := r.catalogGate()
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	err := codexapp.Call(ctx, "thread/archive", map[string]string{"threadId": id}, &struct{}{})
+	// Invalidate OpenWriter's fast path even if the response was lost.
+	r.catalog.Store(nil)
+	return err
 }
 
 func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {

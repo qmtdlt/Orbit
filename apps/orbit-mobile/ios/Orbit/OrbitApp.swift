@@ -178,7 +178,9 @@ private struct OrbitHome: View {
                     .navigationDestination(for: DeviceDestination.self) { route in
                         if let core = store.devices.first(where: { $0.id == route.deviceID }) {
                             ProjectsView(core: core, store: store, agent: route.agent,
-                                         initialProjectID: route.projectID, openConversation: openConversation)
+                                         initialProjectID: route.projectID, openConversation: openConversation) { archived in
+                                if activeConversation?.id == archived { activeConversation = nil }
+                            }
                         }
                     }
             }

@@ -121,6 +121,10 @@ struct UnconfirmedFiles {
         return current
     }
 
+    func hasPendingMessage(for id: String) -> Bool {
+        variants(file(for: id)).contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     func discard(legacySessions: Set<String>) {
         let manager = FileManager.default
         try? manager.removeItem(at: directory)

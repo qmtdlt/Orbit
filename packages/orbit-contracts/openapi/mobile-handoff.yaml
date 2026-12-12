@@ -32,6 +32,7 @@ paths:
                   accountUsage: {const: '1', description: 支持只读查询电脑登录账户的订阅额度}
                   addProject: {const: '1', description: 支持浏览电脑文件夹及保存项目}
                   removeProject: {const: '1', description: 支持从本机对应助手的项目列表移除项目}
+                  archiveCodexSession: {const: '1', description: 支持通过 Codex 归档会话}
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
                   pushDetails: {const: '1', description: 支持按设备选择任务通知是否包含对话标题和回复节选}
@@ -250,6 +251,25 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/archive:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 需要提问权限。调用 Codex 原生归档，保留历史消息。仅自动交还本设备空闲的写入权。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Codex 已确认归档。
+          content:
+            application/json:
+              schema: {const: true}
+        '409':
+          description: 其他设备占用、正在处理、仍有待发送消息或归档中。
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/takeover:
     parameters:

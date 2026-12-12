@@ -25,6 +25,7 @@ struct ProjectsView: View {
     let store: DeviceStore
     let agent: ProjectAgent
     let openConversation: (ConversationLink) -> Void
+    let didArchive: (VisitID) -> Void
     @State private var expanded: Set<String>
     @State private var projectOrder: VisitOrder
     @State private var legacyRows: [Project]?
@@ -38,13 +39,18 @@ struct ProjectsView: View {
     @State private var removalError: String?
     @State private var choosingFolder = false
     @State private var addedProject: String?
+    @State private var archiveTarget: Conversation?
+    @State private var archivingID: String?
+    @State private var archiveError: String?
 
     init(core: Connection, store: DeviceStore, agent: ProjectAgent,
-         initialProjectID: String?, openConversation: @escaping (ConversationLink) -> Void) {
+         initialProjectID: String?, openConversation: @escaping (ConversationLink) -> Void,
+         didArchive: @escaping (VisitID) -> Void) {
         self.core = core
         self.store = store
         self.agent = agent
         self.openConversation = openConversation
+        self.didArchive = didArchive
         _expanded = State(initialValue: Set([initialProjectID].compactMap { $0 }))
         _projectOrder = State(initialValue: store.history.projects)
     }
@@ -123,6 +129,15 @@ struct ProjectsView: View {
         .alert("无法移除项目", isPresented: Binding(get: { removalError != nil }, set: { if !$0 { removalError = nil } })) {
             Button("好") { removalError = nil }
         } message: { Text(removalError ?? "") }
+        .alert("归档对话？", isPresented: Binding(get: { archiveTarget != nil }, set: { if !$0 { archiveTarget = nil } }), presenting: archiveTarget) { session in
+            Button("归档") { Task { await archive(session) } }
+            Button("取消", role: .cancel) {}
+        } message: { session in
+            Text("「\(session.title)」将移至电脑上 Codex 的已归档对话，历史消息会保留。")
+        }
+        .alert("无法归档对话", isPresented: Binding(get: { archiveError != nil }, set: { if !$0 { archiveError = nil } })) {
+            Button("好") { archiveError = nil }
+        } message: { Text(archiveError ?? "") }
     }
 
     private func projectHeader(_ project: Project, showPath: Bool) -> some View {
@@ -231,16 +246,52 @@ struct ProjectsView: View {
                     Text("暂无对话").font(.subheadline).foregroundStyle(.secondary)
                 }
                 ForEach(store.history.conversations.ordered(rows) { VisitID(host: core.record.originKey, item: $0.id) }) { session in
-                    Button { openConversation(ConversationLink(core: core, project: project, conversation: session)) } label: {
-                        ConversationRowLabel(core: core, session: session)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("session-row")
+                    conversationRow(session, in: project)
                 }
             } else if error == nil { ProgressView("正在读取对话") }
         }
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 4, leading: 60, bottom: 4, trailing: 20))
+        .listRowInsets(EdgeInsets(top: 4, leading: 60, bottom: 4, trailing: 16))
+    }
+
+    private func conversationRow(_ session: Conversation, in project: Project) -> some View {
+        HStack(spacing: 4) {
+            Button { openConversation(ConversationLink(core: core, project: project, conversation: session)) } label: {
+                ConversationRowLabel(core: core, session: session)
+            }
+            .disabled(archivingID == session.id)
+            .accessibilityIdentifier("session-row")
+            if project.agent == .codex {
+                if archivingID == session.id {
+                    ProgressView().controlSize(.small).frame(width: 44, height: 44)
+                        .accessibilityLabel("正在归档")
+                } else {
+                    Button { archiveTarget = session } label: {
+                        Image(systemName: "archivebox").foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .disabled(archivingID != nil || core.activity[session.id] == .running)
+                    .accessibilityLabel("归档对话，\(session.title)")
+                    .accessibilityIdentifier("archive-session")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func archive(_ session: Conversation) async {
+        guard archivingID == nil else { return }
+        archivingID = session.id
+        defer { archivingID = nil }
+        do {
+            try await core.archiveConversation(session)
+            if let projectID = session.projectId {
+                legacySessions[projectID]?.removeAll { $0.id == session.id }
+            }
+            didArchive(VisitID(host: core.record.originKey, item: session.id))
+        } catch {
+            archiveError = (error as? URLError).map(OrbitHTTP.connectionMessage) ?? error.localizedDescription
+        }
     }
 
     private func loadSessions(in project: Project) async {

@@ -48,6 +48,8 @@ import SwiftUI
         set(completed && viewing != id ? .unread : nil, for: id)
     }
 
+    func archived(_ id: String) { set(nil, for: id) }
+
     // The list only requests deltas for visible, pending rows. Its cursor is
     // independent of the transcript so checking status cannot consume messages.
     func refresh(_ id: String, core: Connection) async throws {
@@ -202,6 +204,31 @@ extension Connection {
         index.projects.removeAll { $0.id == project.id }
         if index.removedProjects?.contains(where: { $0.id == project.id }) != true {
             index.removedProjects = (index.removedProjects ?? []) + [project]
+        }
+        cachedLibrary = HostLibrary(index, core: self)
+        await cache.save(index)
+    }
+
+    func archiveConversation(_ session: Conversation) async throws {
+        let info = try await refreshHost()
+        guard info["archiveCodexSession"] == "1" else {
+            throw OrbitFailure(message: "请先更新这台电脑上的 Orbit Core，再下拉刷新。")
+        }
+        guard pendingRequestIDs[session.id] == nil, !queueEditsInFlight.contains(session.id),
+              !unconfirmed.hasPendingMessage(for: session.id) else {
+            throw OrbitFailure(message: "请先打开对话，确认待发送消息的状态。")
+        }
+        let archived: Bool = try await request("v1/sessions/\(session.id)/archive", [:])
+        guard archived else { throw OrbitFailure(message: "电脑未确认归档，请刷新后重试。") }
+        activity.archived(session.id)
+        libraryRevision += 1
+        libraryUpdated = nil
+        guard isPaired, var index = cachedLibrary?.index else { return }
+        index.sessions.removeAll { $0.id == session.id }
+        if let i = index.projects.firstIndex(where: { $0.id == session.projectId }) {
+            let project = index.projects[i]
+            let count = index.sessions.lazy.filter { $0.projectId == project.id }.count
+            index.projects[i] = Project(id: project.id, name: project.name, path: project.path, count: count)
         }
         cachedLibrary = HostLibrary(index, core: self)
         await cache.save(index)

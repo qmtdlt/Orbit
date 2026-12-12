@@ -127,7 +127,7 @@ func (r codexLimits) report() Report {
 
 func Codex(ctx context.Context) (Report, error) {
 	var limits codexLimits
-	if err := codexapp.Read(ctx, "account/rateLimits/read", nil, &limits); err != nil {
+	if err := codexapp.Call(ctx, "account/rateLimits/read", nil, &limits); err != nil {
 		return Report{}, err
 	}
 	return limits.report(), nil

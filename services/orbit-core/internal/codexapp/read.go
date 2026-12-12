@@ -1,4 +1,4 @@
-// Package codexapp reads host metadata from Codex without opening a conversation.
+// Package codexapp calls Codex App Server without resuming a conversation.
 package codexapp
 
 import (
@@ -13,7 +13,7 @@ import (
 
 var errUnknownMethod = errors.New("Codex does not support this method")
 
-func Read(ctx context.Context, method string, params any, result any) error {
+func Call(ctx context.Context, method string, params any, result any) error {
 	path := os.Getenv("CODEX_PATH")
 	if path == "" {
 		path = "codex"
@@ -63,7 +63,7 @@ func Read(ctx context.Context, method string, params any, result any) error {
 				if f.Error.Code == -32601 || (f.Error.Code == -32600 && strings.Contains(f.Error.Message, "unknown variant")) {
 					return errUnknownMethod
 				}
-				return errors.New("Codex query unavailable")
+				return errors.New("Codex request failed")
 			}
 			return json.Unmarshal(f.Result, target)
 		}

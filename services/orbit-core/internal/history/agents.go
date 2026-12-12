@@ -116,6 +116,9 @@ func (a *Agents) HasSession(ctx context.Context, id string) (bool, error) {
 	}
 	return a.primary.HasSession(ctx, id)
 }
+func (a *Agents) ArchiveSession(ctx context.Context, id string) error {
+	return a.primary.ArchiveSession(ctx, id)
+}
 func (a *Agents) restore(ctx context.Context, id string) (*agySession, error) {
 	cat, err := a.agy.catalogForSession(ctx, id)
 	if err != nil {

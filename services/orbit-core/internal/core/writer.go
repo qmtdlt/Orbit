@@ -148,6 +148,11 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
+	if s.archiving[id] {
+		s.writeMu.Unlock()
+		problem(w, 409, "这个对话正在归档")
+		return
+	}
 	if v := s.writers[id]; v != nil {
 		s.writeMu.Unlock()
 		if v.owner != d.ID {
