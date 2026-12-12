@@ -1453,6 +1453,7 @@ struct ChatView: View {
                     Button { showOptions = true } label: {
                         Image(systemName: speed.currentValue == "on" ? "bolt.fill" : "bolt")
                             .font(.title3)
+                            .scaleEffect(0.9) // Match the visible height of the adjacent shield.
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("调整速度")
@@ -1479,7 +1480,7 @@ struct ChatView: View {
                             ProgressView().controlSize(.small).tint(chatAccent)
                         } else {
                             Image(systemName: stopTurn == nil ? "arrow.up" : "stop.fill")
-                                .font(.body.bold())
+                                .font(stopTurn == nil ? .title3.weight(.semibold) : .body.bold())
                                 .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : .secondary)
                         }
                     }
