@@ -18,6 +18,13 @@ new_history = archive.with_suffix(".new.json")
 settings = {"model": ["Orbit Mini", "Orbit Pro"], "reasoning_effort": ["low", "high"], "fast-mode": ["off", "on"]}
 values = {key: choices[0] for key, choices in settings.items()}
 
+# Leave the new-chat fixture empty, but exercise scrolling past several
+# screens of variable-height history in the existing conversation.
+scrollback = []
+for i in range(24):
+    scrollback.append(("user_message", f"question-{i}", f"第 {i + 1} 个问题"))
+    scrollback.append(("agent_message", f"answer-{i}", "\n".join([f"第 {i + 1} 条回复"] * (1 + i * 7 % 12))))
+
 def save_row(kind, ident, blocks):
     dest = new_history if active_session == "new-chat" else archive
     rows = json.loads(dest.read_text()) if dest.exists() else []
@@ -47,9 +54,9 @@ for line in sys.stdin:
         result = {"sessionId": active_session, "configOptions": options()}
     elif method == "_session/read":
         active_session = params["sessionId"]
-        rows = [("user_message", "history", "历史消息"),
-                ("agent_message", "picture", "生成好了。\n![生成预览](<生成 预览.png>)"),
-                ("agent_message", "game", "[打开小游戏](<预览 game.html>)")]
+        rows = scrollback + [("user_message", "history", "历史消息"),
+                             ("agent_message", "picture", "生成好了。\n![生成预览](<生成 预览.png>)"),
+                             ("agent_message", "game", "[打开小游戏](<预览 game.html>)")]
         if active_session == "new-chat":
             rows = json.loads(new_history.read_text()) if new_history.exists() else []
         elif archive.exists():

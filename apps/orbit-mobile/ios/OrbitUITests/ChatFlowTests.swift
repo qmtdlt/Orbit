@@ -82,6 +82,31 @@ final class ChatFlowTests: XCTestCase {
         app.buttons["断开连接"].tap()
     }
 
+    private func checkTranscriptBottom(in app: XCUIApplication, lastMessage: XCUIElement) {
+        let transcript = app.scrollViews.firstMatch
+        let latest = app.buttons["回到最新消息"]
+        XCTAssertTrue(lastMessage.isHittable)
+        let bottomY = lastMessage.frame.midY
+        func isAtBottom() -> Bool {
+            !latest.exists && lastMessage.exists && lastMessage.isHittable && abs(lastMessage.frame.midY - bottomY) <= 4
+        }
+        for _ in 0..<2 {
+            transcript.swipeDown()
+            XCTAssertTrue(latest.waitForExistence(timeout: 5))
+            transcript.swipeUp(velocity: .fast)
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in isAtBottom() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 5), .completed)
+            // A lazy row can still exist after it has jumped out of the viewport.
+            let jumped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !isAtBottom() }, object: nil)
+            jumped.isInverted = true
+            XCTAssertEqual(XCTWaiter.wait(for: [jumped], timeout: 1.5), .completed)
+        }
+        transcript.swipeDown(velocity: .slow)
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        latest.tap()
+        XCTAssertTrue(isAtBottom())
+    }
+
     private func selectPhotos(_ count: Int, in app: XCUIApplication) {
         app.buttons["添加图片"].tap()
         app.buttons["从照片选择"].tap()
@@ -130,6 +155,7 @@ final class ChatFlowTests: XCTestCase {
         app.buttons["完成"].tap()
         let gameLink = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "打开小游戏")).firstMatch
         XCTAssertTrue(gameLink.waitForExistence(timeout: 5))
+        checkTranscriptBottom(in: app, lastMessage: gameLink)
         gameLink.tap()
         let startGame = app.webViews.buttons["Start game"]
         XCTAssertTrue(startGame.waitForExistence(timeout: 10))

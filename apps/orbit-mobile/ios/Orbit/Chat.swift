@@ -1409,46 +1409,80 @@ private struct BottomEdge: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
-// Let ScrollView anchor a resize once. Scrolling in response to every offset
-// change can repeatedly invalidate lazy row estimates and fight a user's drag.
+
+private struct LatestMessageButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down").frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+        }.accessibilityLabel("回到最新消息").padding()
+    }
+}
+
 @available(iOS 18.0, *)
 private struct FollowChatEdge: ViewModifier {
-    @Binding var follow: Bool
     let showingTools: Bool
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var atBottom = true
     @State private var userScrolling = false
+
+    private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height - geometry.visibleRect.maxY < 80
+    }
 
     func body(content: Content) -> some View {
         content
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(follow && !userScrolling && !showingTools ? .bottom : nil, for: .sizeChanges)
+            .scrollPosition($position)
             .onScrollPhaseChange { _, phase, context in
                 if phase == .interacting { userScrolling = true }
-                if phase == .idle && userScrolling {
-                    follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 80
-                    userScrolling = false
-                }
+                guard phase == .idle, userScrolling else { return }
+                userScrolling = false
+                // A drag clears the edge position. Restore it once, after deceleration.
+                if !showingTools && nearBottom(context.geometry) { position.scrollTo(edge: .bottom) }
             }
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                geo.contentSize.height - geo.visibleRect.maxY < 80
-            } action: { _, nearBottom in
-                if !userScrolling && (showingTools || nearBottom) { follow = nearBottom }
+            .onChange(of: showingTools) { _, expanded in
+                if expanded { position = ScrollPosition() }
+                else if atBottom && !userScrolling { position.scrollTo(edge: .bottom) }
+            }
+            // Never issue a scroll from a layout update. Lazy row estimates can
+            // change again as a result of the scroll itself.
+            .onScrollGeometryChange(for: Bool.self, of: nearBottom) { _, near in
+                atBottom = near
+            }
+            .overlay(alignment: .bottom) {
+                if !atBottom && !userScrolling {
+                    LatestMessageButton { position.scrollTo(edge: .bottom) }
+                }
             }
     }
 }
 
-private extension View {
-    @ViewBuilder func followChatEdge(_ follow: Binding<Bool>, showingTools: Bool, proxy: ScrollViewProxy, height: CGFloat, revision: Int) -> some View {
-        if #available(iOS 18.0, *) {
-            modifier(FollowChatEdge(follow: follow, showingTools: showingTools))
-        } else {
-            defaultScrollAnchor(.bottom)
-                .onPreferenceChange(BottomEdge.self) { follow.wrappedValue = $0 < height + 100 }
-                .onChange(of: revision) { _, _ in
-                    if follow.wrappedValue && !showingTools { proxy.scrollTo("bottom", anchor: .bottom) }
+private struct LegacyFollowChatEdge: ViewModifier {
+    let showingTools: Bool
+    let proxy: ScrollViewProxy
+    let height: CGFloat
+    let revision: Int
+    @State private var follow = true
+
+    func body(content: Content) -> some View {
+        content
+            .defaultScrollAnchor(.bottom)
+            .onPreferenceChange(BottomEdge.self) { follow = $0 < height + 100 }
+            .onChange(of: revision) { _, _ in
+                if follow && !showingTools { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .overlay(alignment: .bottom) {
+                if !follow {
+                    LatestMessageButton {
+                        follow = true
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
                 }
-        }
+            }
     }
 }
+
 struct ReplyNarration {
     private var spoken: [String: String] = [:]
     private(set) var pending: [Message] = []
@@ -1481,7 +1515,6 @@ private struct Transcript: View {
     let chat: Chat
     let reader: ReplyReader
     let dictating: Bool
-    @State private var follow = true
     @State private var expandedTool: String?
     @AppStorage("orbit.autoRead") private var autoRead = false
     @Environment(\.scenePhase) private var phase
@@ -1508,7 +1541,7 @@ private struct Transcript: View {
                               localData: chat.pending.flatMap { m.id == "sending/" + $0.requestId && $0.pictures.indices.contains(index) ? $0.pictures[index].data : nil })
         }
     }
-    private func rows(_ messages: ArraySlice<Message>, progress: TranscriptProgress, width: CGFloat) -> some View {
+    private func rows(_ messages: [Message], progress: TranscriptProgress, width: CGFloat) -> some View {
         ForEach(messages) { m in
             VStack(alignment: .leading, spacing: 0) {
                 if m.role == "user" {
@@ -1560,23 +1593,17 @@ private struct Transcript: View {
             ScrollViewReader { proxy in
                 let messages = chat.messages
                 let progress = chat.transcriptProgress(for: messages)
-                ScrollView {
-                    // Measure the current page and the bottom marker unconditionally.
-                    // Keep older history lazy and move it in batches, not per token.
-                    let split = max(0, (messages.count / 12 - 1) * 12)
-                    VStack(alignment: .leading, spacing: 22) {
-                        if split > 0 {
-                            LazyVStack(alignment: .leading, spacing: 22) {
-                                rows(messages[..<split], progress: progress, width: size.size.width)
-                            }
-                        }
-                        rows(messages[split...], progress: progress, width: size.size.width)
+                let transcript = ScrollView {
+                    // Keep the visible tail in the same stack that corrects the
+                    // estimated heights of older rows as they scroll off screen.
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        rows(messages, progress: progress, width: size.size.width)
                         if let current = progress.trailing {
                             progressRow(current)
                         }
-                        Color.clear.frame(height: 1).id("bottom")
+                        Color.clear.frame(height: 1).padding(.bottom, 12).id("bottom")
                     }
-                    .padding(.horizontal, 21).padding(.vertical, 12)
+                    .padding(.horizontal, 21).padding(.top, 12)
                     .background {
                         if #unavailable(iOS 18.0) {
                             GeometryReader { content in
@@ -1586,16 +1613,11 @@ private struct Transcript: View {
                     }
                 }
                 .coordinateSpace(name: "chat").scrollDismissesKeyboard(.interactively)
-                .followChatEdge($follow, showingTools: expandedTool != nil, proxy: proxy, height: size.size.height, revision: chat.revision)
-                .overlay(alignment: .bottom) {
-                    if !follow {
-                        Button {
-                            follow = true
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        } label: {
-                            Image(systemName: "arrow.down").frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
-                        }.accessibilityLabel("回到最新消息").padding()
-                    }
+                if #available(iOS 18.0, *) {
+                    transcript.modifier(FollowChatEdge(showingTools: expandedTool != nil))
+                } else {
+                    transcript.modifier(LegacyFollowChatEdge(showingTools: expandedTool != nil, proxy: proxy,
+                                                             height: size.size.height, revision: chat.revision))
                 }
             }
         }
