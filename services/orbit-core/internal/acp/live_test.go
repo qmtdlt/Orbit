@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestStopTargetsActiveTurn(t *testing.T) {
@@ -294,5 +295,36 @@ func TestUnknownEndsForegroundAndUnblocksWriter(t *testing.T) {
 	}
 	if next := state("requires_action"); next.ActiveTurn <= first.ActiveTurn {
 		t.Fatal("new foreground did not recover")
+	}
+}
+
+func TestV1FeedThoughtPlanAndEmptyChunks(t *testing.T) {
+	var feed V1Feed
+	feed.Wake()
+	feed.Start("prompt-1")
+	feed.Thought("agent_thought_chunk", json.RawMessage(`{"type":"text","text":"先检查 antigravity.go"}`))
+	// Empty text chunks must not hide the thinking phase.
+	feed.Content("agent_message_chunk", "agy/2/assistant", json.RawMessage(`{"type":"text","text":""}`))
+	snap, _ := feed.Snapshot()
+	if snap.Phase != "thinking" || snap.Thought != "先检查 antigravity.go" || snap.ThoughtVersion == 0 || snap.Text != "" {
+		t.Fatalf("unexpected thought snapshot: %+v", snap)
+	}
+	feed.Tool("t1", "Read antigravity.go", "in_progress", "read")
+	feed.Tool("t1", "", "completed", "")
+	feed.Plan([]PlanStep{{Content: "修复流式过程", Status: "in_progress"}})
+	feed.Thought("agent_thought_chunk", json.RawMessage(`{"type":"text","text":"再检查 Chat.swift"}`))
+	next, _ := feed.Snapshot()
+	if next.Thought != "先检查 antigravity.go\n\n再检查 Chat.swift" || len(next.Plan) != 1 || next.PlanVersion == 0 {
+		t.Fatalf("missing thought separator or plan: %+v", next)
+	}
+	feed.Thought("agent_thought_chunk", json.RawMessage(`{"type":"text","text":"`+strings.Repeat("思", 7000)+`"}`))
+	trimmed, _ := feed.Snapshot()
+	if !utf8.ValidString(trimmed.Thought) || !strings.HasPrefix(trimmed.Thought, "…\n") || len(trimmed.Thought) > 16<<10 {
+		t.Fatalf("thought did not trim safely: len=%d valid=%v", len(trimmed.Thought), utf8.ValidString(trimmed.Thought))
+	}
+	feed.Finish("")
+	done, _ := feed.Snapshot()
+	if done.TurnID != 1 || done.ElapsedMS == nil || done.Outcome != "" {
+		t.Fatalf("unknown stop reason dropped turn metadata: %+v", done)
 	}
 }

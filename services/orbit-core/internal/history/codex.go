@@ -484,6 +484,9 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		return
 	}
 	i, exists := t.positions[u.ID]
+	if !exists && b.Len() == 0 && len(images) == 0 && len(files) == 0 {
+		return
+	}
 	if !exists {
 		if len(t.messages) >= 50000 {
 			t.err = ErrHistoryLimit
@@ -531,7 +534,7 @@ func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {
 	}
 	out := make([]Message, 0, len(t.messages))
 	for _, m := range t.messages {
-		if m.Text != "" || len(m.Images) > 0 {
+		if m.Text != "" || len(m.Images) > 0 || len(m.Files) > 0 {
 			out = append(out, m.Message)
 		}
 	}

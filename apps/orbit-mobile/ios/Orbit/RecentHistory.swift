@@ -38,8 +38,9 @@ struct VisitOrder: Codable {
         return result
     }
 
-    func firstThree<Row>(_ rows: [Row], updated: (Row) -> Date?, by id: (Row) -> VisitID,
+    func shortcuts<Row>(_ rows: [Row], limit: Int, updated: (Row) -> Date?, by id: (Row) -> VisitID,
                          agent: (Row) -> ProjectAgent, title: (Row) -> String) -> [Row] {
+        guard limit > 0 else { return [] }
         let latest = rows.sorted { (updated($0) ?? .distantPast) > (updated($1) ?? .distantPast) }
         var seen = Set<ShortcutKey>()
         var shortcuts: [Row] = []
@@ -47,7 +48,7 @@ struct VisitOrder: Codable {
             let name = title(row).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard seen.insert(ShortcutKey(agent: agent(row), name: name)).inserted else { continue }
             shortcuts.append(row)
-            if shortcuts.count == 3 { break }
+            if shortcuts.count == limit { break }
         }
         return shortcuts
     }

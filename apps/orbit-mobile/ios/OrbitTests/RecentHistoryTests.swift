@@ -15,7 +15,7 @@ import XCTest
         let rows = [pc, other, mac, third]
         for recent in [mac, pc] {
             history.open(host: recent.host, project: recent.item)
-            let shortcuts = history.projects.firstThree(rows, updated: { _ in nil }, by: { $0 }, agent: { _ in .codex }, title: { titles[$0]! })
+            let shortcuts = history.projects.shortcuts(rows, limit: 3, updated: { _ in nil }, by: { $0 }, agent: { _ in .codex }, title: { titles[$0]! })
             XCTAssertEqual(shortcuts, [recent, other, third])
         }
     }
@@ -30,7 +30,7 @@ import XCTest
         for project in [codex, antigravity] {
             history.open(host: "mac", project: project.id)
         }
-        let shortcuts = history.projects.firstThree([codex, antigravity], updated: { _ in nil },
+        let shortcuts = history.projects.shortcuts([codex, antigravity], limit: 3, updated: { _ in nil },
                                                     by: { VisitID(host: "mac", item: $0.id) },
                                                     agent: \.agent, title: \.folderName)
         XCTAssertEqual(shortcuts, [antigravity, codex])
@@ -47,23 +47,25 @@ import XCTest
         history.open(host: "pc", project: "one", conversation: "one")
         let restored = RecentHistory(defaults: defaults)
         let rows = ["new-z", "one", "new-a", "two", "three", "four"].map { VisitID(host: "mac", item: $0) }
+        let pc = VisitID(host: "pc", item: "one")
         for order in [restored.projects, restored.conversations] {
             XCTAssertEqual(order.ordered(rows, by: { $0 }).map(\.item),
                            ["two", "four", "three", "one", "new-z", "new-a"])
-            let pc = VisitID(host: "pc", item: "one")
-            XCTAssertEqual(order.firstThree(rows + [pc], updated: { _ in nil }, by: { $0 }, agent: { _ in .codex }, title: \.item),
+            XCTAssertEqual(order.shortcuts(rows + [pc], limit: 3, updated: { _ in nil }, by: { $0 }, agent: { _ in .codex }, title: \.item),
                            [pc, VisitID(host: "mac", item: "two"), VisitID(host: "mac", item: "four")])
         }
+        let chats = restored.conversations.shortcuts(rows + [pc], limit: 5,
+                                                     updated: { _ in nil }, by: { $0 }, agent: { _ in .codex }, title: \.item)
+        XCTAssertEqual(chats.map(\.item), ["one", "two", "four", "three", "new-z"])
         restored.forget(host: "mac")
         XCTAssertEqual(restored.projects.ids, [VisitID(host: "pc", item: "one")])
         XCTAssertEqual(RecentHistory(defaults: defaults).conversations.ids, [VisitID(host: "pc", item: "one")])
         let activity = Dictionary(uniqueKeysWithValues: rows.enumerated().map {
             ($0.element, Date(timeIntervalSince1970: Double($0.offset)))
         })
-        let pc = VisitID(host: "pc", item: "one")
-        XCTAssertEqual(VisitOrder().firstThree(rows, updated: { activity[$0] }, by: { $0 }, agent: { _ in .codex }, title: \.item).map(\.item),
+        XCTAssertEqual(VisitOrder().shortcuts(rows, limit: 3, updated: { activity[$0] }, by: { $0 }, agent: { _ in .codex }, title: \.item).map(\.item),
                        ["four", "three", "two"])
-        XCTAssertEqual(restored.projects.firstThree(rows + [pc], updated: { activity[$0] }, by: { $0 }, agent: { _ in .codex }, title: \.item),
+        XCTAssertEqual(restored.projects.shortcuts(rows + [pc], limit: 3, updated: { activity[$0] }, by: { $0 }, agent: { _ in .codex }, title: \.item),
                        [pc, VisitID(host: "mac", item: "four"), VisitID(host: "mac", item: "three")])
     }
 }

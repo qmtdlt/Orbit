@@ -26,6 +26,8 @@ func (v *previewWriter) Snapshot() (acp.Live, <-chan struct{}) {
 	v.once.Do(func() { close(v.read) })
 	return acp.Live{Epoch: 2, Version: 7, ID: "a", Text: "你好",
 		ActivityVersion: 3, Activity: []acp.Activity{{ID: "read", Status: "completed"}},
+		ThoughtVersion: 4, Thought: "正在分析代码",
+		PlanVersion: 5, Plan: []acp.PlanStep{{Content: "检查路由", Status: "in_progress"}},
 		Options: []acp.Option{{ID: "fast-mode", Choices: []acp.Choice{{Value: "on"}}}}}, nil
 }
 func (v *previewWriter) Configure(id, value string) error {
@@ -98,17 +100,20 @@ func TestConfigAndLiveLease(t *testing.T) {
 		t.Fatal("setting not submitted")
 	}
 	for _, tc := range []struct {
-		body  string
-		count int
+		body    string
+		count   int
+		thought string
+		plan    int
 	}{
-		{`{"lease":"current"}`, 1},
-		{`{"lease":"current","activityVersion":2}`, 1},
-		{`{"lease":"current","activityVersion":3}`, 0},
+		{`{"lease":"current"}`, 1, "正在分析代码", 1},
+		{`{"lease":"current","activityVersion":2,"thoughtVersion":3,"planVersion":4}`, 1, "正在分析代码", 1},
+		{`{"lease":"current","activityVersion":3,"thoughtVersion":4,"planVersion":5}`, 0, "", 0},
 	} {
 		var result acp.Live
 		w := post(live, token, tc.body)
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ActivityVersion != 3 || len(result.Activity) != tc.count {
-			t.Fatal("incorrect activity snapshot", w.Body.String())
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ActivityVersion != 3 || len(result.Activity) != tc.count ||
+			result.ThoughtVersion != 4 || result.Thought != tc.thought || result.PlanVersion != 5 || len(result.Plan) != tc.plan {
+			t.Fatal("incorrect activity/thought/plan snapshot", w.Body.String())
 		}
 	}
 	for _, tc := range []struct {

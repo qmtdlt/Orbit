@@ -574,11 +574,15 @@ struct PairedHost: Codable, Equatable {
         return info
     }
 
-    func newSessionFields(id: String = UUID().uuidString) -> [String: String] {
+    static func sessionDefaultKey(_ key: String, agent: ProjectAgent) -> String {
+        agent == .antigravity ? "orbit.last.agy." + key : "orbit.last." + key
+    }
+
+    func newSessionFields(id: String = UUID().uuidString, agent: ProjectAgent = .codex) -> [String: String] {
         var fields = ["requestId": id]
         if hostInfo["sessionDefaults"] == "1" {
             for key in ["model", "reasoning_effort"] {
-                fields[key] = UserDefaults.standard.string(forKey: "orbit.last." + key)
+                fields[key] = UserDefaults.standard.string(forKey: Self.sessionDefaultKey(key, agent: agent))
             }
         }
         return fields

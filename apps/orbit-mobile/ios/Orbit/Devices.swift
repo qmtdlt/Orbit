@@ -196,10 +196,10 @@ struct DevicesView: View {
         }
         return VStack(alignment: .leading, spacing: 20) {
             RecentSection(title: "最近对话", titleWeight: .regular, identifier: "recent-conversation",
-                          rows: store.history.conversations.firstThree(chats, updated: \.updated, by: \.id, agent: \.agent, title: \.title),
+                          rows: store.history.conversations.shortcuts(chats, limit: 5, updated: \.updated, by: \.id, agent: \.agent, title: \.title),
                           selection: pane.selection)
             RecentSection(title: "最近项目", titleWeight: .semibold, identifier: "recent-project",
-                          rows: store.history.projects.firstThree(projects, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
+                          rows: store.history.projects.shortcuts(projects, limit: 3, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
             if !libraries.pending.isEmpty {
                 ProgressView("正在读取最近记录").font(.callout)
             } else if projects.isEmpty && chats.isEmpty && store.devices.contains(where: { $0.cachedLibrary != nil }) && libraries.errors.isEmpty {

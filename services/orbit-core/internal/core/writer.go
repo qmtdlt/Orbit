@@ -23,7 +23,7 @@ type writeSession struct {
 	owner, lease               string
 	client                     history.Writer
 	cancel                     context.CancelFunc
-	stop, closed               chan struct{}
+	stop, closed, wake         chan struct{}
 	lastSeen, until            time.Time
 	operating, stopping        bool
 	lastKey, lastHash, receipt string
@@ -169,7 +169,7 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &writeSession{box: box, owner: d.ID, lease: secret(18), cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: d.Until, operating: true}
+	v := &writeSession{box: box, owner: d.ID, lease: secret(18), cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), wake: make(chan struct{}, 1), lastSeen: time.Now(), until: d.Until, operating: true}
 	s.writers[id] = v
 	s.writeMu.Unlock()
 
@@ -228,6 +228,16 @@ func (v *writeSession) deliveryExpired(now time.Time) bool {
 	return now.Sub(v.deliverySince) >= 75*time.Second
 }
 
+func (v *writeSession) wakeDispatch() {
+	if v.wake == nil {
+		return
+	}
+	select {
+	case v.wake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Server) watchWriter(id string, v *writeSession) {
 	dispatchTick := time.NewTicker(250 * time.Millisecond)
 	defer dispatchTick.Stop()
@@ -248,6 +258,8 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 			s.stopWriter(id, v)
 			s.writeMu.Unlock()
 			return
+		case <-v.wake:
+			s.dispatch(id, v)
 		case <-dispatchTick.C:
 			s.dispatch(id, v)
 		case now := <-ticker.C:
@@ -361,6 +373,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	// is scoped to the device and session and survives a new adapter process.
 	receipt, err := v.client.Prompt(b.Text, v.owner+"-"+b.RequestID)
 	s.writeMu.Lock()
+	if cleaner, ok := v.client.(interface{ ClearInFlight() }); ok {
+		cleaner.ClearInFlight()
+	}
 	v.delivering, v.deliverySince = "", time.Time{}
 	v.operating = false
 	v.receipt = receipt
@@ -379,15 +394,32 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, map[string]string{"messageId": receipt})
 }
 
+func formatSessionTitle(text string) string {
+	title := []rune(strings.Join(strings.Fields(text), " "))
+	if len(title) > 48 {
+		title = title[:48]
+	}
+	return string(title)
+}
+
+func (s *Server) recordAttempt(id, text string) {
+	for _, c := range s.creates {
+		if c.row.ID == id && !c.sent {
+			c.attempted = true
+			if title := formatSessionTitle(text); title != "" {
+				c.row.Title = title
+			}
+			break
+		}
+	}
+}
+
 func (s *Server) recordTitle(id, text string) {
 	for _, c := range s.creates {
 		if c.row.ID == id && !c.sent {
 			c.sent = true
-			title := []rune(strings.Join(strings.Fields(text), " "))
-			if len(title) > 48 {
-				title = title[:48]
-			}
-			c.row.Title = string(title)
+			c.attempted = true
+			c.row.Title = formatSessionTitle(text)
 			break
 		}
 	}

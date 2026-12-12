@@ -9,6 +9,7 @@ import SwiftUI
     private let key: String
     private var states: [String: Status]
     @ObservationIgnored private var cursors: [String: String] = [:]
+    @ObservationIgnored private var sawAssistant = Set<String>()
     var viewing: String? {
         didSet {
             if let viewing, states[viewing] == .unread { set(nil, for: viewing) }
@@ -26,6 +27,7 @@ import SwiftUI
     func discard() {
         states.removeAll()
         cursors.removeAll()
+        sawAssistant.removeAll()
         UserDefaults.standard.removeObject(forKey: key)
     }
 
@@ -34,7 +36,10 @@ import SwiftUI
     private func set(_ status: Status?, for id: String) {
         guard states[id] != status else { return }
         states[id] = status
-        if status != .running { cursors[id] = nil }
+        if status != .running {
+            cursors[id] = nil
+            sawAssistant.remove(id)
+        }
         UserDefaults.standard.set(try? JSONEncoder().encode(states), forKey: key)
     }
 
@@ -64,13 +69,14 @@ import SwiftUI
         try Task.checkCancellation()
         guard core.isPaired, viewing != id, states[id] == .running else { return }
         let writer = update.writer
+        if update.changes.last?.role == "assistant" { sawAssistant.insert(id) }
         if writer.state == "busy", writer.outbox?.first?.failed != true {
             cursors[id] = update.cursor
             return
         }
         // Core releases idle writers after a few minutes. In that case use
         // the actual reply in history, never the catalog modification date.
-        var completed = update.changes.last?.role == "assistant"
+        var completed = update.changes.last?.role == "assistant" || sawAssistant.contains(id)
         if let lease = writer.lease, core.modern {
             let live: Live = try await core.request(base + "live", ["lease": lease, "after": 0])
             try Task.checkCancellation()

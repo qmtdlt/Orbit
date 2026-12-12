@@ -241,7 +241,7 @@ struct ProjectsView: View {
         let id = UUID().uuidString
         let draft = Conversation(id: id, title: "新会话", updatedAt: "", projectId: project.id)
         var link = ConversationLink(core: core, project: project, conversation: draft)
-        link.creationFields = core.newSessionFields(id: id)
+        link.creationFields = core.newSessionFields(id: id, agent: project.agent)
         openConversation(link)
     }
 

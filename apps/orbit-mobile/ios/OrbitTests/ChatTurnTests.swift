@@ -157,4 +157,34 @@ final class ChatTurnTests: XCTestCase {
         buffer.overlay(on: &rows) { _ in false }
         XCTAssertEqual(rows.map(\.id), ["q", "b"])
     }
+
+    func testThoughtAndPlanPreviewWhileRunningAndAttachToReplyWhenDone() {
+        let done = Live.Activity(id: "a", title: "Read antigravity.go", status: "completed", kind: "read", beforeMessageId: "reply")
+        let plan = [Live.PlanStep(content: "检查流式状态", status: "in_progress")]
+        var thinking = snapshot("thinking", steps: [done])
+        thinking.thought = "**检查流式状态**\n\n正在核对 Antigravity 的更新事件。"
+        thinking.plan = plan
+        let running = TranscriptProgress(status: ChatProgress.running(thinking), live: thinking, messages: [], showLiveSteps: true)
+        XCTAssertEqual(running.trailing?.title, "正在思考…")
+        XCTAssertTrue(running.trailing?.hasLivePreview == true)
+        XCTAssertEqual(running.trailing?.thoughtSnippet?.heading, "检查流式状态")
+        XCTAssertEqual(running.trailing?.thoughtSnippet?.body, "正在核对 Antigravity 的更新事件。")
+        XCTAssertEqual(running.trailing?.plan, plan)
+
+        var idle = snapshot("idle", reply: "reply", outcome: "completed", elapsed: 5000, steps: [done])
+        idle.thought = thinking.thought
+        idle.plan = plan
+        let rows = [Message(id: "reply", role: "assistant", text: "已完成检查")]
+        let finished = TranscriptProgress(status: ChatProgress(title: "已完成 · 用时 5 秒", icon: "checkmark.circle"), live: idle, messages: rows, showLiveSteps: true)
+        XCTAssertEqual(finished.beforeReply["reply"]?.thought, thinking.thought)
+        XCTAssertEqual(finished.beforeReply["reply"]?.plan, plan)
+        XCTAssertEqual(finished.beforeReply["reply"]?.steps, [done])
+        XCTAssertFalse(finished.trailing?.hasDetails == true)
+
+        var thoughtOnly = snapshot("idle", reply: "reply", outcome: "completed", elapsed: 2000)
+        thoughtOnly.thought = "直接给出分析结论。"
+        let noTools = TranscriptProgress(status: ChatProgress(title: "已完成 · 用时 2 秒", icon: "checkmark.circle"), live: thoughtOnly, messages: rows, showLiveSteps: true)
+        XCTAssertEqual(noTools.beforeReply["reply"]?.title, "思考过程")
+        XCTAssertEqual(noTools.beforeReply["reply"]?.thought, "直接给出分析结论。")
+    }
 }

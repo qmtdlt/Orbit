@@ -8,9 +8,17 @@ struct ChatProgressView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var sweeping: Bool { progress.animated && scenePhase == .active && !reduceMotion }
 
+    private var accessibilitySummaryValue: String {
+        var parts = [expanded ? "已展开" : "已折叠"]
+        if !progress.steps.isEmpty { parts.append("\(progress.steps.count) 项操作") }
+        if !progress.plan.isEmpty { parts.append("\(progress.plan.count) 项计划") }
+        if progress.thought != nil { parts.append("含思考过程") }
+        return parts.joined(separator: "，")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if progress.steps.isEmpty {
+            if !progress.hasDetails {
                 summary
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("chat-progress")
@@ -19,8 +27,14 @@ struct ChatProgressView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("tool-activity-summary")
                     .accessibilityLabel(progress.title)
-                    .accessibilityValue("\(expanded ? "已展开" : "已折叠")，\(progress.steps.count) 项操作")
-                if expanded { details }
+                    .accessibilityValue(accessibilitySummaryValue)
+                if expanded {
+                    details
+                } else if progress.hasLivePreview {
+                    Button { expanded = true } label: { livePreview }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("展开完整工作过程")
+                }
             }
         }
         .font(.subheadline)
@@ -35,19 +49,129 @@ struct ChatProgressView: View {
             ProgressText(title: progress.title, sweeping: sweeping)
                 .fontWeight(.medium)
                 .lineLimit(1)
-            if !progress.steps.isEmpty {
+            if progress.live && !progress.steps.isEmpty && !progress.title.hasPrefix("正在执行 ") {
+                Text("· \(progress.steps.count) 项")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+            if progress.hasDetails {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.caption2.weight(.semibold))
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 0)
         }
-        .frame(minHeight: progress.steps.isEmpty ? 24 : 44)
+        .frame(minHeight: progress.hasDetails ? 44 : 24)
         .contentShape(Rectangle())
+    }
+
+    private var livePreview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let activePlan = progress.plan.first(where: { $0.status == "in_progress" })
+                ?? progress.plan.last(where: { $0.status == "completed" })
+                ?? progress.plan.first {
+                let doneCount = progress.plan.filter { $0.status == "completed" }.count
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "checklist")
+                        .font(.caption)
+                        .frame(width: 16)
+                        .accessibilityHidden(true)
+                    Text(verbatim: "\(activePlan.content)（\(doneCount)/\(progress.plan.count)）")
+                        .font(.footnote)
+                        .lineLimit(2)
+                }
+            }
+            if let snippet = progress.thoughtSnippet {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let heading = snippet.heading, !heading.isEmpty {
+                        Text(verbatim: heading)
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(2)
+                    }
+                    if !snippet.body.isEmpty {
+                        Text(verbatim: snippet.body)
+                            .font(.footnote)
+                            .lineLimit(snippet.heading == nil ? 4 : 3)
+                    }
+                }
+            }
+            if progress.showLiveSteps && !progress.steps.isEmpty {
+                let recent = Array(progress.steps.suffix(3))
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(recent) { step in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: step.icon)
+                                .font(.caption)
+                                .frame(width: 16)
+                                .accessibilityHidden(true)
+                            ProgressText(title: step.summary, sweeping: sweeping && step.status == "in_progress")
+                                .font(.footnote)
+                                .lineLimit(1)
+                        }
+                    }
+                    if progress.steps.count > recent.count {
+                        Text("还有 \(progress.steps.count - recent.count) 项操作，点按展开")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
+        .padding(.leading, 9)
+        .padding(.bottom, 6)
+        .contentShape(Rectangle())
+    }
+
+    private func planIcon(_ status: String) -> String {
+        switch status {
+        case "completed": "checkmark.circle.fill"
+        case "in_progress": "circle.inset.filled"
+        default: "circle"
+        }
+    }
+
+    @ViewBuilder
+    private func thoughtDetails(_ thought: String) -> some View {
+        let textView = Text(verbatim: thought)
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if thought.count > 800 {
+            ScrollView {
+                textView
+            }
+            .frame(maxHeight: 240)
+        } else {
+            textView
+        }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !progress.plan.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(progress.plan.enumerated()), id: \.offset) { _, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Image(systemName: planIcon(step.status))
+                                .frame(width: 18)
+                                .accessibilityHidden(true)
+                            Text(verbatim: step.content)
+                                .font(.footnote)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            if let thought = progress.thought, !thought.isEmpty {
+                thoughtDetails(thought)
+            }
             ForEach(progress.steps) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: step.icon).frame(width: 18).accessibilityHidden(true)

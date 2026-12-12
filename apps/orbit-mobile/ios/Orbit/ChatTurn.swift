@@ -54,34 +54,88 @@ extension Live.Activity {
             return verb + " " + command
         case "search": return status == "in_progress" ? "正在搜索…" : verb + "搜索"
         case "fetch": return verb + "网页内容"
-        default: return verb + "操作"
+        default:
+            if let firstLine = name.split(whereSeparator: \.isNewline).first, !firstLine.isEmpty {
+                let brief = firstLine.count > 32 ? String(firstLine.prefix(32)) + "…" : String(firstLine)
+                return verb.isEmpty ? brief : verb + " " + brief
+            }
+            return verb + "操作"
         }
     }
 }
 
 struct ChatProgress: Equatable {
+    struct ThoughtSnippet: Equatable {
+        let heading: String?
+        let body: String
+    }
+
     let title: String
     let icon: String
     var animated = false
+    var live = false
     var steps: [Live.Activity] = []
+    var thought: String? = nil
+    var plan: [Live.PlanStep] = []
+    var showLiveSteps = false
+
+    var hasDetails: Bool {
+        !steps.isEmpty || !(thought?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) || !plan.isEmpty
+    }
+
+    var hasLivePreview: Bool {
+        live && (
+            !(thought?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || !plan.isEmpty
+            || (showLiveSteps && !steps.isEmpty)
+        )
+    }
+
+    var thoughtSnippet: ThoughtSnippet? {
+        guard let raw = thought?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let paragraphs = raw.components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let last = paragraphs.last else { return nil }
+        let lines = last.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = lines.first else { return nil }
+        if first.hasPrefix("**"), first.hasSuffix("**"), first.count > 4 {
+            let heading = String(first.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+            let rest = lines.dropFirst().joined(separator: "\n")
+            return ThoughtSnippet(heading: heading, body: rest)
+        }
+        var heading: String?
+        if paragraphs.count >= 2 {
+            let prev = paragraphs[paragraphs.count - 2]
+            if prev.hasPrefix("**"), prev.hasSuffix("**"), prev.count > 4, !prev.contains("\n") {
+                heading = String(prev.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return ThoughtSnippet(heading: heading, body: lines.suffix(4).joined(separator: "\n"))
+    }
 
     static func running(_ live: Live) -> Self? {
         guard live.running else { return nil }
         let steps = live.activity ?? []
+        let trimmedThought = live.thought?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let thought = (trimmedThought?.isEmpty == false) ? trimmedThought : nil
+        let plan = live.plan ?? []
         let active = steps.filter { $0.status == "in_progress" }
         if active.count > 1 {
-            return Self(title: "正在执行 \(active.count) 项操作", icon: "square.stack.3d.up", animated: true, steps: steps)
+            return Self(title: "正在执行 \(active.count) 项操作", icon: "square.stack.3d.up", animated: true, live: true, steps: steps, thought: thought, plan: plan)
         }
         if let step = active.first {
-            return Self(title: step.summary, icon: step.icon, animated: true, steps: steps)
+            return Self(title: step.summary, icon: step.icon, animated: true, live: true, steps: steps, thought: thought, plan: plan)
         }
         if let waiting = steps.last(where: { $0.status == "paused" || $0.status == "pending" }) {
-            return Self(title: waiting.summary, icon: "clock", steps: steps)
+            return Self(title: waiting.summary, icon: "clock", live: true, steps: steps, thought: thought, plan: plan)
         }
         switch live.phase {
-        case "thinking": return Self(title: "正在思考…", icon: "sparkles", animated: true, steps: steps)
+        case "thinking": return Self(title: "正在思考…", icon: "sparkles", animated: true, live: true, steps: steps, thought: thought, plan: plan)
         case "answering": return nil
-        default: return Self(title: "正在处理…", icon: "gearshape", animated: true, steps: steps)
+        default: return Self(title: "正在处理…", icon: "gearshape", animated: true, live: true, steps: steps, thought: thought, plan: plan)
         }
     }
 
@@ -96,9 +150,15 @@ struct TranscriptProgress {
     private(set) var beforeReply: [String: ChatProgress] = [:]
     private(set) var trailing: ChatProgress?
 
-    init(status: ChatProgress?, live: Live?, messages: [Message]) {
+    init(status: ChatProgress?, live: Live?, messages: [Message], showLiveSteps: Bool = false) {
         trailing = status
-        guard let live, let steps = live.activity, !steps.isEmpty else { return }
+        if showLiveSteps { trailing?.showLiveSteps = true }
+        guard let live else { return }
+        let steps = live.activity ?? []
+        let trimmedThought = live.thought?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let thought = (trimmedThought?.isEmpty == false) ? trimmedThought : nil
+        let plan = live.plan ?? []
+        guard !steps.isEmpty || thought != nil || !plan.isEmpty else { return }
         // Usually all referenced replies are near the end of a long transcript.
         var missing = Set(steps.compactMap(\.beforeMessageId))
         for message in messages.reversed() {
@@ -115,8 +175,30 @@ struct TranscriptProgress {
             }
         }
         beforeReply = grouped.mapValues(ChatProgress.record)
+        let attachToReply = !live.running || live.phase == "answering"
+        if attachToReply, (thought != nil || !plan.isEmpty),
+           let replyID = live.messageId,
+           messages.contains(where: { $0.id == replyID && $0.role == "assistant" }) {
+            if var existing = beforeReply[replyID] {
+                existing.thought = thought
+                existing.plan = plan
+                beforeReply[replyID] = existing
+            } else {
+                beforeReply[replyID] = ChatProgress(title: "思考过程", icon: "sparkles", thought: thought, plan: plan)
+            }
+            if trailing != nil {
+                trailing?.steps = remaining
+                trailing?.thought = nil
+                trailing?.plan = []
+            } else if live.phase == "answering", !remaining.isEmpty {
+                trailing = .record(remaining)
+            }
+            return
+        }
         if trailing != nil {
             trailing?.steps = remaining
+            if thought != nil { trailing?.thought = thought }
+            if !plan.isEmpty { trailing?.plan = plan }
         } else if live.phase == "answering", !remaining.isEmpty {
             // An older host has no tool ordering information. Keep a single
             // disclosure for finished steps without claiming to be streaming.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,24 +18,36 @@ import (
 // ACP v1 streams content blocks without mandatory message IDs. Keep the
 // writer's transcript in memory while it owns the session, so a phone poll
 // never needs to load the same session in a second adapter during a turn.
+type agyCursor struct {
+	rewriteEpoch uint64
+	count        int
+	lastID       string
+	lastTextLen  int
+	lastImgLen   int
+	lastFileLen  int
+}
+
 type agySession struct {
-	client       *acp.Client
-	id           string
-	lastActivity time.Time
-	release      func()
-	mu           sync.Mutex
-	transcript   transcript
-	lastRole     string
-	sequence     int
-	busy         bool
-	live         acp.V1Feed
-	echoed       bool
-	retryKey     string
-	retryID      string
-	onCompletion func(acp.Completion)
+	client         *acp.Client
+	id             string
+	lastActivity   time.Time
+	release        func()
+	mu             sync.Mutex
+	transcript     transcript
+	lastRole       string
+	lastSourceID   string
+	sequence       int
+	busy           bool
+	live           acp.V1Feed
+	turnActivity   bool
+	retryKey       string
+	retryID        string
+	onCompletion   func(acp.Completion)
 	pendingID      string
 	options        []acp.Option
 	modeViaSetMode bool
+	rewriteEpoch   uint64
+	cursors        map[string]agyCursor
 }
 
 type agyMode struct {
@@ -117,12 +130,18 @@ func (w *agySession) OnCompletion(f func(acp.Completion)) {
 	w.onCompletion = f
 }
 
-// ACP v1 describes an option with "id" but addresses it with "configId".
+// ACP v1 describes an option with "id" (or "configId") and may group choices.
+type agyOptionItem struct {
+	acp.Choice
+	Options []acp.Choice `json:"options"`
+}
+
 type agyConfigOption struct {
-	ID      string       `json:"id"`
-	Type    string       `json:"type"`
-	Current string       `json:"currentValue"`
-	Choices []acp.Choice `json:"options"`
+	ID       string          `json:"id"`
+	ConfigID string          `json:"configId"`
+	Type     string          `json:"type"`
+	Current  string          `json:"currentValue"`
+	Choices  []agyOptionItem `json:"options"`
 }
 
 // The caller owns the session mutex once the writer has been published.
@@ -131,6 +150,9 @@ func (w *agySession) replaceOptions(options []agyConfigOption) {
 	hasMode := false
 	for _, option := range options {
 		id := option.ID
+		if id == "" {
+			id = option.ConfigID
+		}
 		switch id {
 		case "model", "mode":
 		case "thought_level":
@@ -138,12 +160,24 @@ func (w *agySession) replaceOptions(options []agyConfigOption) {
 		default:
 			continue
 		}
-		if option.Type == "select" && len(option.Choices) > 0 {
+		var choices []acp.Choice
+		for _, item := range option.Choices {
+			if item.Value != "" {
+				choices = append(choices, item.Choice)
+			} else {
+				for _, nested := range item.Options {
+					if nested.Value != "" {
+						choices = append(choices, nested)
+					}
+				}
+			}
+		}
+		if option.Type == "select" && len(choices) > 0 {
 			if id == "mode" {
 				hasMode = true
 				w.modeViaSetMode = false
 			}
-			mobile = append(mobile, acp.Option{ID: id, Type: "select", Current: option.Current, Choices: option.Choices})
+			mobile = append(mobile, acp.Option{ID: id, Type: "select", Current: option.Current, Choices: choices})
 		}
 	}
 	if !hasMode && w.modeViaSetMode {
@@ -175,7 +209,20 @@ type agyUpdate struct {
 	Title         string            `json:"title,omitempty"`
 	Status        string            `json:"status,omitempty"`
 	Content       json.RawMessage   `json:"content"`
+	RawOutput     json.RawMessage   `json:"rawOutput,omitempty"`
+	Entries       []acp.PlanStep    `json:"entries,omitempty"`
 	ID            string            `json:"messageId"`
+}
+
+func isEmptyTextChunk(u agyUpdate) bool {
+	if u.Kind != "agent_message_chunk" || len(u.Content) == 0 {
+		return false
+	}
+	var b struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	return json.Unmarshal(u.Content, &b) == nil && b.Type == "text" && b.Text == ""
 }
 
 func (w *agySession) observe(method string, raw json.RawMessage) {
@@ -204,14 +251,27 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 		if n.Update.CurrentModeID != "" {
 			w.setCurrentMode(n.Update.CurrentModeID)
 		}
+	case "plan":
+		if w.busy {
+			w.turnActivity = true
+			w.live.Plan(n.Update.Entries)
+		}
 	case "user_message_chunk", "user_message":
 		if w.busy {
-			w.echoed = true
+			w.turnActivity = true
 			return // Already shown under the locally assigned ID.
 		}
 		w.appendMessage("user", n.Update)
 	case "tool_call", "tool_call_update":
+		// Split adjacent messages across tool boundaries so multi-step replies
+		// stay separate and keep accurate tool anchors both live and on replay.
+		if w.lastRole != "" {
+			w.lastRole = ""
+			w.lastSourceID = ""
+		}
+		w.observeToolMedia(n.Update)
 		if w.busy {
+			w.turnActivity = true
 			u := n.Update
 			if u.Kind == "tool_call" && u.Status == "" {
 				u.Status = "pending"
@@ -219,23 +279,53 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 			w.live.Tool(u.ToolCallID, u.Title, u.Status, u.ToolKind)
 		}
 	case "agent_thought", "agent_thought_chunk":
+		if !w.busy && w.lastRole == "user" {
+			w.lastRole = ""
+			w.lastSourceID = ""
+		}
 		if w.busy {
-			w.live.Content(n.Update.Kind, "", nil)
+			w.turnActivity = true
+			w.live.Thought(n.Update.Kind, n.Update.Content)
 		}
 	case "agent_message_chunk", "agent_message":
+		if isEmptyTextChunk(n.Update) {
+			return
+		}
 		id := w.appendMessage("assistant", n.Update)
 		if w.busy {
+			w.turnActivity = true
 			w.live.Content(n.Update.Kind, id, n.Update.Content)
 		}
 	}
 }
+func (w *agySession) observeToolMedia(u agyUpdate) {
+	if u.ToolCallID == "" || (len(u.Content) == 0 && len(u.RawOutput) == 0) {
+		return
+	}
+	toolID := "tool-image/" + u.ToolCallID
+	if _, exists := w.transcript.positions[toolID]; exists {
+		w.rewriteEpoch++
+	}
+	scoped := agyPrefix + w.id
+	raw, _ := json.Marshal(map[string]any{"sessionId": scoped, "update": u})
+	w.transcript.observe(scoped, "session/update", raw)
+}
 func (w *agySession) appendMessage(role string, u agyUpdate) string {
-	if w.lastRole != role {
+	sourceID := u.ID
+	if w.lastRole != role || (sourceID != "" && w.lastSourceID != "" && sourceID != w.lastSourceID) {
 		w.sequence++
 		w.lastRole = role
+		w.lastSourceID = sourceID
+	} else if sourceID != "" && w.lastSourceID == "" {
+		w.lastSourceID = sourceID
 	}
 	// Derive the same ID in live output and a later independent replay.
 	id := fmt.Sprintf("agy/%d/%s", w.sequence, role)
+	if idx, exists := w.transcript.positions[id]; exists {
+		if idx < len(w.transcript.messages)-1 || !strings.HasSuffix(u.Kind, "_chunk") {
+			w.rewriteEpoch++
+		}
+	}
 	u.ID = id
 	scoped := agyPrefix + w.id
 	raw, _ := json.Marshal(map[string]any{"sessionId": scoped, "update": u})
@@ -260,8 +350,55 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 		return Batch{}, err
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256(bytes))
+	current := agyCursor{rewriteEpoch: w.rewriteEpoch, count: len(rows)}
+	if len(rows) > 0 {
+		last := rows[len(rows)-1]
+		current.lastID = last.ID
+		current.lastTextLen = len(last.Text)
+		current.lastImgLen = len(last.Images)
+		current.lastFileLen = len(last.Files)
+	}
 	if cursor == key {
+		if w.cursors == nil {
+			w.cursors = make(map[string]agyCursor)
+		}
+		w.cursors[key] = current
 		return Batch{Cursor: key, Changes: []Change{}}, nil
+	}
+	prev, known := w.cursors[cursor]
+	if w.cursors == nil {
+		w.cursors = make(map[string]agyCursor)
+	} else if len(w.cursors) >= 16 {
+		clear(w.cursors)
+	}
+	w.cursors[key] = current
+	if cursor != "" && known && prev.rewriteEpoch == w.rewriteEpoch && len(rows) >= prev.count {
+		monotonic := true
+		var delta []Change
+		if prev.count > 0 {
+			last := rows[prev.count-1]
+			if last.ID != prev.lastID || len(last.Text) < prev.lastTextLen || len(last.Images) < prev.lastImgLen || len(last.Files) < prev.lastFileLen {
+				monotonic = false
+			} else if len(last.Text) > prev.lastTextLen || len(last.Images) > prev.lastImgLen || len(last.Files) > prev.lastFileLen {
+				delta = append(delta, Change{
+					Message: Message{
+						Role:   last.Role,
+						Text:   last.Text[prev.lastTextLen:],
+						Images: append([]string(nil), last.Images[prev.lastImgLen:]...),
+						Files:  append([]string(nil), last.Files[prev.lastFileLen:]...),
+					},
+					ID:     last.ID,
+					Append: true,
+				})
+			}
+		}
+		if monotonic {
+			delta = append(delta, rows[prev.count:]...)
+			if delta == nil {
+				delta = []Change{}
+			}
+			return Batch{Reset: false, Cursor: key, Changes: delta}, nil
+		}
 	}
 	return Batch{Reset: true, Cursor: key, Changes: rows}, nil
 }
@@ -372,8 +509,9 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 		return "", errors.New("Antigravity is busy")
 	}
 	w.busy = true
-	w.echoed = false
-	previousRole, previousSequence := w.lastRole, w.sequence
+	w.pendingID = ""
+	w.turnActivity = false
+	previousRole, previousSourceID, previousSequence := w.lastRole, w.lastSourceID, w.sequence
 	start := len(w.transcript.messages)
 	w.mu.Unlock()
 
@@ -384,8 +522,11 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 		defer w.mu.Unlock()
 		if w.retryID != "" && w.retryKey == key {
 			id = w.retryID
+			w.lastRole = ""
+			w.lastSourceID = ""
 		} else {
 			w.lastRole = ""
+			w.lastSourceID = ""
 			id = w.appendMessage("user", agyUpdate{Kind: "user_message", Content: raw})
 		}
 		w.pendingID = id
@@ -397,32 +538,35 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 	}
 	w.mu.Lock()
 	w.busy = false
-	w.pendingID = ""
 	var completion acp.Completion
 	if id != "" {
 		completion = w.live.Finish(agyOutcome(result.StopReason, err))
 		w.retryID, w.retryKey = "", ""
 		if err != nil {
-			// No echo or reply: undo only this attempt's provisional user row.
+			// No echo, activity, or reply: undo only this attempt's provisional user row.
 			// Otherwise keep the evidence and reuse its ID on explicit retry.
 			t := &w.transcript
-			if !w.echoed && len(t.messages) == start+1 && t.messages[start].ID == id {
+			if !w.turnActivity && len(t.messages) == start+1 && t.messages[start].ID == id {
 				delete(t.positions, id)
 				t.size -= len(t.messages[start].Text)
 				t.messages = t.messages[:start]
-				w.lastRole, w.sequence = previousRole, previousSequence
+				w.lastRole, w.lastSourceID, w.sequence = previousRole, previousSourceID, previousSequence
+				w.rewriteEpoch++
+				w.pendingID = ""
 			} else {
 				w.retryKey, w.retryID = key, id
 			}
 		}
+	} else {
+		w.pendingID = ""
 	}
 	callback := w.onCompletion
 	w.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
 	if callback != nil && id != "" {
 		go callback(completion)
+	}
+	if err != nil {
+		return "", err
 	}
 	return id, nil
 }
@@ -444,6 +588,13 @@ func agyOutcome(reason string, err error) string {
 }
 
 func (w *agySession) InFlightMessageID() string { w.mu.Lock(); defer w.mu.Unlock(); return w.pendingID }
+func (w *agySession) ClearInFlight() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.busy {
+		w.pendingID = ""
+	}
+}
 
 func (w *agySession) PendingPermissions() []acp.Permission { return w.client.PendingPermissions() }
 func (w *agySession) ClaimPermission(id, option string) (func() error, error) {

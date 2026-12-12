@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // Exercise both protocol shapes. A request must survive a reconnecting reader,
@@ -60,5 +62,32 @@ func TestPermissionDecisions(t *testing.T) {
 	}
 	if _, err := client.ClaimPermission(requests[1].ID, "yes"); !errors.Is(err, ErrPermissionExpired) {
 		t.Fatal("accepted expired request")
+	}
+}
+
+func TestPermissionTruncatesOversizedDetail(t *testing.T) {
+	client := &Client{}
+	client.BindPermissionSession("session", func() {})
+	client.EnablePermissionUI()
+	large, _ := json.Marshal(map[string]string{"content": strings.Repeat("中", 60000)})
+	params, _ := json.Marshal(map[string]any{
+		"sessionId": "session",
+		"toolCall":  map[string]any{"title": "Edit large file", "rawInput": json.RawMessage(large)},
+		"options":   []map[string]string{{"optionId": "allow", "name": "Allow", "kind": "allow_once"}},
+	})
+	if !client.queuePermission(frame{ID: json.RawMessage("9"), Params: params}) {
+		t.Fatal("oversized permission detail was silently cancelled")
+	}
+	requests := client.PendingPermissions()
+	if len(requests) != 1 || !utf8.ValidString(requests[0].Detail) || !strings.HasSuffix(requests[0].Detail, "…（内容过长已截断）") {
+		t.Fatalf("unexpected truncated permission: %+v", requests)
+	}
+}
+
+func TestDecodeAcceptsNullResult(t *testing.T) {
+	c := &Client{next: 2}
+	var empty struct{}
+	if err := c.decode(frame{ID: json.RawMessage("2"), Result: json.RawMessage("null")}, &empty); err != nil {
+		t.Fatalf("null result rejected: %v", err)
 	}
 }

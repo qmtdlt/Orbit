@@ -120,6 +120,9 @@ struct Live: Decodable {
 
         var caption: String { verb.isEmpty ? title : verb + " " + title }
     }
+    struct PlanStep: Decodable, Equatable {
+        let content, status: String
+    }
     var activity: [Activity]?
     var activityVersion: UInt64?
     let version: UInt64
@@ -135,6 +138,10 @@ struct Live: Decodable {
     let epoch: UInt64?
     let options: [Option]?
     let planMode, canSetGoal, canListPlugins: Bool?
+    var thought: String?
+    var thoughtVersion: UInt64?
+    var plan: [PlanStep]?
+    var planVersion: UInt64?
 }
 private struct Pending: Codable, Sendable {
     let requestId, text: String
@@ -189,9 +196,17 @@ private struct OutgoingMessage {
     var sessionUnavailable = false
     var visibleQueue: [QueuedMessage] {
         let items = writer.waitingItems
-        guard let request = writer.delivering, let message = writer.deliveringMessageId,
-              history.contains(where: { $0.id == message && $0.role == "user" }) else { return items }
-        return items.filter { $0.id != request || $0.failed == true }
+        let shownInTranscript = Set(outgoing.map(\.requestID))
+        let deliveringMessage = writer.deliveringMessageId
+        return items.filter { item in
+            if item.failed == true { return true }
+            if shownInTranscript.contains(item.id) { return false }
+            if item.id == writer.delivering, let message = deliveringMessage,
+               history.contains(where: { $0.id == message && $0.role == "user" }) {
+                return false
+            }
+            return true
+        }
     }
     @ObservationIgnored private let queueCache = NSCache<NSString, QueuedAttachments>()
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
@@ -243,7 +258,8 @@ private struct OutgoingMessage {
     func transcriptProgress(for messages: [Message]) -> TranscriptProgress {
         let showTools = liveConfirmed && syncError == nil && writer.lease != nil
             && permissions.isEmpty && awaitingStart == nil && turn.stopping == nil && pending == nil
-        return TranscriptProgress(status: progress, live: showTools ? live : nil, messages: messages)
+        return TranscriptProgress(status: progress, live: showTools ? live : nil, messages: messages,
+                                  showLiveSteps: sessionID.hasPrefix("agy-"))
     }
     private var currentReplySuggestion: String? {
         guard !hasAttachments, !loadingAttachment, pending == nil, !action,
@@ -338,7 +354,7 @@ private struct OutgoingMessage {
         core.pendingRequestIDs[sessionID] = nil
         // A 202 only means Core queued the first prompt. Keep a draft until
         // the adapter actually publishes a user row, even across Core restarts.
-        if accepted, history.isEmpty, !sessionID.hasPrefix("agy-") {
+        if accepted, history.isEmpty {
             // Same directory, so rename atomically replaces a stale recovery copy.
             // If the move fails, preserve the source for the next reconciliation.
             guard Darwin.rename(pendingFile.path, firstFile.path) == 0 else { return }
@@ -495,8 +511,9 @@ private struct OutgoingMessage {
             }
             guard !Task.isCancelled else { return }
             if historyRequested && syncError == nil { continue }
+            let settling = live?.phase == "idle" && writer.state == "busy" && writer.delivering != nil
             let delay: Duration = syncError != nil ? .seconds(syncDisconnected || unlistedCount > 0 ? 2 : 5)
-                : (previews.awaitingHistory ? .milliseconds(450) : .seconds(3))
+                : (previews.awaitingHistory || settling ? .milliseconds(450) : .seconds(3))
             let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
             historyWait = wait
             await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
@@ -513,14 +530,22 @@ private struct OutgoingMessage {
                 if confirmedNetwork != core.readGeneration { version = 0 }
                 var fields: [String: Any] = ["lease": lease, "after": version,
                     "epoch": previous?.epoch ?? 0, "offset": previous?.text?.utf8.count ?? 0]
-                // Only send the optional revision to hosts that advertised it.
+                // Only send the optional revisions to hosts that advertised them.
                 if let revision = previous?.activityVersion { fields["activityVersion"] = revision }
+                if let revision = previous?.thoughtVersion { fields["thoughtVersion"] = revision }
+                if let revision = previous?.planVersion { fields["planVersion"] = revision }
                 var event: Live = try await core.request(base + "live", fields)
                 guard !Task.isCancelled, writer.lease == lease else { return }
                 if previous?.version != event.version {
                     if event.append == true { event.text = (previous?.text ?? "") + (event.text ?? "") }
                     if let revision = event.activityVersion, revision == previous?.activityVersion, event.activity == nil {
                         event.activity = previous?.activity
+                    }
+                    if let revision = event.thoughtVersion, revision == previous?.thoughtVersion, event.thought == nil {
+                        event.thought = previous?.thought
+                    }
+                    if let revision = event.planVersion, revision == previous?.planVersion, event.plan == nil {
+                        event.plan = previous?.plan
                     }
                     let now = Date()
                     let changed = event.startsNewTurn(after: previous)
@@ -557,8 +582,10 @@ private struct OutgoingMessage {
                 guard !Task.isCancelled, core.isPaired, writer.lease == lease else { return }
                 if let failure = error as? OrbitFailure, [403, 409].contains(failure.status) {
                     // A rejected lease cannot recover by repeating the same live poll.
+                    let wasRunning = live?.running == true
                     writeGeneration += 1
                     setWriter(Writer(state: "loading"))
+                    if wasRunning { notice = "电脑上的助手会话已中断，请点「接着问」恢复查看。" }
                     requestHistory()
                     return
                 }
@@ -913,7 +940,8 @@ private struct OutgoingMessage {
             let _: Bool = try await core.request(base + path, fields)
             if path == "stop" { requestHistory() }
             if path == "config", let key = body["configId"] as? String, ["model", "reasoning_effort"].contains(key), let value = body["value"] as? String {
-                UserDefaults.standard.set(value, forKey: "orbit.last." + key)
+                let agent: ProjectAgent = sessionID.hasPrefix("agy-") ? .antigravity : .codex
+                UserDefaults.standard.set(value, forKey: Connection.sessionDefaultKey(key, agent: agent))
             }
             if path == "release", writer.lease == lease { writeGeneration += 1; setWriter(Writer(state: "available")) }
             notice = nil
@@ -1099,7 +1127,7 @@ struct ChatView: View {
         }
         .alert("在当前项目新建会话？", isPresented: $confirmRecovery) {
             Button("新建会话") {
-                recoveryCreation = chat.core.newSessionFields()
+                recoveryCreation = chat.core.newSessionFields(agent: projectID.hasPrefix("agy-") ? .antigravity : .codex)
                 createAttempt += 1
             }
             Button("取消", role: .cancel) {}
@@ -1931,8 +1959,8 @@ private struct Transcript: View {
         narration.observe(chat.messages, baseline: true)
     }
 
-    private func progressRow(_ progress: ChatProgress) -> some View {
-        let group = progress.steps.first?.id
+    private func progressRow(_ progress: ChatProgress, fallbackID: String) -> some View {
+        let group = progress.steps.first?.id ?? (progress.hasDetails ? fallbackID : nil)
         return ChatProgressView(progress: progress, expanded: Binding(
             get: { group != nil && expandedTool == group },
             set: { expandedTool = $0 ? group : nil }
@@ -1975,7 +2003,7 @@ private struct Transcript: View {
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         if let steps = progress.beforeReply[m.id] {
-                            progressRow(steps)
+                            progressRow(steps, fallbackID: "before/" + m.id)
                         }
                         messageImages(m)
                         if !m.text.isEmpty {
@@ -2014,7 +2042,7 @@ private struct Transcript: View {
                         VStack(alignment: .leading, spacing: 22) {
                             rows(messages[pages.tail], progress: progress, width: columnWidth)
                             if let current = progress.trailing {
-                                progressRow(current)
+                                progressRow(current, fallbackID: "trailing")
                                     .padding(.horizontal, 21)
                                     .frame(width: columnWidth, alignment: .leading)
                             }

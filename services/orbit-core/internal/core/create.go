@@ -13,13 +13,14 @@ import (
 // A retry with the same device-scoped request ID recovers the original session.
 // Keep its row visible while the adapter waits for the first prompt to be saved.
 type creation struct {
-	done     chan struct{}
-	sent     bool
-	archived bool
-	lease    string
-	project  string
-	row      history.Session
-	until    time.Time
+	done      chan struct{}
+	attempted bool
+	sent      bool
+	archived  bool
+	lease     string
+	project   string
+	row       history.Session
+	until     time.Time
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +141,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record.row = row
-	v := &writeSession{box: box, owner: d.ID, lease: secret(18), client: client, cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: fresh.Until}
+	v := &writeSession{box: box, owner: d.ID, lease: secret(18), client: client, cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), wake: make(chan struct{}, 1), lastSeen: time.Now(), until: fresh.Until}
 	record.lease = v.lease
 	enablePermissionUI(r, v)
 	s.attachNotifications(id, v)
@@ -157,6 +158,9 @@ func (s *Server) newSessionState(id string) (known, empty bool) {
 		if !c.archived && c.row.ID == id {
 			v := s.writers[id]
 			if !c.sent && v == nil {
+				if c.attempted && strings.HasPrefix(id, "agy-") {
+					return false, false
+				}
 				// No writer and no durable history. Keep the phone's draft.
 				return false, true
 			}

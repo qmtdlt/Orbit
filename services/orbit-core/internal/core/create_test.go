@@ -111,6 +111,12 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	if known, empty := s.newSessionState(row.ID); known || !empty {
 		t.Fatal("released blank session would attempt to read missing history")
 	}
+	s.writeMu.Lock()
+	s.creates["agy-key"] = &creation{row: history.Session{ID: "agy-new"}, attempted: true, until: time.Now().Add(time.Minute)}
+	s.writeMu.Unlock()
+	if known, empty := s.newSessionState("agy-new"); known || empty {
+		t.Fatal("attempted Antigravity session should fall through to HasSession lookup")
+	}
 }
 
 type defaultsWriter struct {

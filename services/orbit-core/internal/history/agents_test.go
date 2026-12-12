@@ -176,8 +176,8 @@ func TestAntigravityLiveAndTranscript(t *testing.T) {
 	w.live.Start("user")
 	_, changed := w.Snapshot()
 	thought := event(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"private"}}`)
-	if thought.Phase != "thinking" || thought.Text != "" {
-		t.Fatal("thought should only change the phase")
+	if thought.Phase != "thinking" || thought.Text != "" || thought.Thought != "private" {
+		t.Fatal("thought should update phase and thought preview without leaking into answer text")
 	}
 	select {
 	case <-changed:
@@ -294,5 +294,53 @@ func TestAntigravityModeOptions(t *testing.T) {
 	updated, _ := w.Snapshot()
 	if updated.Options[1].Current != "auto" || snap.Options[1].Current != "default" {
 		t.Fatalf("current_mode_update did not clone and update mode: before=%+v after=%+v", snap.Options[1], updated.Options[1])
+	}
+	// Grouped select options should be flattened cleanly.
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"g4","options":[{"group":"Gemini","name":"Gemini","options":[{"value":"g4","name":"Gemini 4"}]}]}]}}`))
+	grouped, _ := w.Snapshot()
+	if len(grouped.Options) != 1 || len(grouped.Options[0].Choices) != 1 || grouped.Options[0].Choices[0].Value != "g4" {
+		t.Fatalf("grouped options not flattened: %+v", grouped.Options)
+	}
+}
+
+func TestAntigravitySplitsRepliesAcrossToolsAndBatchesIncrementally(t *testing.T) {
+	w := agySession{id: "s", client: &acp.Client{}, transcript: transcript{positions: map[string]int{}}}
+	w.live.Wake()
+	w.busy = true
+	w.live.Start("agy/1/user")
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"先看文件。"}}}`))
+	firstBatch, err := w.batch("")
+	if err != nil || !firstBatch.Reset || len(firstBatch.Changes) != 1 || firstBatch.Changes[0].Text != "先看文件。" {
+		t.Fatalf("unexpected first batch: %+v, %v", firstBatch, err)
+	}
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read a.go","kind":"read","status":"in_progress"}}`))
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}`))
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"### 结论"}}}`))
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" 已定位"}}}`))
+	snap, _ := w.Snapshot()
+	if len(snap.Activity) != 1 || snap.Activity[0].BeforeMessageID != snap.ID || snap.Text != "### 结论 已定位" {
+		t.Fatalf("tool boundary did not split assistant reply: %+v", snap)
+	}
+	delta, err := w.batch(firstBatch.Cursor)
+	if err != nil || delta.Reset || len(delta.Changes) != 1 || delta.Changes[0].Append || delta.Changes[0].Text != "### 结论 已定位" {
+		t.Fatalf("expected incremental new-message delta: %+v, %v", delta, err)
+	}
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"！"}}}`))
+	tail, err := w.batch(delta.Cursor)
+	if err != nil || tail.Reset || len(tail.Changes) != 1 || !tail.Changes[0].Append || tail.Changes[0].Text != "！" {
+		t.Fatalf("expected incremental append delta: %+v, %v", tail, err)
+	}
+}
+
+func TestAntigravityReplaySeparatesConsecutiveUserTurns(t *testing.T) {
+	w := agySession{id: "s", client: &acp.Client{}, transcript: transcript{positions: map[string]int{}}}
+	w.live.Wake()
+	// Replay two user prompts where the first turn stopped after thinking/tool with no reply text.
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"第一问"}}}`))
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"思考中"}}}`))
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"第二问"}}}`))
+	batch, err := w.batch("")
+	if err != nil || len(batch.Changes) != 2 || batch.Changes[0].Text != "第一问" || batch.Changes[1].Text != "第二问" {
+		t.Fatalf("consecutive replayed user prompts merged: %+v, %v", batch, err)
 	}
 }

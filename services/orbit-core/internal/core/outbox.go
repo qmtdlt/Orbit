@@ -189,6 +189,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		return
 	}
 	v.box = next
+	v.wakeDispatch()
 	send(w, 202, m)
 }
 
@@ -331,6 +332,9 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.box = next
+		if b.Action == "retry" || b.Action == "sendNow" {
+			v.wakeDispatch()
+		}
 		send(w, 200, true)
 		return
 	}
@@ -376,6 +380,7 @@ func (s *Server) dispatch(id string, v *writeSession) {
 			s.writeMu.Unlock()
 			return
 		}
+		s.recordAttempt(id, promptTitle(v.box.Items[index]))
 	}
 	m := v.box.Items[index]
 	v.operating = true
@@ -443,6 +448,9 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if cleaner, ok := v.client.(interface{ ClearInFlight() }); ok {
+		cleaner.ClearInFlight()
+	}
 	v.operating = false
 	v.delivering = ""
 	v.deliverySince = time.Time{}
@@ -476,11 +484,20 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		}
 		v.box = next
 		v.lastKey, v.lastHash, v.receipt = m.ID, digest(m.Text), receipt
-		title := m.Text
-		if strings.TrimSpace(title) == "" {
-			title = "图片"
+		s.recordTitle(id, promptTitle(m))
+		if len(v.box.Items) > 0 {
+			v.wakeDispatch()
 		}
-		s.recordTitle(id, title)
 		return
 	}
+}
+
+func promptTitle(m queuedMessage) string {
+	if strings.TrimSpace(m.Text) != "" {
+		return m.Text
+	}
+	if len(m.Files) > 0 {
+		return m.Files[0].Name
+	}
+	return "图片"
 }

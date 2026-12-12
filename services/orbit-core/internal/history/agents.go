@@ -15,14 +15,25 @@ import (
 
 const agyPrefix = "agy-"
 
+type cachedBatch struct {
+	batch   Batch
+	expires time.Time
+}
+
 type Agents struct {
 	primary, agy *Reader
 	mu           sync.Mutex
 	active       map[string]*agySession
+	readCache    map[string]cachedBatch
 }
 
 func NewAgents(primary *Reader, executable string) *Agents {
-	return &Agents{primary: primary, agy: &Reader{Command: []string{executable, "acp"}, antigravity: true}, active: make(map[string]*agySession)}
+	return &Agents{
+		primary:   primary,
+		agy:       &Reader{Command: []string{executable, "acp"}, antigravity: true},
+		active:    make(map[string]*agySession),
+		readCache: make(map[string]cachedBatch),
+	}
 }
 func (a *Agents) SetProjects(store *ProjectStore) { a.primary.Projects = store; a.agy.Projects = store }
 func (a *Agents) SetMedia(store media.Store)      { a.primary.Media = store; a.agy.Media = store }
@@ -135,14 +146,39 @@ func (a *Agents) restore(ctx context.Context, id string) (*agySession, error) {
 	}
 	return nil, ErrMissingProject
 }
+const agyReadCacheTTL = 15 * time.Second
+
+func (a *Agents) cacheBatchLocked(id string, batch Batch) {
+	if a.readCache == nil {
+		a.readCache = make(map[string]cachedBatch)
+	}
+	now := time.Now()
+	if len(a.readCache) >= 16 {
+		for k, v := range a.readCache {
+			if !now.Before(v.expires) {
+				delete(a.readCache, k)
+			}
+		}
+		if len(a.readCache) >= 16 {
+			clear(a.readCache)
+		}
+	}
+	a.readCache[id] = cachedBatch{batch: batch, expires: now.Add(agyReadCacheTTL)}
+}
+
 func (a *Agents) retain(w *agySession) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	delete(a.readCache, w.id)
 	w.release = func() {
+		snap, snapErr := w.batch("")
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.active[w.id] == w {
 			delete(a.active, w.id)
+			if snapErr == nil {
+				a.cacheBatchLocked(w.id, snap)
+			}
 		}
 	}
 	w.client.BindPermissionSession(w.id, w.live.Wake)
@@ -167,6 +203,15 @@ func (a *Agents) Follow(ctx context.Context, id, cursor string) (Batch, error) {
 	}
 	a.mu.Lock()
 	w := a.active[native]
+	if w == nil && cursor != "" {
+		if cached, ok := a.readCache[native]; ok && time.Now().Before(cached.expires) {
+			a.mu.Unlock()
+			if cursor == cached.batch.Cursor {
+				return Batch{Cursor: cursor, Changes: []Change{}}, nil
+			}
+			return Batch{Reset: true, Cursor: cached.batch.Cursor, Changes: append([]Change(nil), cached.batch.Changes...)}, nil
+		}
+	}
 	a.mu.Unlock()
 	if w == nil {
 		var err error
@@ -175,6 +220,19 @@ func (a *Agents) Follow(ctx context.Context, id, cursor string) (Batch, error) {
 			return Batch{}, err
 		}
 		defer w.Close()
+		full, err := w.batch("")
+		if err != nil {
+			return Batch{}, err
+		}
+		a.mu.Lock()
+		if a.active[native] == nil {
+			a.cacheBatchLocked(native, full)
+		}
+		a.mu.Unlock()
+		if cursor == full.Cursor {
+			return Batch{Cursor: cursor, Changes: []Change{}}, nil
+		}
+		return full, nil
 	}
 	return w.batch(cursor)
 }

@@ -68,6 +68,8 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		Epoch           uint64
 		Offset          int
 		ActivityVersion uint64
+		ThoughtVersion  uint64
+		PlanVersion     uint64
 	}
 	if !body(w, r, &b) {
 		return
@@ -93,6 +95,12 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		if b.After == 0 || data.Version != b.After || !wait {
 			if b.ActivityVersion != 0 && b.ActivityVersion == data.ActivityVersion {
 				data.Activity = nil
+			}
+			if b.ThoughtVersion != 0 && b.ThoughtVersion == data.ThoughtVersion {
+				data.Thought = ""
+			}
+			if b.PlanVersion != 0 && b.PlanVersion == data.PlanVersion {
+				data.Plan = nil
 			}
 			if b.Epoch != 0 && b.Epoch == data.Epoch && b.Offset >= 0 && b.Offset <= len(data.Text) && (b.Offset == len(data.Text) || utf8.RuneStart(data.Text[b.Offset])) {
 				data.Append = true
