@@ -1,6 +1,51 @@
 import XCTest
 
 final class ChatFlowTests: XCTestCase {
+    func testSpeechSettingsPersistOnRelaunch() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("Speech settings persistence uses an empty simulator.")
+        #else
+        let app = XCUIApplication()
+        app.launch()
+        func openSpeechSettings() {
+            app.tabBars.buttons["设置"].tap()
+            app.buttons["语音朗读"].tap()
+        }
+        openSpeechSettings()
+        try XCTSkipIf(app.buttons["微软语音"].isSelected, "Simulator already has speech preferences.")
+        app.buttons["微软语音"].tap()
+        let region = app.textFields["speech-region"]
+        let key = app.secureTextFields["speech-key"]
+        func empty(_ field: XCUIElement) -> Bool {
+            let value = field.value as? String
+            return value == nil || value == "" || value == field.placeholderValue
+        }
+        try XCTSkipUnless(empty(region) && empty(key),
+                          "Simulator already has speech credentials.")
+        let save = app.buttons["保存"]
+        save.tap()
+        XCTAssertTrue(app.staticTexts["请输入 Azure 资源的区域标识，例如 eastasia。"].exists)
+        region.tap()
+        region.typeText("eastasia")
+        key.tap()
+        key.typeText("fixture")
+        save.tap()
+        XCTAssertTrue(app.buttons["语音朗读"].waitForExistence(timeout: 3))
+        app.terminate()
+        app.launch()
+        openSpeechSettings()
+        XCTAssertEqual(region.value as? String, "eastasia")
+        XCTAssertTrue(app.buttons["试听音色"].isEnabled)
+        XCTAssertEqual(app.buttons["音色"].value as? String, "晓晓")
+        region.tap()
+        region.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+        key.tap()
+        key.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7))
+        app.buttons["系统语音"].tap()
+        save.tap()
+        #endif
+    }
+
     func testInvalidInvite() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -15,7 +60,7 @@ final class ChatFlowTests: XCTestCase {
     }
 
     private func pair(_ invite: String, in app: XCUIApplication) {
-        let cards = app.buttons.matching(identifier: "device-card")
+        let cards = app.staticTexts.matching(identifier: "device-name")
         let expected = cards.count + 1
         let add = app.buttons["add-device"]
         add.tap()
@@ -30,9 +75,29 @@ final class ChatFlowTests: XCTestCase {
     }
 
     private func returnToPairing(_ app: XCUIApplication) {
-        app.buttons["连接设置"].tap()
+        XCTAssertTrue(app.buttons["添加项目"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.staticTexts["device-name"].firstMatch.press(forDuration: 1)
         app.buttons["断开这台电脑"].tap()
         app.buttons["断开连接"].tap()
+    }
+
+    private func selectPhotos(_ count: Int, in app: XCUIApplication) {
+        app.buttons["添加图片"].tap()
+        app.buttons["从照片选择"].tap()
+        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
+        XCTAssertTrue(photos.element(boundBy: count - 1).waitForExistence(timeout: 15))
+        for i in 0..<count {
+            let frame = photos.element(boundBy: i).frame
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        }
+        let confirm = app.buttons["Add"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        let frame = confirm.frame
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+        XCTAssertTrue(app.buttons.matching(identifier: "移除图片").element(boundBy: count - 1).waitForExistence(timeout: 10))
     }
 
     // Set TEST_RUNNER_ORBIT_UI_INVITE to an invitation from the isolated
@@ -43,15 +108,26 @@ final class ChatFlowTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         pair(invite, in: app)
-        let card = app.buttons["device-card"].firstMatch
+        let card = app.staticTexts["device-name"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 15))
         XCTAssertTrue(card.label.contains("macOS"))
-        card.tap()
+        app.buttons["device-agent-Codex"].firstMatch.tap()
         XCTAssertTrue(app.buttons["project-row"].firstMatch.waitForExistence(timeout: 15))
-        app.buttons["project-row"].firstMatch.tap()
-        app.buttons["session-row"].firstMatch.tap()
+        let project = app.buttons["project-row"].firstMatch
+        let conversation = app.buttons["session-row"].firstMatch
+        project.tap()
+        XCTAssertTrue(conversation.waitForExistence(timeout: 10))
+        project.tap()
+        XCTAssertFalse(conversation.exists)
+        project.tap()
+        conversation.tap()
         XCTAssertTrue(app.staticTexts["历史消息"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["接着问"].exists)
+        let generated = app.buttons["查看聊天图片"].firstMatch
+        XCTAssertTrue(generated.waitForExistence(timeout: 10))
+        generated.tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
         let gameLink = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "打开小游戏")).firstMatch
         XCTAssertTrue(gameLink.waitForExistence(timeout: 5))
         gameLink.tap()
@@ -60,7 +136,7 @@ final class ChatFlowTests: XCTestCase {
         startGame.tap()
         XCTAssertTrue(app.webViews.buttons["Game running"].exists)
         app.buttons["完成"].tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["设备管理"].tap()
         app.buttons["新增会话"].tap()
         let settings = app.buttons["会话设置"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
@@ -74,33 +150,128 @@ final class ChatFlowTests: XCTestCase {
         app.buttons["完成"].tap()
         let input = app.descendants(matching: .any)["compose"].firstMatch
         input.tap()
+        let addImage = app.buttons["添加图片"]
+        let send = app.buttons["发送"]
+        XCTAssertLessThanOrEqual(input.frame.maxY, addImage.frame.minY + 1)
+        XCTAssertEqual(addImage.frame.midY, send.frame.midY, accuracy: 1)
+        XCTAssertLessThan(addImage.frame.midX, settings.frame.midX)
+        let speed = app.buttons["调整速度"]
+        XCTAssertLessThan(settings.frame.midX, speed.frame.midX)
+        XCTAssertLessThan(speed.frame.midX, send.frame.midX)
+        let composer = XCTAttachment(screenshot: app.screenshot())
+        composer.name = "Orbit Composer"
+        composer.lifetime = .keepAlways
+        add(composer)
+        XCTAssertFalse(send.isEnabled)
+        input.typeText("Stop this reply")
+        send.tap()
+        let firstReply = app.scrollViews.staticTexts["实时回复已开始"]
+        XCTAssertTrue(firstReply.waitForExistence(timeout: 10))
+        let firstQuestion = app.scrollViews.staticTexts.matching(identifier: "Stop this reply")
+        XCTAssertEqual(firstQuestion.count, 1)
+        XCTAssertLessThan(firstQuestion.element.frame.midY, firstReply.frame.midY)
+        XCTAssertFalse(app.buttons["待发送（1）"].exists)
+        let stop = app.buttons["停止回复"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        stop.tap()
+        XCTAssertTrue(app.staticTexts["已停止测试回复"].waitForExistence(timeout: 10))
+        XCTAssertEqual(firstQuestion.count, 1)
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(send.isEnabled)
+        let chatTab = app.tabBars.buttons["对话"]
+        XCTAssertTrue(chatTab.waitForExistence(timeout: 5))
+        XCTAssertLessThan(send.frame.maxY, chatTab.frame.minY)
+        selectPhotos(1, in: app)
+        let draftImage = app.buttons["预览待发送图片"]
+        let removeImage = app.buttons["移除图片"]
+        XCTAssertTrue(draftImage.exists)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertFalse(chatTab.isHittable)
+        XCTAssertGreaterThan(draftImage.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        let keyboardGap = keyboard.frame.minY - send.frame.maxY
+        XCTAssertGreaterThanOrEqual(keyboardGap, -1)
+        XCTAssertLessThan(keyboardGap, 24)
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertLessThanOrEqual(draftImage.frame.maxY, input.frame.minY)
+        XCTAssertEqual(draftImage.frame.maxX, removeImage.frame.maxX, accuracy: 1)
+        XCTAssertEqual(draftImage.frame.minY, removeImage.frame.minY, accuracy: 1)
+        let attached = XCTAttachment(screenshot: app.screenshot())
+        attached.name = "Orbit Draft Attachment"
+        attached.lifetime = .keepAlways
+        add(attached)
         input.typeText("Hello Orbit")
+        draftImage.tap()
+        let closePreview = app.buttons["完成"]
+        XCTAssertTrue(closePreview.waitForExistence(timeout: 5))
+        closePreview.tap()
+        XCTAssertTrue(draftImage.waitForExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "Hello Orbit")
+        removeImage.tap()
+        XCTAssertFalse(draftImage.exists)
+        XCTAssertEqual(input.value as? String, "Hello Orbit")
         app.buttons["发送"].tap()
-        XCTAssertTrue(app.staticTexts["正在思考"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.scrollViews.staticTexts["Hello Orbit"].waitForExistence(timeout: 10))
+        let summary = app.buttons["tool-activity-summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertFalse(firstReply.exists)
+        XCTAssertEqual(summary.label, "已运行 git status --short --branch")
+        let longAction = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "正在运行 git diff")).firstMatch
+        XCTAssertFalse(longAction.exists)
+        summary.tap()
+        XCTAssertTrue(longAction.exists)
+        XCTAssertLessThan(longAction.frame.height, 30)
+        let activities = XCTAttachment(screenshot: app.screenshot())
+        activities.name = "Orbit Tool Activity"
+        activities.lifetime = .keepAlways
+        add(activities)
+        summary.tap()
+        XCTAssertFalse(app.buttons["立即插队"].exists)
+        XCTAssertFalse(app.staticTexts["发送键将加入队列"].exists)
+        input.tap()
+        input.typeText("Immediate follow-up")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["已收到即时补充"].waitForExistence(timeout: 15))
+        XCTAssertTrue(summary.label.hasPrefix("已运行 git diff"))
         input.tap()
         input.typeText("Next task")
+        send.press(forDuration: 0.8)
         app.buttons["排队发送"].tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "待发送")).firstMatch.waitForExistence(timeout: 5))
-        app.buttons["添加图片"].tap()
-        app.buttons["从照片选择"].tap()
-        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 15))
-        // The remote Photos picker exposes the thumbnail's frame but on iOS 26
-        // can return no accessibility hit point for the image itself.
-        let frame = photo.frame
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
-        XCTAssertTrue(app.buttons["移除图片"].waitForExistence(timeout: 10))
+        selectPhotos(2, in: app)
         input.tap()
         input.typeText("Use screenshot")
-        app.buttons["立即插队"].tap()
+        send.press(forDuration: 0.8)
+        app.buttons["排队发送"].tap()
+        app.buttons["待发送（2）"].tap()
+        let imageRow = app.cells.containing(.staticText, identifier: "Use screenshot").firstMatch
+        let sendNow = imageRow.buttons["立刻发送"]
+        XCTAssertTrue(sendNow.waitForExistence(timeout: 10))
+        sendNow.tap()
+        app.buttons["完成"].tap()
         XCTAssertTrue(app.staticTexts["来自实时通道的回复"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["队列任务已完成"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["查看聊天图片"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(firstReply.exists)
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        XCTAssertFalse(stop.exists)
+        let thumbnail = app.buttons["查看聊天图片"].firstMatch
+        XCTAssertTrue(thumbnail.waitForExistence(timeout: 10))
+        let caption = app.scrollViews.staticTexts["Use screenshot"]
+        if !caption.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        XCTAssertTrue(caption.waitForExistence(timeout: 10))
+        XCTAssertLessThan(thumbnail.frame.maxY, caption.frame.minY)
+        XCTAssertEqual(thumbnail.frame.maxX, caption.frame.maxX, accuracy: 16)
         let preview = XCTAttachment(screenshot: app.screenshot())
         preview.name = "Orbit Chat"
         preview.lifetime = .keepAlways
         add(preview)
+        for _ in 0..<3 where !thumbnail.isHittable {
+            app.scrollViews.firstMatch.swipeDown()
+        }
+        XCTAssertTrue(thumbnail.isHittable)
+        thumbnail.tap()
+        XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
         app.buttons["更多操作"].tap()
         XCTAssertTrue(app.buttons["交还电脑"].waitForExistence(timeout: 10))
         let release = app.buttons["交还电脑"]
@@ -110,14 +281,20 @@ final class ChatFlowTests: XCTestCase {
         app.terminate()
         app.launch()
         app.tabBars.buttons["对话"].tap()
-        app.buttons["conversation-row"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["关闭对话"].exists)
+        app.tabBars.buttons["设备管理"].tap()
+        let recent = app.buttons["recent-conversation"].firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 15))
+        recent.tap()
         XCTAssertTrue(app.staticTexts["来自实时通道的回复"].waitForExistence(timeout: 10))
-        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 2"), object: app.buttons.matching(identifier: "查看聊天图片"))], timeout: 10) == .completed)
+        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == 3"), object: app.buttons.matching(identifier: "查看聊天图片"))], timeout: 10) == .completed)
         // The navigation title can also contain the first question. Count only messages.
-        XCTAssertEqual(app.scrollViews.staticTexts.matching(identifier: "Hello Orbit").count, 1)
+        let original = app.scrollViews.staticTexts.matching(identifier: "Hello Orbit")
+        if original.count == 0 { app.scrollViews.firstMatch.swipeDown() }
+        XCTAssertEqual(original.count, 1)
         app.terminate()
         app.launch()
-        app.buttons["device-card"].firstMatch.tap()
+        app.buttons["device-agent-Codex"].firstMatch.tap()
         returnToPairing(app)
     }
 
@@ -134,35 +311,76 @@ final class ChatFlowTests: XCTestCase {
         app.terminate()
         app.launch()
 
-        let cards = app.buttons.matching(identifier: "device-card")
+        let cards = app.staticTexts.matching(identifier: "device-name")
         XCTAssertEqual(cards.count, 2)
         XCTAssertTrue(cards.element(boundBy: 0).label.contains("Windows"))
         XCTAssertTrue(cards.element(boundBy: 1).label.contains("Linux"))
+        let recentProjects = app.buttons.matching(identifier: "recent-project")
+        let recentChats = app.buttons.matching(identifier: "recent-conversation")
+        XCTAssertTrue(recentProjects.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(recentChats.firstMatch.exists)
         let grid = XCTAttachment(screenshot: app.screenshot())
         grid.name = "Orbit Devices"
         grid.lifetime = .keepAlways
         add(grid)
 
         app.tabBars.buttons["对话"].tap()
-        let rows = app.buttons.matching(identifier: "conversation-row")
-        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 15))
-        for host in ["Studio PC", "Linux 开发机"] {
-            rows.matching(NSPredicate(format: "label CONTAINS %@", host)).firstMatch.tap()
+        XCTAssertFalse(app.buttons["conversation-row"].exists)
+        XCTAssertFalse(app.buttons["关闭对话"].exists)
+        app.tabBars.buttons["设备管理"].tap()
+        for host in ["Linux 开发机", "Studio PC"] {
+            app.buttons.matching(identifier: "device-agent-Codex").matching(NSPredicate(format: "label CONTAINS %@", host)).firstMatch.tap()
+            app.buttons["project-row"].firstMatch.tap()
+            app.buttons["session-row"].firstMatch.tap()
             XCTAssertTrue(app.staticTexts[host + " 上的消息"].waitForExistence(timeout: 10))
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(app.tabBars.buttons["对话"].isSelected)
+            let devicesTab = app.tabBars.buttons["设备管理"]
+            devicesTab.tap()
+            XCTAssertTrue(app.buttons["project-row"].firstMatch.waitForExistence(timeout: 5))
+            devicesTab.tap()
+            XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
         }
 
+        app.terminate()
+        app.launch()
+        let latestHost = NSPredicate(format: "label CONTAINS %@", "Studio PC")
+        XCTAssertTrue(recentChats.matching(latestHost).firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(recentChats.count, 1)
+        XCTAssertEqual(recentProjects.count, 1)
+        XCTAssertTrue(recentProjects.firstMatch.label.contains("Studio PC"))
+        let recents = XCTAttachment(screenshot: app.screenshot())
+        recents.name = "最近项目和对话"
+        recents.lifetime = .keepAlways
+        add(recents)
+        recentChats.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Studio PC 上的消息"].waitForExistence(timeout: 10))
         app.tabBars.buttons["设备管理"].tap()
-        cards.element(boundBy: 0).tap()
+        XCTAssertTrue(recentProjects.firstMatch.label.contains("Studio PC"))
+        recentProjects.firstMatch.tap()
+        XCTAssertTrue(app.buttons["session-row"].firstMatch.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tabBars.buttons["对话"].tap()
+        XCTAssertTrue(app.staticTexts["Studio PC 上的消息"].waitForExistence(timeout: 10))
+        app.tabBars.buttons["设备管理"].tap()
+        app.buttons["device-agent-Codex"].firstMatch.tap()
         returnToPairing(app)
         XCTAssertTrue(cards.element(boundBy: 0).waitForExistence(timeout: 5))
         XCTAssertEqual(cards.count, 1)
         XCTAssertTrue(cards.element(boundBy: 0).label.contains("Linux"))
+        XCTAssertTrue(recentChats.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(recentChats.count, 1)
+        XCTAssertEqual(recentProjects.count, 1)
         app.tabBars.buttons["对话"].tap()
-        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10))
-        XCTAssertEqual(rows.count, 1)
+        XCTAssertFalse(app.buttons["关闭对话"].exists)
+        XCTAssertFalse(app.staticTexts["Studio PC 上的消息"].exists)
         app.tabBars.buttons["设备管理"].tap()
-        cards.firstMatch.tap()
+        recentChats.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Linux 开发机 上的消息"].waitForExistence(timeout: 10))
+        app.buttons["关闭对话"].tap()
+        XCTAssertFalse(app.buttons["关闭对话"].exists)
+        XCTAssertFalse(app.buttons["conversation-row"].exists)
+        app.tabBars.buttons["设备管理"].tap()
+        app.buttons["device-agent-Codex"].firstMatch.tap()
         returnToPairing(app)
     }
 }

@@ -1,10 +1,35 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestStopTargetsActiveTurn(t *testing.T) {
+	var w Writer
+	w.live.event("user_message", "", "", nil)
+	w.live.event("state_update", "running", "", nil)
+	first, _ := w.Snapshot()
+	w.live.event("state_update", "running", "", nil)
+	w.live.event("agent_message_chunk", "", "reply", json.RawMessage(`{"type":"text","text":"ok"}`))
+	same, _ := w.Snapshot()
+	if first.ActiveTurn == 0 || first.ActiveTurn != same.ActiveTurn {
+		t.Fatal("active turn must remain stable during streaming")
+	}
+	w.live.event("state_update", "idle", "", nil)
+	idle, _ := w.Snapshot()
+	w.live.event("state_update", "running", "", nil)
+	next, _ := w.Snapshot()
+	if idle.ActiveTurn != 0 || next.ActiveTurn <= first.ActiveTurn {
+		t.Fatal("expected a new turn after idle")
+	}
+	if err := w.CancelTurn(context.Background(), first.ActiveTurn); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestLiveSnapshot(t *testing.T) {
 	w := Writer{session: "one"}
@@ -30,21 +55,22 @@ func TestLiveSnapshot(t *testing.T) {
 	if c.Text != "修订" || c.Epoch == b.Epoch {
 		t.Fatal("replacement must invalidate byte offsets")
 	}
-	w.live.tool("tool", "Reading file", "in_progress")
-	w.live.tool("tool", "", "completed")
+	w.live.tool("tool", "Reading file", "in_progress", "read")
+	w.live.tool("other-tool", "Another tool", "in_progress", "execute")
+	w.live.tool("tool", "", "completed", "")
 	d, _ := w.Snapshot()
-	if len(d.Activity) != 1 || d.Activity[0].Status != "completed" {
+	if len(d.Activity) != 2 || d.Activity[0].Status != "completed" || d.Activity[0].Kind != "read" || d.LatestActivityID != "tool" {
 		t.Fatal("missing public tool status")
 	}
 	event("one", "user_message_chunk", "steer", block("adjust"))
 	preserved, _ := w.Snapshot()
-	if preserved.Text != "修订" || len(preserved.Activity) != 1 {
+	if preserved.Text != "修订" || len(preserved.Activity) != 2 {
 		t.Fatal("steer cleared active reply")
 	}
 	w.live.event("state_update", "idle", "", nil)
 	event("one", "user_message_chunk", "q", block("question"))
 	e, _ := w.Snapshot()
-	if e.ID != "" || e.Text != "" || len(e.Activity) != 0 {
+	if e.ID != "" || e.Text != "" || len(e.Activity) != 0 || e.LatestActivityID != "" {
 		t.Fatal("new turn retained preview")
 	}
 	event("one", "agent_message_chunk", "long", block(strings.Repeat("x", 256<<10)))
@@ -65,5 +91,26 @@ func TestMobileOptions(t *testing.T) {
 	v, _ := w.Snapshot()
 	if len(v.Options) != 2 || !v.Options[0].booleanWire || v.Options[0].Current != "off" || v.Options[1].ID != "model" {
 		t.Fatal(v.Options)
+	}
+}
+
+func TestCompletionFiresOncePerRunningTurn(t *testing.T) {
+	var w Writer
+	completions := make(chan struct{}, 8)
+	w.OnCompletion(func() { completions <- struct{}{} })
+	for _, state := range []string{"idle", "running", "running", "idle", "idle", "running", "idle"} {
+		w.live.event("state_update", state, "", nil)
+	}
+	for range 2 {
+		select {
+		case <-completions:
+		case <-time.After(time.Second):
+			t.Fatal("missing completion")
+		}
+	}
+	select {
+	case <-completions:
+		t.Fatal("duplicate completion")
+	case <-time.After(20 * time.Millisecond):
 	}
 }

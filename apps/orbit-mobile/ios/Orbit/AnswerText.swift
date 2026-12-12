@@ -4,6 +4,8 @@ import SwiftUI
 // is still arriving. Inline Markdown preserves prose line breaks.
 struct AnswerText: View {
     let text: String
+    let core: Connection
+    let sessionBase: String
     @State private var copied: Int?
     private struct Part { let language: String?; var lines: [String] }
     private var parts: [Part] {
@@ -46,22 +48,44 @@ struct AnswerText: View {
                         ScrollView(.horizontal) { Text(verbatim: value).font(.callout.monospaced()).textSelection(.enabled).padding(.bottom, 10) }
                     }.padding(.horizontal, 12).background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                 } else {
-                    Text(Self.prose(value)).textSelection(.enabled)
+                    ForEach(Array(Self.prose(value).enumerated()), id: \.offset) { _, piece in
+                        switch piece {
+                        case .text(let text):
+                            Text(text).textSelection(.enabled)
+                        case .image(let path):
+                            ConversationImage(core: core, path: sessionBase + "reply-image", reference: path)
+                                .id(path)
+                        }
+                    }
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func prose(_ value: String) -> AttributedString {
-        guard var result = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-            return AttributedString(value)
+
+    private enum Piece {
+        case text(AttributedString)
+        case image(String)
+    }
+
+    private static func prose(_ value: String) -> [Piece] {
+        guard let content = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
+            return [.text(AttributedString(value))]
         }
-        // Preserve relative and Windows paths before SwiftUI resolves link taps.
-        for run in result.runs {
-            if let url = run.link, let file = ProjectHTML(link: url) {
-                result[run.range].link = file.previewURL
+        var pieces: [Piece] = []
+        var paragraph = AttributedString()
+        for run in content.runs {
+            if let path = (run.imageURL ?? run.link)?.localReplyPath,
+               ["png", "jpg", "jpeg", "gif"].contains((path as NSString).pathExtension.lowercased()) {
+                if !paragraph.characters.isEmpty { pieces.append(.text(paragraph)); paragraph = AttributedString() }
+                pieces.append(.image(path))
+            } else {
+                var span = AttributedString(content[run.range])
+                if let url = run.link, let file = ProjectHTML(link: url) { span.link = file.previewURL }
+                paragraph.append(span)
             }
         }
-        return result
+        if !paragraph.characters.isEmpty { pieces.append(.text(paragraph)) }
+        return pieces
     }
 }

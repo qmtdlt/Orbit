@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
@@ -20,7 +21,10 @@ type creation struct {
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
-	var b struct{ RequestID string }
+	var b struct {
+		RequestID, Model string
+		Effort           string `json:"reasoning_effort"`
+	}
 	if !body(w, r, &b) {
 		return
 	}
@@ -52,37 +56,50 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, row)
 		return
 	}
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
-		s.writeMu.Unlock()
-		problem(w, 503, "主机正在处理其他请求，请稍后重试")
-		return
-	}
 	record := &creation{project: project, until: now.Add(15 * time.Minute)}
 	s.creates[key] = record
 	s.writeMu.Unlock()
 
+	if !waitForSlot(r.Context(), s.slots, w) {
+		s.writeMu.Lock()
+		delete(s.creates, key)
+		s.writeMu.Unlock()
+		return
+	}
+	defer func() { <-s.slots }()
 	ctx, cancel := context.WithCancel(context.Background())
 	timer := time.AfterFunc(75*time.Second, cancel)
 	id, client, err := s.archive.NewWriter(ctx, project)
+	if live, ok := client.(liveWriter); err == nil && ok {
+		for _, pref := range []struct{ id, value string }{{"model", b.Model}, {"reasoning_effort", b.Effort}} {
+			if pref.value == "" {
+				continue
+			}
+			// Setting the model may replace the available reasoning levels.
+			snapshot, _ := live.Snapshot()
+			if current, supported := optionValue(snapshot, pref.id, pref.value); supported && current != pref.value {
+				if err = live.Configure(pref.id, pref.value); err != nil {
+					break
+				}
+			}
+		}
+	}
 	timer.Stop()
 	s.writeMu.Lock()
 	fresh, allowed := s.authorized(w, r)
 	if err != nil || !allowed || ctx.Err() != nil || fresh.ID != d.ID || fresh.Grant != d.Grant {
 		delete(s.creates, key)
 		s.writeMu.Unlock()
-		cancel()
-		if client != nil {
-			client.Close()
-		}
 		if allowed {
 			if errors.Is(err, history.ErrMissingProject) {
 				problem(w, 404, "找不到该项目")
 			} else {
-				problem(w, 502, "Codex 创建会话失败，请重试")
+				archiveProblem(w, ctx, "session_create", err, "创建会话失败，请重试")
 			}
+		}
+		cancel()
+		if client != nil {
+			client.Close()
 		}
 		return
 	}
@@ -99,6 +116,8 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	record.row = row
 	v := &writeSession{box: box, owner: d.ID, lease: secret(18), client: client, cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), lastSeen: time.Now(), until: fresh.Until}
 	record.lease = v.lease
+	enablePermissionUI(r, v)
+	s.attachNotifications(id, v)
 	s.writers[id] = v
 	s.writeMu.Unlock()
 	go s.watchWriter(id, v)
@@ -111,7 +130,12 @@ func (s *Server) newSessionState(id string) (known, empty bool) {
 	for _, c := range s.creates {
 		if c.row.ID == id {
 			v := s.writers[id]
-			return v != nil || time.Now().Before(c.until), v != nil && v.lease == c.lease && !c.sent && v.lastKey == ""
+			empty := v != nil && v.lease == c.lease && !c.sent && v.lastKey == ""
+			// Antigravity reads the open writer directly, including its first turn.
+			if empty && strings.HasPrefix(id, "agy-") {
+				empty = false
+			}
+			return v != nil || time.Now().Before(c.until), empty
 		}
 	}
 	return false, false

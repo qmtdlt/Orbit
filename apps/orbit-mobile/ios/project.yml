@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.5.0"
-    CURRENT_PROJECT_VERSION: 5
+    MARKETING_VERSION: "0.5.1"
+    CURRENT_PROJECT_VERSION: 19
     GENERATE_INFOPLIST_FILE: YES
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
@@ -14,6 +14,10 @@ targets:
     type: application
     platform: iOS
     sources: [Orbit]
+    entitlements:
+      path: Orbit/Orbit.entitlements
+      properties:
+        aps-environment: development
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.qmtdlt.OrbitMobile
@@ -25,6 +29,9 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_NSCameraUsageDescription: 扫描电脑管理页上的 Orbit 配对二维码。
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: 按住聊天输入框时，用麦克风将你说的话转成草稿。
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: 将语音转成可编辑的文字。优先在设备上识别，必要时由 Apple 在线处理。
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 在聊天中点加号时，显示最近两分钟内的截图，方便你将它添加到消息中。
   OrbitUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -34,10 +41,19 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.qmtdlt.OrbitMobile.UITests
+  OrbitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [OrbitTests]
+    dependencies:
+      - target: Orbit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.qmtdlt.OrbitMobile.Tests
 schemes:
   Orbit:
     build:
       targets:
         Orbit: all
     test:
-      targets: [OrbitUITests]
+      targets: [OrbitUITests, OrbitTests]

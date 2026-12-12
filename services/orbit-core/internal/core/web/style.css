@@ -5,3 +5,5 @@ main{padding-top:32px;padding-bottom:64px}h1{line-height:1.2;font-size:clamp(1.7
 textarea{display:block;width:100%;resize:vertical;font:inherit;border:1px solid #8fa49a;border-radius:8px;padding:10px;margin-top:6px}#writer{margin:16px 0}#write-note:empty{display:none}
 
 .message img,#preview{display:block;max-width:min(100%,360px);max-height:320px;object-fit:contain;border-radius:8px;margin-block:8px}#outbox:empty{display:none}.actions{flex-wrap:wrap}
+
+#tool-permissions pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto}#tool-permissions button{margin:4px}

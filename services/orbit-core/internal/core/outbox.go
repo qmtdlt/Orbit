@@ -16,13 +16,17 @@ import (
 type submission struct {
 	Lease, Text, RequestID, Mode string
 	Image                        *media.Block
+	Images                       []media.Block
 }
 type queuedMessage struct {
-	ID     string `json:"id"`
-	Mode   string `json:"mode"`
-	Text   string `json:"text"`
-	Image  string `json:"image,omitempty"`
-	Failed bool   `json:"failed,omitempty"`
+	ID         string   `json:"id"`
+	Mode       string   `json:"mode"`
+	Text       string   `json:"text"`
+	Image      string   `json:"image,omitempty"`
+	Images     []string `json:"images,omitempty"`
+	Failed     bool     `json:"failed,omitempty"`
+	SendNow    bool     `json:"sendNow,omitempty"`
+	Attempting bool     `json:"attempting,omitempty"`
 }
 type deliveryReceipt struct{ ID, Hash, MessageID string }
 type outbox struct {
@@ -41,6 +45,12 @@ func (s *Server) loadOutbox(id string, d Device) (outbox, error) {
 		return box, err
 	}
 	err = json.Unmarshal(data, &box)
+	for i := range box.Items {
+		if box.Items[i].Attempting {
+			box.Items[i].Failed = true
+			box.Items[i].Attempting = false
+		}
+	}
 	return box, err
 }
 func (b outbox) save() error {
@@ -50,7 +60,16 @@ func (b outbox) save() error {
 	}
 	return media.AtomicWrite(b.path, data)
 }
-func (m queuedMessage) hash() string { return digest(m.Mode + "\x00" + m.Image + "\x00" + m.Text) }
+func (m queuedMessage) imageIDs() []string {
+	if m.Image != "" {
+		return []string{m.Image}
+	}
+	return m.Images
+}
+func (m queuedMessage) hash() string {
+	// IDs are fixed-length hex. Keep the existing digest for text and single-image receipts.
+	return digest(m.Mode + "\x00" + strings.Join(m.imageIDs(), ",") + "\x00" + m.Text)
+}
 func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	if b.Mode != "queue" && b.Mode != "steer" {
 		problem(w, 400, "发送方式无效")
@@ -62,20 +81,45 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	if v == nil {
 		return
 	}
+	if b.Mode == "steer" && strings.HasPrefix(r.PathValue("sid"), "agy-") {
+		problem(w, 400, "Antigravity 请使用排队发送")
+		return
+	}
 	m := queuedMessage{ID: b.RequestID, Text: b.Text, Mode: b.Mode}
-	var pixels []byte
+	blocks := b.Images
 	if b.Image != nil {
-		if b.Image.Type != "image" {
+		if len(blocks) != 0 {
+			problem(w, 400, "不能同时指定 image 和 images")
+			return
+		}
+		blocks = []media.Block{*b.Image}
+	}
+	if len(blocks) > 9 {
+		problem(w, 400, "每条消息最多 9 张图片")
+		return
+	}
+	var pictures [][]byte
+	total := 0
+	for _, block := range blocks {
+		if block.Type != "image" {
 			problem(w, 400, "附件格式无效")
 			return
 		}
-		var err error
-		pixels, err = media.Decode(*b.Image)
+		data, err := media.Decode(block)
 		if err != nil {
 			problem(w, 400, err.Error())
 			return
 		}
-		m.Image = media.ID(pixels)
+		total += len(data)
+		if total > 20<<20 {
+			problem(w, 413, "图片合计超过 20 MiB")
+			return
+		}
+		pictures = append(pictures, data)
+		m.Images = append(m.Images, media.ID(data))
+	}
+	if len(m.Images) == 1 {
+		m.Image, m.Images = m.Images[0], nil
 	}
 	for _, done := range v.box.Receipts {
 		if done.ID != m.ID {
@@ -103,7 +147,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		problem(w, 429, "待发送消息已满，请稍后再发")
 		return
 	}
-	if len(pixels) > 0 {
+	for _, pixels := range pictures {
 		if err := s.media.Put(r.PathValue("sid"), pixels); err != nil {
 			problem(w, 507, "电脑无法保存图片")
 			return
@@ -135,6 +179,10 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if v.delivering == m.ID {
+			if b.Action == "sendNow" {
+				send(w, 200, true)
+				return
+			}
 			problem(w, 409, "消息正在投递")
 			return
 		}
@@ -145,6 +193,23 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 			next.Items = append(next.Items[:i], next.Items[i+1:]...)
 		case "retry":
 			next.Items[i].Failed = false
+		case "sendNow":
+			if strings.HasPrefix(r.PathValue("sid"), "agy-") {
+				problem(w, 400, "Antigravity 会在当前回复结束后发送")
+				return
+			}
+			if m.Failed {
+				problem(w, 409, "请重试投递未确认的消息")
+				return
+			}
+			if m.SendNow {
+				send(w, 200, true)
+				return
+			}
+			// Keep Mode and the original submission hash intact across retries.
+			m.SendNow = true
+			copy(next.Items[1:i+1], next.Items[:i])
+			next.Items[0] = m
 		default:
 			problem(w, 400, "操作无效")
 			return
@@ -156,6 +221,14 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 		v.box = next
 		send(w, 200, true)
 		return
+	}
+	if b.Action == "sendNow" {
+		for _, done := range v.box.Receipts {
+			if done.ID == b.ID {
+				send(w, 200, true)
+				return
+			}
+		}
 	}
 	problem(w, 409, "消息状态已更新")
 }
@@ -172,7 +245,7 @@ func (s *Server) dispatch(id string, v *writeSession) {
 		if m.Failed {
 			break
 		}
-		if !busy || m.Mode == "steer" {
+		if !busy || m.Mode == "steer" || m.SendNow {
 			index = i
 			break
 		}
@@ -180,6 +253,17 @@ func (s *Server) dispatch(id string, v *writeSession) {
 	if index < 0 {
 		s.writeMu.Unlock()
 		return
+	}
+	// ACP v1 has no durable prompt idempotency key. Leave a marker before
+	// sending, so a Core restart requires manual retry of an uncertain turn.
+	if strings.HasPrefix(id, "agy-") {
+		v.box.Items[index].Attempting = true
+		if err := v.box.save(); err != nil {
+			v.box.Items[index].Attempting = false
+			v.box.Items[index].Failed = true
+			s.writeMu.Unlock()
+			return
+		}
 	}
 	m := v.box.Items[index]
 	v.operating = true
@@ -194,17 +278,23 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	key := v.owner + "-" + m.ID
 	var receipt string
 	var err error
-	if m.Image == "" {
+	ids := m.imageIDs()
+	if len(ids) == 0 {
 		receipt, err = v.client.Prompt(m.Text, key)
 	} else {
-		var data []byte
-		data, err = s.media.Read(id, m.Image)
-		if err == nil {
-			blocks := []media.Block{}
-			if strings.TrimSpace(m.Text) != "" {
-				blocks = append(blocks, media.Block{Type: "text", Text: m.Text})
+		blocks := make([]media.Block, 0, 1+len(ids))
+		if strings.TrimSpace(m.Text) != "" {
+			blocks = append(blocks, media.Block{Type: "text", Text: m.Text})
+		}
+		for _, imageID := range ids {
+			var data []byte
+			data, err = s.media.Read(id, imageID)
+			if err != nil {
+				break
 			}
 			blocks = append(blocks, media.Block{Type: "image", MIME: http.DetectContentType(data), Data: base64.StdEncoding.EncodeToString(data)})
+		}
+		if err == nil {
 			rich, ok := v.client.(interface {
 				PromptBlocks([]media.Block, string) (string, error)
 			})
@@ -230,6 +320,7 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		}
 		if err != nil {
 			v.box.Items[i].Failed = true
+			v.box.Items[i].Attempting = false
 			_ = v.box.save()
 			return
 		}

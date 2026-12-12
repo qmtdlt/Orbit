@@ -19,6 +19,76 @@ paths:
                   name: {type: string}
                   os: {type: string, description: 主机的 Go 操作系统名，如 windows、darwin 或 linux}
                   conversationIndex: {const: '1', description: 支持一次读取整台电脑的会话目录}
+                  accountUsage: {const: '1', description: 支持只读查询电脑登录账户的订阅额度}
+                  addProject: {const: '1', description: 支持浏览电脑文件夹及保存项目}
+                  sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
+                  completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
+                  multiImage: {const: '1', description: 支持一条消息包含多张图片}
+                  outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/usage/{provider}:
+    parameters:
+      - {in: path, name: provider, required: true, schema: {enum: [codex, antigravity]}}
+    get:
+      description: 查询所选服务的订阅额度，需要此设备具有提问权限。未提供的数值字段省略。
+      responses:
+        '200':
+          description: 当前额度快照，所有时间为 Unix 秒。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updatedAt]
+                properties:
+                  updatedAt: {type: integer}
+                  plan: {type: string}
+                  windows:
+                    type: array
+                    items:
+                      type: object
+                      required: [group, label]
+                      properties:
+                        group: {type: string}
+                        label: {type: string}
+                        remainingPercent: {type: number, minimum: 0, maximum: 100}
+                        remainingAmount: {type: integer}
+                        resetsAt: {type: integer}
+                  credits:
+                    type: array
+                    items:
+                      type: object
+                      required: [group, unlimited]
+                      properties:
+                        group: {type: string}
+                        balance: {type: string}
+                        unlimited: {type: boolean}
+                  resets:
+                    type: object
+                    required: [availableCount]
+                    properties:
+                      availableCount: {type: integer}
+                      credits:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            title: {type: string}
+                            expiresAt: {type: integer}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/push:
+    post:
+      description: 为已配对设备注册 APNs 标识，空字符串取消注册。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string}
+      responses:
+        '200': {description: 已保存此设备的通知设置}
         default: {$ref: '#/components/responses/Error'}
   /v1/conversations:
     get:
@@ -34,17 +104,66 @@ paths:
                 properties:
                   projects:
                     type: array
-                    items:
-                      type: object
-                      required: [id, name, path, count]
-                      properties:
-                        id: {type: string}
-                        name: {type: string}
-                        path: {type: string}
-                        count: {type: integer}
+                    items: {$ref: '#/components/schemas/Project'}
                   sessions:
                     type: array
                     items: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/folders:
+    post:
+      description: 需要提问权限。返回当前目录的一级子目录。首次浏览可传 near 指定最近项目，从其父目录打开，缺省或不可读时回到主机用户目录。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                path: {type: string, description: 主机绝对目录路径}
+                near: {type: string, description: 首次浏览时的项目路径}
+                drives: {type: boolean, description: 请求 Windows 盘符列表}
+      responses:
+        '200':
+          description: 可进入的文件夹。盘符列表的 path 为空，不能选作项目。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, folders]
+                properties:
+                  path: {type: string}
+                  parent: {type: string}
+                  showDrives: {type: boolean, description: 当前目录的上一级为盘符列表}
+                  folders:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, path]
+                      properties:
+                        name: {type: string}
+                        path: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects:
+    post:
+      description: 需要提问权限。将现有目录保存为项目，重复添加返回相同的项目 ID。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent, path]
+              additionalProperties: false
+              properties:
+                agent: {enum: [Codex, Antigravity]}
+                path: {type: string, description: 选中的主机绝对目录路径}
+      responses:
+        '200':
+          description: 已保存的项目信息，会话数量以项目列表为准。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
         default: {$ref: '#/components/responses/Error'}
   /v1/projects/{id}/html-preview:
     parameters:
@@ -81,6 +200,8 @@ paths:
               required: [requestId]
               additionalProperties: false
               properties:
+                model: {type: string}
+                reasoning_effort: {type: string}
                 requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$'}
       responses:
         '201':
@@ -129,12 +250,12 @@ paths:
                 text: {type: string, description: 最多 32768 个 UTF-8 字节。附图片时可为空。}
                 mode: {enum: [queue, steer], description: chatDelivery 为字符串 1 时可用。queue 等待当前回合结束，steer 可加入当前回合。省略时沿用旧的同步文本发送。}
                 image:
-                  type: object
-                  required: [type, mimeType, data]
-                  properties:
-                    type: {const: image}
-                    mimeType: {enum: [image/jpeg, image/png, image/gif]}
-                    data: {type: string, contentEncoding: base64, description: 单张最多 8 MiB。}
+                  $ref: '#/components/schemas/ImageBlock'
+                images:
+                  type: array
+                  description: multiImage 为字符串 1 时可用。按选择顺序发送，与 image 互斥，合计最多 20 MiB。
+                  maxItems: 9
+                  items: {$ref: '#/components/schemas/ImageBlock'}
       responses:
         '202':
           description: 电脑已保存待发送消息。通过 writer.outbox 查看投递状态。
@@ -165,9 +286,26 @@ paths:
               properties:
                 lease: {type: string}
                 id: {type: string}
-                action: {enum: [retry, remove]}
+                action: {enum: [retry, remove, sendNow], description: sendNow 优先投递指定的排队消息，沿用原消息编号和附件。}
       responses:
         '200': {description: 已更新待发送消息}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/reply-image:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 读取回复引用的 PNG、JPEG 或 GIF，位置限于本会话的生成目录或所属项目。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: {type: string}
+      responses:
+        '200': {description: 图片二进制内容}
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/images/{image}:
     parameters:
@@ -177,6 +315,24 @@ paths:
       description: 读取同一会话的图片。updates 消息的可选 images 数组包含图片编号。
       responses:
         '200': {description: 已配对设备可读取图片二进制内容}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/stop:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 停止指定回合。已结束的回合可重复请求，排队消息保留。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease, turn]
+              properties:
+                lease: {type: string}
+                turn: {type: integer, minimum: 1, description: 最近一次 live 返回的 activeTurn}
+      responses:
+        '200': {description: 指定回合已停止或已结束}
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/release:
     parameters:
@@ -228,9 +384,12 @@ paths:
                   version: {type: integer}
                   epoch: {type: integer}
                   phase: {type: string}
+                  activeTurn: {type: integer, minimum: 1, description: 当前可停止的回合编号，空闲时省略}
                   messageId: {type: string}
                   text: {type: string}
                   append: {type: boolean}
+                  permissions: {$ref: '#/components/schemas/PendingPermissions'}
+                  latestActivityId: {type: string, description: 最近一次收到工具更新的活动编号}
                   activity:
                     type: array
                     items:
@@ -239,13 +398,14 @@ paths:
                         id: {type: string}
                         title: {type: string}
                         status: {type: string}
+                        kind: {type: string, description: ACP 工具类型，如 execute、read 或 edit}
                   options:
                     type: array
                     items:
                       type: object
                       required: [configId, type, currentValue, options]
                       properties:
-                        configId: {enum: [model, reasoning_effort, fast-mode]}
+                        configId: {enum: [model, reasoning_effort, fast-mode, mode]}
                         type: {const: select}
                         currentValue: {type: string}
                         options:
@@ -255,6 +415,29 @@ paths:
                             properties:
                               name: {type: string}
                               value: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/permission:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 支持批准界面的客户端在接手、创建或持有会话的请求上发送 X-Orbit-Permissions（值为 1）。持有会话的设备答复一项待批准操作。optionId 取自该请求，空字符串取消操作。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease, id, optionId]
+              properties:
+                lease: {type: string}
+                id: {type: string}
+                optionId: {type: string}
+      responses:
+        '200':
+          description: 决定已写入适配器连接
+          content:
+            application/json:
+              schema: {const: true}
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/config:
     parameters:
@@ -270,7 +453,7 @@ paths:
               required: [lease, configId, value]
               properties:
                 lease: {type: string}
-                configId: {enum: [model, reasoning_effort, fast-mode]}
+                configId: {enum: [model, reasoning_effort, fast-mode, mode]}
                 value: {type: string}
       responses:
         '200':
@@ -285,6 +468,14 @@ components:
   parameters:
     session: {in: path, name: id, required: true, schema: {type: string}}
   schemas:
+    Project:
+      type: object
+      required: [id, name, path, count]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        path: {type: string}
+        count: {type: integer}
     Session:
       type: object
       required: [id, projectId, title, updatedAt]
@@ -293,6 +484,13 @@ components:
         projectId: {type: string}
         title: {type: string}
         updatedAt: {type: string, format: date-time}
+    ImageBlock:
+      type: object
+      required: [type, mimeType, data]
+      properties:
+        type: {const: image}
+        mimeType: {enum: [image/jpeg, image/png, image/gif]}
+        data: {type: string, contentEncoding: base64, description: 单张最多 8 MiB。}
     QueuedMessage:
       type: object
       required: [id, text, mode]
@@ -300,14 +498,44 @@ components:
         id: {type: string}
         text: {type: string}
         mode: {enum: [queue, steer]}
-        image: {type: string, description: 可选的会话图片编号}
+        image: {type: string, description: 单张图片编号}
+        images: {type: array, items: {type: string}, description: 多张图片按选择顺序排列的编号}
         failed: {type: boolean, description: 投递未确认，可以用原编号重试或移除}
+        sendNow: {type: boolean, description: 已请求优先投递，无需等待当前回复结束}
+    PendingPermissions:
+      type: array
+      description: 仅向持有会话且有提问权限的设备返回当前待决定的请求。
+      items:
+        type: object
+        required: [id, title, options]
+        properties:
+          id: {type: string}
+          title: {type: string}
+          detail: {type: string}
+          options:
+            type: array
+            items:
+              type: object
+              required: [optionId, name, kind]
+              properties:
+                optionId: {type: string}
+                name: {type: string}
+                kind: {type: string}
     Writer:
       description: updates 响应也包含此结构，字段名为 writer。仅向持有设备返回 lease。
       type: object
       required: [state]
       properties:
+        permissions: {$ref: '#/components/schemas/PendingPermissions'}
         outbox: {type: array, items: {$ref: '#/components/schemas/QueuedMessage'}}
+        suggestion:
+          type: object
+          required: [replyId, text]
+          description: 最近一轮回复的可选输入建议，仅在持有设备可输入时返回。
+          properties:
+            replyId: {type: string}
+            text: {type: string}
+        receipts: {type: [object, 'null'], additionalProperties: {type: string}, description: 持有设备最近已投递的请求编号到历史消息编号的映射。旧版 Core 省略此字段。}
         delivering: {type: string, description: 正在投递的待发送消息编号}
         state: {enum: [readOnly, available, occupied, opening, ready, busy]}
         lease: {type: string}

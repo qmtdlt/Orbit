@@ -7,12 +7,13 @@ import time
 def emit(**fields):
     print(json.dumps(dict(jsonrpc="2.0", **fields)), flush=True)
 
-def update(kind, **fields):
-    emit(method="session/update", params=dict(sessionId=active_session, update=dict(sessionUpdate=kind, **fields)))
+def update(event, **fields):
+    emit(method="session/update", params=dict(sessionId=active_session, update=dict(sessionUpdate=event, **fields)))
 
 archive = Path(sys.argv[1])
 project = archive.parent / "Orbit"
 active_session = "session"
+delayed_prompt = None
 new_history = archive.with_suffix(".new.json")
 settings = {"model": ["Orbit Mini", "Orbit Pro"], "reasoning_effort": ["low", "high"], "fast-mode": ["off", "on"]}
 values = {key: choices[0] for key, choices in settings.items()}
@@ -47,6 +48,7 @@ for line in sys.stdin:
     elif method == "_session/read":
         active_session = params["sessionId"]
         rows = [("user_message", "history", "历史消息"),
+                ("agent_message", "picture", "生成好了。\n![生成预览](<生成 预览.png>)"),
                 ("agent_message", "game", "[打开小游戏](<预览 game.html>)")]
         if active_session == "new-chat":
             rows = json.loads(new_history.read_text()) if new_history.exists() else []
@@ -71,19 +73,42 @@ for line in sys.stdin:
             assert params["type"] == "id" and params["value"] in settings[params["configId"]]
             values[params["configId"]] = params["value"]
         result = {"configOptions": options()}
+    elif method == "session/cancel":
+        assert "id" not in frame and params["sessionId"] == active_session
+        if delayed_prompt:
+            save_row("user_message", *delayed_prompt)
+            delayed_prompt = None
+        save_row("agent_message", "stopped", "已停止测试回复")
+        update("state_update", state="idle")
+        continue
     elif method == "session/prompt":
         assert values == {"fast-mode": "on", "reasoning_effort": "high", "model": "Orbit Pro"}
         blocks = params["prompt"]
         text = blocks[0]["text"]
         ident = params["idempotencyKey"]
-        save_row("user_message", ident, blocks)
+        # Let the phone receive a reply before the question is available in history.
+        if text == "Stop this reply":
+            delayed_prompt = (ident, blocks)
+        else:
+            save_row("user_message", ident, blocks)
         update("user_message", messageId=ident, content=blocks)
         update("state_update", state="running")
         emit(id=frame["id"], result={"messageId": ident})
-        if text == "Hello Orbit":
+        if text in ("Hello Orbit", "Stop this reply"):
             update("agent_thought_chunk", messageId="thought", content=dict(type="text", text="fixture"))
+            if text == "Stop this reply":
+                # An interrupted partial reply may never receive a persisted history ID.
+                update("agent_message_chunk", messageId="unsaved-partial", content=dict(type="text", text="实时回复已开始"))
+            if text == "Hello Orbit":
+                update("tool_call", toolCallId="status", kind="execute", title="git status --short --branch", status="in_progress")
+                update("tool_call", toolCallId="files", kind="execute", title="git diff --name-only\n-- apps/orbit-mobile/ios/Orbit/Chat.swift services/orbit-core/internal/acp/live.go", status="in_progress")
+                update("tool_call_update", toolCallId="status", status="completed")
+        elif text == "Immediate follow-up":
+            update("tool_call_update", toolCallId="files", status="completed")
+            save_row("agent_message", "followup", "已收到即时补充")
         elif text == "Use screenshot":
-            assert blocks[1]["type"] == "image" and blocks[1]["mimeType"] == "image/jpeg"
+            assert len(blocks) == 3 and all(b["type"] == "image" and b["mimeType"] == "image/jpeg" for b in blocks[1:])
+            assert blocks[1]["data"] != blocks[2]["data"]
             for part in ["来自实时通道", "的回复"]:
                 update("agent_message_chunk", messageId="reply", content=dict(type="text", text=part))
                 time.sleep(0.15)

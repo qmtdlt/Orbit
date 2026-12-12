@@ -1,9 +1,11 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
+	"strings"
 	"sync/atomic"
 )
 
@@ -52,6 +54,11 @@ func (c *Client) setupWriter(method, id, cwd string) (*Writer, string, error) {
 		return nil, "", errors.New("unexpected resumed session")
 	}
 	w.live.setOptions(setup.ConfigOptions)
+	c.BindPermissionSession(w.session, func() {
+		w.live.mu.Lock()
+		defer w.live.mu.Unlock()
+		w.live.signal()
+	})
 	go w.listen()
 	return w, w.session, nil
 }
@@ -63,15 +70,28 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 		SessionID string
 		Update    struct {
 			SessionUpdate, State, MessageID string
-			ToolCallID, Title, Status       string
+			ToolCallID, Title, Status, Kind string
 			Content                         json.RawMessage
 			ConfigOptions                   []json.RawMessage
+			Meta                            struct {
+				PromptSuggestions *struct {
+					Suggestions []struct{ Text string }
+				}
+			} `json:"_meta"`
 		}
 	}
 	if json.Unmarshal(raw, &p) != nil || p.SessionID != w.session {
 		return
 	}
 	u := p.Update
+	if u.SessionUpdate == "session_info_update" && u.Meta.PromptSuggestions != nil {
+		text := ""
+		if items := u.Meta.PromptSuggestions.Suggestions; len(items) > 0 {
+			text = strings.TrimSpace(items[0].Text)
+		}
+		w.live.setSuggestion(text)
+		return
+	}
 	if u.SessionUpdate == "state_update" {
 		w.busy.Store(u.State != "idle")
 	}
@@ -80,7 +100,7 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 		return
 	}
 	if u.SessionUpdate == "tool_call" || u.SessionUpdate == "tool_call_update" {
-		w.live.tool(u.ToolCallID, u.Title, u.Status)
+		w.live.tool(u.ToolCallID, u.Title, u.Status, u.Kind)
 		return
 	}
 	w.live.event(u.SessionUpdate, u.State, u.MessageID, u.Content)
@@ -98,6 +118,30 @@ func (w *Writer) listen() {
 func (w *Writer) Busy() bool            { return w.busy.Load() }
 func (w *Writer) Done() <-chan struct{} { return w.done }
 func (w *Writer) Close()                { w.client.Close() }
+
+// ACP v2 cancellation is a notification. The idle update confirms completion.
+func (w *Writer) CancelTurn(ctx context.Context, turn uint64) error {
+	current, changed := w.Snapshot()
+	if turn == 0 || current.ActiveTurn != turn {
+		return nil
+	}
+	err := w.client.write(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": w.session}})
+	if err != nil {
+		return err
+	}
+	for current.ActiveTurn == turn {
+		select {
+		case <-changed:
+			current, changed = w.Snapshot()
+		case <-w.done:
+			return errors.New("writer disconnected")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 func (w *Writer) Prompt(text, key string) (string, error) {
 	return w.PromptBlocks([]media.Block{{Type: "text", Text: text}}, key)
 }
@@ -126,3 +170,10 @@ func (w *Writer) call(method string, params, result any) error {
 		return errors.New("writer disconnected")
 	}
 }
+
+func (w *Writer) PendingPermissions() []Permission { return w.client.PendingPermissions() }
+func (w *Writer) ClaimPermission(id, option string) (func() error, error) {
+	return w.client.ClaimPermission(id, option)
+}
+
+func (w *Writer) EnablePermissionUI() { w.client.EnablePermissionUI() }

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 	"unicode/utf8"
@@ -11,6 +13,49 @@ import (
 type liveWriter interface {
 	Snapshot() (acp.Live, <-chan struct{})
 	Configure(id, value string) error
+}
+
+func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Lease string
+		Turn  uint64
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	s.writeMu.Lock()
+	v := s.owned(w, r, b.Lease)
+	if v == nil {
+		s.writeMu.Unlock()
+		return
+	}
+	client, ok := v.client.(interface {
+		CancelTurn(context.Context, uint64) error
+	})
+	if !ok || b.Turn == 0 {
+		s.writeMu.Unlock()
+		problem(w, 400, "当前回复不支持停止")
+		return
+	}
+	if v.operating {
+		s.writeMu.Unlock()
+		problem(w, 409, "消息正在投递，请稍后再试")
+		return
+	}
+	// Keep the next queued prompt from starting between the turn check and cancellation.
+	v.operating = true
+	s.writeMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	err := client.CancelTurn(ctx, b.Turn)
+	s.writeMu.Lock()
+	v.operating = false
+	s.writeMu.Unlock()
+	if err != nil {
+		problem(w, 502, "电脑尚未确认停止回复")
+		return
+	}
+	send(w, 200, true)
 }
 
 // Wait for a writer notification. Recheck authorization and ownership after
@@ -85,17 +130,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snapshot, _ := client.Snapshot()
-	valid := false
-	for _, o := range snapshot.Options {
-		if o.ID == b.ConfigID {
-			for _, c := range o.Choices {
-				if c.Value == b.Value {
-					valid = true
-					break
-				}
-			}
-		}
-	}
+	_, valid := optionValue(snapshot, b.ConfigID, b.Value)
 	if !valid {
 		s.writeMu.Unlock()
 		problem(w, 400, "当前模型不支持这个选项")
@@ -110,7 +145,76 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	v.operating = false
 	s.writeMu.Unlock()
 	if err != nil {
-		problem(w, 502, "Codex 未确认设置，请刷新后重试")
+		problem(w, 502, "电脑未确认设置，请刷新后重试")
+		return
+	}
+	send(w, 200, true)
+}
+
+func optionValue(snapshot acp.Live, id, value string) (string, bool) {
+	for _, o := range snapshot.Options {
+		if o.ID != id {
+			continue
+		}
+		for _, c := range o.Choices {
+			if c.Value == value {
+				return o.Current, true
+			}
+		}
+	}
+	return "", false
+}
+
+// Older clients cannot display a blocked operation. Keep their previous
+// cancellation behavior until the lease owner advertises approval controls.
+func enablePermissionUI(r *http.Request, v *writeSession) {
+	if r.Header.Get("X-Orbit-Permissions") == "1" {
+		if client, ok := v.client.(interface{ EnablePermissionUI() }); ok {
+			client.EnablePermissionUI()
+		}
+	}
+}
+
+type permissionWriter interface {
+	PendingPermissions() []acp.Permission
+	ClaimPermission(id, option string) (func() error, error)
+}
+
+func (s *Server) permissionDecision(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Lease, ID string
+		OptionID  *string
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	if b.ID == "" || b.OptionID == nil {
+		problem(w, 400, "缺少批准请求或选项")
+		return
+	}
+	s.writeMu.Lock()
+	v := s.owned(w, r, b.Lease)
+	if v == nil {
+		s.writeMu.Unlock()
+		return
+	}
+	client, ok := v.client.(permissionWriter)
+	if !ok {
+		s.writeMu.Unlock()
+		problem(w, 400, "当前会话不支持批准操作")
+		return
+	}
+	reply, err := client.ClaimPermission(b.ID, *b.OptionID)
+	s.writeMu.Unlock()
+	if err == nil {
+		err = reply()
+	}
+	if errors.Is(err, acp.ErrPermissionExpired) {
+		problem(w, 409, "这项请求或选项已失效")
+		return
+	}
+	if err != nil {
+		problem(w, 502, "未能向电脑发送决定")
 		return
 	}
 	send(w, 200, true)

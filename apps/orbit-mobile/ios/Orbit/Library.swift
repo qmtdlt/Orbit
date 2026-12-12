@@ -1,111 +1,220 @@
 import SwiftUI
 
-struct Project: Identifiable, Decodable, Hashable { let id, name, path: String; let count: Int }
-struct Conversation: Identifiable, Decodable, Hashable { let id, title, updatedAt: String; let projectId: String? }
+enum ProjectAgent: String, CaseIterable {
+    case codex = "Codex"
+    case antigravity = "Antigravity"
+
+    var icon: String { self == .codex ? "CodexMark" : "AntigravityMark" }
+}
+
+struct Project: Identifiable, Codable, Hashable {
+    let id, name, path: String
+    let count: Int
+
+    var agent: ProjectAgent { id.hasPrefix("agy-") ? .antigravity : .codex }
+
+    var folderName: String {
+        let suffix = " · Antigravity"
+        return agent == .antigravity && name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+    }
+}
+struct Conversation: Identifiable, Codable, Hashable { let id, title, updatedAt: String; let projectId: String? }
 
 struct ProjectsView: View {
     let core: Connection
     let store: DeviceStore
-    @State private var rows: [Project]?
+    let agent: ProjectAgent
+    let openConversation: (ConversationLink) -> Void
+    @State private var expanded: Set<String>
+    @State private var projectOrder: VisitOrder
+    @State private var legacyRows: [Project]?
+    @State private var legacySessions: [String: [Conversation]] = [:]
+    @State private var sessionErrors: [String: String] = [:]
+    @State private var refreshVersion = 0
     @State private var error: String?
-    @State private var disconnect = false
+    @State private var createError: String?
+    @State private var choosingFolder = false
+    @State private var addedProject: String?
+
+    init(core: Connection, store: DeviceStore, agent: ProjectAgent,
+         initialProjectID: String?, openConversation: @escaping (ConversationLink) -> Void) {
+        self.core = core
+        self.store = store
+        self.agent = agent
+        self.openConversation = openConversation
+        _expanded = State(initialValue: Set([initialProjectID].compactMap { $0 }))
+        _projectOrder = State(initialValue: store.history.projects)
+    }
+
+    private var recentPath: String? {
+        let projects = (legacyRows ?? core.cachedLibrary?.projects ?? []).filter { $0.agent == agent }
+        let visits = store.history.projects
+        for visit in visits.ids where visit.host == core.record.originKey {
+            if let project = projects.first(where: { $0.id == visit.item }) { return project.path }
+        }
+        return core.cachedLibrary?.conversations.first(where: { $0.project.agent == agent })?.project.path
+    }
+
     var body: some View {
+        ScrollViewReader { scroll in
+            projectList
+                .sheet(isPresented: $choosingFolder, onDismiss: {
+                    if let addedProject {
+                        scroll.scrollTo(addedProject, anchor: .top)
+                        self.addedProject = nil
+                    }
+                }) {
+                    ProjectFolderPicker(core: core, agent: agent, recentPath: recentPath) { project in
+                        legacyRows = nil
+                        store.history.open(host: core.record.originKey, project: project.id)
+                        projectOrder = store.history.projects
+                        expanded.insert(project.id)
+                        addedProject = project.id
+                    }
+                }
+        }
+    }
+
+    private var projectList: some View {
         List {
-            if let error { Button(error + " · 重试") { Task { await load() } } }
-            if let rows {
-                if rows.isEmpty {
-                    ContentUnavailableView("还没有项目", systemImage: "folder", description: Text("在电脑用 Codex 开始一次对话后，下拉刷新。"))
+            if let error { Button(error + " · 重试") { Task { await load(force: true) } } }
+            if let rows = legacyRows ?? core.cachedLibrary?.projects {
+                let projects = rows.filter { $0.agent == agent }
+                let names = Dictionary(grouping: projects, by: \.folderName)
+                if projects.isEmpty {
+                    ContentUnavailableView("还没有项目", systemImage: "folder", description: Text("点右上角的加号，选择这台电脑上的文件夹。"))
                 } else {
-                    Section("项目") {
-                        ForEach(rows) { p in
-                            NavigationLink { SessionsView(core: core, project: p, host: core.name) } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "folder").foregroundStyle(.indigo)
-                                    VStack(alignment: .leading, spacing: 4) { Text(p.name).font(.headline); Text(p.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                                    Spacer()
-                                    Text("\(p.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                                }.padding(.vertical, 5)
-                            }.accessibilityIdentifier("project-row")
-                        }
+                    ForEach(projectOrder.ordered(projects) { VisitID(host: core.record.originKey, item: $0.id) }) { project in
+                        projectHeader(project, showPath: (names[project.folderName]?.count ?? 0) > 1)
+                            .id(project.id)
+                            .task(id: legacyRows != nil && expanded.contains(project.id) ? refreshVersion : nil) {
+                                if legacyRows != nil, expanded.contains(project.id), legacySessions[project.id] == nil {
+                                    await loadSessions(in: project)
+                                }
+                            }
+                        if expanded.contains(project.id) { conversationRows(in: project) }
                     }
                 }
             } else if error == nil { ProgressView("正在读取项目") }
         }
-        .navigationTitle(core.name).refreshable { await load() }.task { await load() }
-        .toolbar { Menu { Button("断开这台电脑", role: .destructive) { disconnect = true } } label: { Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44) }.accessibilityLabel("连接设置") }
-        .confirmationDialog("断开后需要重新配对", isPresented: $disconnect) { Button("断开连接", role: .destructive) { store.remove(core) } }
+        .listStyle(.plain)
+        .navigationTitle(core.name + " · " + agent.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load(force: true) }.task { await load() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("添加项目", systemImage: "plus") { choosingFolder = true }
+            }
+        }
+        .alert("无法新建会话", isPresented: Binding(get: { createError != nil }, set: { if !$0 { createError = nil } })) {
+            Button("好") { createError = nil }
+        } message: { Text(createError ?? "") }
     }
-    private func load() async {
+
+    private func projectHeader(_ project: Project, showPath: Bool) -> some View {
+        let isExpanded = expanded.contains(project.id)
+        return HStack(spacing: 4) {
+            Button {
+                if isExpanded {
+                    expanded.remove(project.id)
+                } else {
+                    expanded.insert(project.id)
+                    store.history.open(host: core.record.originKey, project: project.id)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: isExpanded ? "folder.fill" : "folder").frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.folderName).fontWeight(.semibold).lineLimit(2)
+                        if showPath { Text(project.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(isExpanded ? "已展开" : "已收起")
+            .accessibilityHint("\(project.path)，\(project.count) 个对话")
+            .accessibilityIdentifier("project-row")
+            if core.hostInfo["createSession"] == "1" {
+                Button { create(in: project) } label: {
+                    Image(systemName: "square.and.pencil").foregroundStyle(.secondary).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("新增会话")
+                .accessibilityHint(project.folderName)
+            }
+        }
+        .buttonStyle(.plain)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 24, bottom: 4, trailing: 16))
+    }
+
+    private func load(force: Bool = false) async {
+        await core.restoreLibrary()
         do {
-            try await core.refreshHost()
-            rows = try await core.request("v1/projects")
+            let info = try await core.refreshHost(force: force)
+            if info["conversationIndex"] == "1" {
+                _ = try await core.library(force: force, info: info)
+                legacyRows = nil
+            } else {
+                legacyRows = try await core.request("v1/projects")
+                if force {
+                    legacySessions.removeAll()
+                    sessionErrors.removeAll()
+                    refreshVersion += 1
+                }
+            }
             error = nil
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
-}
 
-struct SessionsView: View {
-    let core: Connection
-    let project: Project
-    let host: String
-    @State private var supportsCreate = false
-    @State private var mayCreate = false
-    @State private var creating = false
-    @State private var requestID = UUID().uuidString
-    @State private var created: Conversation?
-    @State private var rows: [Conversation]?
-    @State private var error: String?
-    @State private var search = ""
-    var body: some View {
-        List {
-            if let error { Button(error + " · 重试") { Task { await load() } } }
-            if let rows {
-                ForEach(rows.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) { s in
-                    NavigationLink { ChatView(core: core, conversation: s, project: project, host: host) } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(s.title).lineLimit(2)
-                            if let date = try? Date(s.updatedAt, strategy: .iso8601) {
-                                Text(date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.padding(.vertical, 4)
-                    }.accessibilityIdentifier("session-row")
-                }
-            } else if error == nil { ProgressView("正在读取会话") }
-        }
-        .navigationDestination(item: $created) { s in ChatView(core: core, conversation: s, project: project, host: host) }
-        .toolbar {
-            if supportsCreate {
-                Button { Task { await create() } } label: {
-                    if creating { ProgressView() } else { Label("新增会话", systemImage: "square.and.pencil") }
-                }.disabled(creating).accessibilityLabel("新增会话")
-            }
-        }
-        .navigationTitle(project.name).searchable(text: $search, prompt: "搜索会话")
-        .task { await load() }.refreshable { await load() }
-    }
-    private func load() async {
-        do {
-            let info = try await core.refreshHost()
-            supportsCreate = info["createSession"] == "1"
-            mayCreate = info["mode"] == "prompt"
-            rows = try await core.request("v1/projects/\(project.id)/sessions"); error = nil }
-        catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-    }
-    private func create() async {
-        guard !creating else { return }
-        guard mayCreate else {
-            error = "请先在电脑管理页为这台设备开启「允许提问」，再下拉刷新。"
+    private func create(in project: Project) {
+        guard core.hostInfo["mode"] == "prompt" else {
+            createError = "请先在电脑管理页为这台设备开启「允许提问」，再下拉刷新。"
             return
         }
-        creating = true
-        defer { creating = false }
-        do {
-            let s: Conversation = try await core.request("v1/projects/\(project.id)/sessions", ["requestId": requestID])
-            requestID = UUID().uuidString
-            if rows?.contains(where: { $0.id == s.id }) == false { rows?.insert(s, at: 0) }
-            error = nil
-            created = s
-        } catch { self.error = error.localizedDescription }
+        let id = UUID().uuidString
+        var fields = ["requestId": id]
+        if core.hostInfo["sessionDefaults"] == "1" {
+            for key in ["model", "reasoning_effort"] {
+                fields[key] = UserDefaults.standard.string(forKey: "orbit.last." + key)
+            }
+        }
+        let draft = Conversation(id: id, title: "新会话", updatedAt: "", projectId: project.id)
+        var link = ConversationLink(core: core, project: project, conversation: draft)
+        link.creationFields = fields
+        openConversation(link)
     }
 
+    private func conversationRows(in project: Project) -> some View {
+        let error = sessionErrors[project.id]
+        let cachedRows = core.cachedLibrary.map { $0.sessionsByProject[project.id] ?? [] }
+        return Group {
+            if let error { Button(error + " · 重试") { Task { await loadSessions(in: project) } } }
+            if let rows = (legacyRows == nil ? nil : legacySessions[project.id]) ?? cachedRows {
+                if rows.isEmpty {
+                    Text("暂无对话").font(.subheadline).foregroundStyle(.secondary)
+                }
+                ForEach(store.history.conversations.ordered(rows) { VisitID(host: core.record.originKey, item: $0.id) }) { session in
+                    Button { openConversation(ConversationLink(core: core, project: project, conversation: session)) } label: {
+                        Text(session.title).lineLimit(2)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("session-row")
+                }
+            } else if error == nil { ProgressView("正在读取对话") }
+        }
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 60, bottom: 4, trailing: 20))
+    }
+
+    private func loadSessions(in project: Project) async {
+        do {
+            let rows: [Conversation] = try await core.request("v1/projects/\(project.id)/sessions")
+            try Task.checkCancellation()
+            legacySessions[project.id] = rows
+            sessionErrors[project.id] = nil
+        } catch { if !Task.isCancelled { sessionErrors[project.id] = error.localizedDescription } }
+    }
 }

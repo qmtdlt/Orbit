@@ -15,9 +15,9 @@ private enum HostPlatform {
     var icon: (symbol: String, color: Color, label: String) {
         switch self {
         case .windows: ("square.grid.2x2.fill", .cyan, "Windows")
-        case .mac: ("apple.logo", .indigo, "macOS")
+        case .mac: ("apple.logo", .blue, "macOS")
         case .linux: ("terminal.fill", .orange, "Linux")
-        case .unknown: ("desktopcomputer", .secondary, "电脑")
+        case .unknown: ("desktopcomputer", .mint, "电脑")
         }
     }
 }
@@ -25,9 +25,16 @@ private enum HostPlatform {
 struct DevicesView: View {
     let store: DeviceStore
     let add: () -> Void
+    let openDevice: (UUID, ProjectAgent) -> Void
+    let openProject: (UUID, Project) -> Void
+    let openConversation: (ConversationLink) -> Void
     @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 112
+    @State private var renaming: Connection?
+    @State private var nameDraft = ""
     @State private var removing: Connection?
+    @State private var libraries = LibraryResults()
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ScrollView {
@@ -49,43 +56,184 @@ struct DevicesView: View {
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: typeSize.isAccessibilitySize ? 1 : 2)
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(store.devices) { core in
-                        let icon = HostPlatform(core.record.os).icon
-                        NavigationLink(value: core.id) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(core.name).font(.headline).lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Spacer(minLength: 0)
-                                Image(systemName: icon.symbol)
-                                    .font(.system(size: 25, weight: .semibold))
-                                    .foregroundStyle(icon.color)
-                            }
-                            .padding(18)
-                            .frame(height: cardHeight, alignment: .leading)
-                            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
-                            .contentShape(.rect(cornerRadius: 22))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(core.name)，\(icon.label)")
-                        .accessibilityIdentifier("device-card")
-                        .contextMenu {
-                            Button("断开这台电脑", systemImage: "link.badge.minus", role: .destructive) { removing = core }
-                        }
-                        .task {
-                            if core.record.os == nil || core.record.name == nil { _ = try? await core.refreshHost() }
-                        }
+                        deviceCard(core)
                     }
                 }.padding(.horizontal, 20).padding(.vertical, 8)
+                recentSections
             }
         }
-        .navigationTitle("设备管理")
+        .background(Color(uiColor: .systemBackground).overlay(.primary.opacity(0.015)))
+        .task(id: phase == .active ? store.devices.map(\.id) : nil) {
+            if phase == .active { await libraries.load(store.devices) }
+        }
+        .refreshable { await libraries.load(store.devices, force: true) }
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button(action: add) { Label("添加设备", systemImage: "plus") }
                 .disabled(!store.loaded).accessibilityIdentifier("add-device")
         }
+        .alert("重命名设备", isPresented: Binding(
+            get: { renaming != nil }, set: { if !$0 { renaming = nil } }
+        ), presenting: renaming) { device in
+            TextField("设备名称", text: $nameDraft)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                do { try store.update(device, nickname: nameDraft) }
+                catch { store.notice = error.localizedDescription }
+            }
+        } message: { _ in Text("清空名称可恢复电脑原名。") }
         .confirmationDialog("断开后需要重新配对", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), presenting: removing) { device in
             Button("断开连接", role: .destructive) { store.remove(device) }
         } message: { device in Text(device.name) }
+    }
+
+    private func deviceCard(_ core: Connection) -> some View {
+        let icon = HostPlatform(core.record.os).icon
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: icon.symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(icon.color)
+                    .accessibilityHidden(true)
+                Text(core.name).font(.headline).lineLimit(2)
+                    .accessibilityLabel("\(core.name)，\(icon.label)")
+                    .accessibilityIdentifier("device-name")
+            }
+            Spacer(minLength: 0)
+            if let agents = core.agents, !agents.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(agents, id: \.self) { agent in
+                        Button { openDevice(core.id, agent) } label: {
+                            Image(agent.icon).renderingMode(.original).resizable().scaledToFit()
+                                .frame(width: 40, height: 40)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(core.name)，\(agent.rawValue)")
+                        .accessibilityIdentifier("device-agent-\(agent.rawValue)")
+                    }
+                }
+            } else if libraries.errors[core.id] != nil {
+                Button("重试") { Task { await libraries.load(store.devices, force: true) } }
+                    .frame(minHeight: 44)
+            } else {
+                ProgressView().accessibilityLabel("正在读取可用应用")
+                    .frame(height: 44)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: cardHeight, alignment: .leading)
+        .background {
+            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                .shadow(color: .black.opacity(0.045), radius: 6, y: 2)
+        }
+        .overlay { shape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.75) }
+        .contentShape(shape)
+        .contextMenu {
+            Button("重命名", systemImage: "pencil") {
+                nameDraft = core.name
+                renaming = core
+            }
+            Button("断开这台电脑", systemImage: "link.badge.minus", role: .destructive) { removing = core }
+        }
+    }
+
+    private var recentSections: some View {
+        var projects: [RecentShortcut] = []
+        var chats: [RecentShortcut] = []
+        for device in store.devices {
+            guard let index = device.cachedLibrary else { continue }
+            let platform = HostPlatform(device.record.os)
+            var lastActivity: [String: Date] = [:]
+            for link in index.conversations {
+                if let date = link.date {
+                    lastActivity[link.project.id] = max(lastActivity[link.project.id] ?? .distantPast, date)
+                }
+                chats.append(RecentShortcut(id: link.id, agent: link.project.agent, title: link.conversation.title,
+                                            detail: "\(device.name) · \(link.project.agent.rawValue) · \(link.project.folderName)",
+                                            platform: platform, updated: link.date, open: { openConversation(link) }))
+            }
+            projects += index.projects.map { project in
+                RecentShortcut(id: VisitID(host: device.record.originKey, item: project.id), agent: project.agent, title: project.folderName,
+                               detail: "\(device.name) · \(project.agent.rawValue)",
+                               platform: platform, updated: lastActivity[project.id], open: { openProject(device.id, project) })
+            }
+        }
+        return VStack(alignment: .leading, spacing: 20) {
+            RecentSection(title: "最近对话", icon: "bubble.left.and.bubble.right", titleWeight: .regular, identifier: "recent-conversation",
+                          rows: store.history.conversations.firstThree(chats, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
+            RecentSection(title: "最近项目", icon: "folder", titleWeight: .semibold, identifier: "recent-project",
+                          rows: store.history.projects.firstThree(projects, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
+            if !libraries.pending.isEmpty {
+                ProgressView("正在读取最近记录").font(.callout)
+            } else if projects.isEmpty && chats.isEmpty && store.devices.contains(where: { $0.cachedLibrary != nil }) && libraries.errors.isEmpty {
+                Text("电脑上还没有项目或对话。").font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(store.devices) { device in
+                if let error = libraries.errors[device.id] {
+                    Button { Task { await libraries.load(store.devices, force: true) } } label: {
+                        Text("\(device.name) · \(error) · 重试").font(.callout)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 12)
+    }
+}
+
+private struct RecentShortcut: Identifiable {
+    let id: VisitID
+    let agent: ProjectAgent
+    let title, detail: String
+    let platform: HostPlatform
+    let updated: Date?
+    let open: () -> Void
+}
+
+private struct RecentSection: View {
+    let title: String
+    let icon: String
+    let titleWeight: Font.Weight
+    let identifier: String
+    let rows: [RecentShortcut]
+
+    var body: some View {
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        Button(action: row.open) {
+                            HStack(spacing: 12) {
+                                Image(systemName: icon).frame(width: 24).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(row.title).fontWeight(titleWeight).lineLimit(2)
+                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                        let icon = row.platform.icon
+                                        Image(systemName: icon.symbol)
+                                            .accessibilityLabel(icon.label)
+                                        Text(row.detail).lineLimit(2)
+                                    }
+                                    .foregroundStyle(.secondary)
+                                    .font(.caption)
+                                }
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier(identifier)
+                    }
+                }
+            }
+        }
     }
 }

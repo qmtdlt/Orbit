@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Security
+import OSLog
 
 struct OrbitFailure: LocalizedError {
     let message: String
@@ -70,7 +71,7 @@ struct Invitation {
     }
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
@@ -78,6 +79,16 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 enum OrbitHTTP {
+    private static let log = Logger(subsystem: "com.qmtdlt.OrbitMobile", category: "network")
+
+    // Route templates keep device addresses, session IDs and attachment IDs out of diagnostics.
+    static func route(_ path: String) -> String {
+        var parts = path.split(separator: "/").map(String.init)
+        if parts.count >= 3 && ["projects", "sessions"].contains(parts[1]) { parts[2] = "{id}" }
+        if parts.count == 5 && parts[3] == "images" { parts[4] = "{image}" }
+        return parts.joined(separator: "/")
+    }
+
     private static let network: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -100,24 +111,43 @@ enum OrbitHTTP {
             req.httpMethod = "POST"
             req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("1", forHTTPHeaderField: "X-Orbit-Permissions")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await network.data(for: req)
+        let started = ProcessInfo.processInfo.systemUptime
+        let route = route(path)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await network.data(for: req)
+        } catch {
+            let failure = error as NSError
+            if !Task.isCancelled && (error as? URLError)?.code != .cancelled {
+                let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+                log.error("route=\(route, privacy: .public) duration_ms=\(ms) error=\(failure.domain, privacy: .public)/\(failure.code)")
+            }
+            throw error
+        }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw OrbitFailure(message: "电脑响应无效。") }
+        let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+        log.debug("route=\(route, privacy: .public) duration_ms=\(ms) status=\(http.statusCode)")
         guard (200..<300).contains(http.statusCode) else {
             let detail = try? JSONDecoder().decode([String: String].self, from: data)
             let message = detail?["error"] ?? "连接失败（HTTP \(http.statusCode)）"
+            log.error("route=\(route, privacy: .public) duration_ms=\(ms) status=\(http.statusCode)")
             throw OrbitFailure(message: message, status: http.statusCode, code: detail?["code"])
         }
         return (data, http)
     }
 }
 
-struct PairedHost: Codable {
+struct PairedHost: Codable, Equatable {
     let credentials: Credentials
     var name: String?
+    var nickname: String?
     var os: String?
+
+    var pushRegistered: Bool?
 
     var originKey: String {
         let url = credentials.origin
@@ -126,6 +156,7 @@ struct PairedHost: Codable {
 }
 
 @MainActor @Observable final class DeviceStore {
+    let history = RecentHistory()
     private(set) var devices: [Connection] = []
     private(set) var loaded = false
     var notice: String?
@@ -151,34 +182,52 @@ struct PairedHost: Codable {
 
     func add(_ record: PairedHost) throws {
         guard loaded else { throw OrbitFailure(message: "请先解锁并重新读取设备列表。") }
+        if let existing = devices.first(where: { $0.record.credentials == record.credentials }) {
+            try update(existing, name: record.name, os: record.os)
+            return
+        }
         let connection = Connection(record: record, store: self)
+        let replaced = devices.first { $0.record.originKey == record.originKey }
         var next = devices
         if let index = next.firstIndex(where: { $0.record.originKey == record.originKey }) {
+            connection.record.nickname = next[index].record.nickname
             next[index] = connection
         } else {
             next.append(connection)
         }
         try Vault.save(next.map(\.record), key: "paired-hosts")
         devices = next
+        replaced?.discardCache()
         notice = nil
     }
 
     func remove(_ device: Connection, reason: String? = nil) {
         guard devices.contains(where: { $0 === device }) else { return }
+        let record = device.record
         let next = devices.filter { $0 !== device }
         do {
             try Vault.save(next.map(\.record), key: "paired-hosts")
             devices = next
+            device.discardCache()
+            history.forget(host: record.originKey)
+            if reason == nil, record.pushRegistered == true {
+                Task { _ = try? await OrbitHTTP.fetch("v1/push", ["token": ""], at: record.credentials.origin, ticket: record.credentials.ticket) }
+            }
             notice = reason
         } catch { notice = error.localizedDescription }
     }
 
-    func update(_ device: Connection, name: String?, os: String?) throws {
+    func update(_ device: Connection, name: String? = nil, os: String? = nil, pushRegistered: Bool? = nil, nickname: String? = nil) throws {
         guard let index = devices.firstIndex(where: { $0 === device }) else { throw CancellationError() }
         var record = device.record
         record.name = name?.isEmpty == false ? name : record.name
         record.os = os?.isEmpty == false ? os : record.os
-        guard record.name != device.record.name || record.os != device.record.os else { return }
+        record.pushRegistered = pushRegistered ?? record.pushRegistered
+        if let nickname {
+            let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            record.nickname = trimmed.isEmpty ? nil : trimmed
+        }
+        guard record != device.record else { return }
         var records = devices.map(\.record)
         records[index] = record
         try Vault.save(records, key: "paired-hosts")
@@ -191,26 +240,72 @@ struct PairedHost: Codable {
     fileprivate(set) var record: PairedHost
     @ObservationIgnored private weak var store: DeviceStore?
     var name: String {
+        if let nickname = record.nickname, !nickname.isEmpty { return nickname }
         if let name = record.name, !name.isEmpty { return name }
         return record.credentials.origin.host ?? "电脑"
     }
+    let cache: OfflineCache
+    var cachedLibrary: HostLibrary?
+    @ObservationIgnored var libraryRequest: Task<HostLibrary, Error>?
+    @ObservationIgnored var libraryUpdated: Date?
+    @ObservationIgnored var libraryRevision = 0
+    @ObservationIgnored var restoredLibrary = false
+    private(set) var hostInfo: [String: String] = [:]
+    @ObservationIgnored private var hostUpdated: Date?
+    @ObservationIgnored private var hostRequest: Task<[String: String], Error>?
+    private(set) var agents: [ProjectAgent]?
     private(set) var modern = false
+    private(set) var multiImage = false
     private(set) var chatDelivery = false
+    private(set) var outboxSendNow = false
     private(set) var htmlPreview = false
 
     init(record: PairedHost, store: DeviceStore) {
         self.record = record
+        cache = OfflineCache(record)
         self.store = store
     }
 
+    func discardCache() {
+        libraryRequest?.cancel()
+        hostRequest?.cancel()
+        cachedLibrary = nil
+        Task { await cache.invalidate() }
+    }
+
+    func restoreAgents(_ names: [String]?) {
+        if agents == nil, let names { agents = names.compactMap(ProjectAgent.init(rawValue:)) }
+    }
+
     @discardableResult
-    func refreshHost() async throws -> [String: String] {
+    func refreshHost(force: Bool = false) async throws -> [String: String] {
+        if let hostRequest { return try await hostRequest.value }
+        if !force, let hostUpdated, Date().timeIntervalSince(hostUpdated) < 30 { return hostInfo }
+        let task = Task { try await self.loadHost() }
+        hostRequest = task
+        defer { hostRequest = nil }
+        return try await task.value
+    }
+
+    private func loadHost() async throws -> [String: String] {
         let info: [String: String] = try await request("v1/host")
+        let reported = (info["agent"] ?? "").split(separator: "·").map { $0.trimmingCharacters(in: .whitespaces) }
+        let known = ProjectAgent.allCases.filter { reported.contains($0.rawValue) }
+        agents = known.isEmpty ? [.codex] : known
         modern = info["mobileProtocol"] == "2"
+        multiImage = info["multiImage"] == "1"
         chatDelivery = info["chatDelivery"] == "1"
+        outboxSendNow = info["outboxSendNow"] == "1"
         htmlPreview = info["htmlPreview"] == "1"
         try store?.update(self, name: info["name"], os: info["os"])
+        hostInfo = info
+        hostUpdated = Date()
         return info
+    }
+
+    func registerPush(_ token: String) async throws {
+        let _: Bool = try await request("v1/push", ["token": token])
+        try store?.update(self, name: nil, os: nil, pushRegistered: !token.isEmpty)
     }
 
     func request<T: Decodable>(_ path: String, _ body: [String: Any]? = nil) async throws -> T {
@@ -230,5 +325,5 @@ struct PairedHost: Codable {
         }
     }
 
-    private var isPaired: Bool { store?.devices.contains { $0 === self } == true }
+    var isPaired: Bool { store?.devices.contains { $0 === self } == true }
 }

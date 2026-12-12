@@ -12,7 +12,7 @@ let deviceId = "";
 let chatDelivery = false;
 async function api(path, data, signal) {
   const res = await fetch(path, data === undefined ? {signal} : {
-    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(data), signal
+    method: "POST", headers: {"Content-Type":"application/json", "X-Orbit-Permissions":"1"}, body: JSON.stringify(data), signal
   });
   const result = await res.json();
   if (!res.ok) throw Object.assign(new Error(result.error || "请求失败"), {status:res.status, code:result.code});
@@ -82,7 +82,7 @@ function displayWriter(view) {
   el("take").disabled = !view.waitUntil && (view.working || state === "opening" || state === "occupied");
   el("release").disabled = view.working || state === "busy";
   el("send").disabled = view.working || view.loadingImage || (state === "busy" && !chatDelivery);
-  el("steer").hidden = !chatDelivery || state !== "busy";
+  el("steer").hidden = !chatDelivery || view.writer.serialDelivery || state !== "busy";
   el("steer").disabled = view.working || !!view.pending || view.loadingImage;
   el("media-controls").hidden = !chatDelivery;
   el("picture").disabled = view.working || !!view.pending;
@@ -91,6 +91,25 @@ function displayWriter(view) {
   if (picture) el("preview").src = "data:" + picture.mimeType + ";base64," + picture.data;
   else el("preview").removeAttribute?.("src");
   el("remove-picture").hidden = !picture || !!view.pending;
+  const approvals = el("tool-permissions");
+  approvals.replaceChildren();
+  for (const item of view.writer.permissions || []) {
+    const group = document.createElement("fieldset");
+    group.append(node("legend", "待批准 · " + item.title));
+    if (item.detail) group.append(node("pre", item.detail));
+    const choices = [...item.options];
+    if (!choices.some(choice => choice.kind.startsWith("reject"))) {
+      choices.push({name:"取消这项操作", optionId:""});
+    }
+    for (const choice of choices) {
+      const button = node("button", choice.name);
+      button.type = "button";
+      button.disabled = view.working;
+      button.onclick = () => writeAction("permission", {id:item.id, optionId:choice.optionId});
+      group.append(button);
+    }
+    approvals.append(group);
+  }
   const list = el("outbox");
   list.replaceChildren();
   for (const item of view.writer?.outbox || []) {
@@ -170,6 +189,7 @@ async function writeAction(action, extra = {}) {
       stopWaiting(view, "");
       view.writer = result;
     }
+    if (action === "permission") view.writer.permissions = view.writer.permissions?.filter(p => p.id !== extra.id);
     if (action === "release") view.writer = {state:"available"};
     if (action === "prompts") {
       el("question").value = "";

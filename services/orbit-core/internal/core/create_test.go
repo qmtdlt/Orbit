@@ -9,12 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
 )
 
 type newArchive struct {
 	Archive
-	calls int
+	calls  int
+	writer *defaultsWriter
 }
 
 func (a *newArchive) NewWriter(_ context.Context, project string) (string, history.Writer, error) {
@@ -22,7 +24,8 @@ func (a *newArchive) NewWriter(_ context.Context, project string) (string, histo
 	if project != "project" {
 		return "", nil, history.ErrMissingProject
 	}
-	return "new-id", &stubWriter{done: make(chan struct{})}, nil
+	a.writer = &defaultsWriter{stubWriter: stubWriter{done: make(chan struct{})}}
+	return "new-id", a.writer, nil
 }
 
 func TestCreateSessionPermissionAndRetry(t *testing.T) {
@@ -37,7 +40,7 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 		t.Fatal("pair")
 	}
 	post := func(project, token string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", origin+"/v1/projects/"+project+"/sessions", strings.NewReader(`{"requestId":"repeat-create-1234"}`))
+		r := httptest.NewRequest("POST", origin+"/v1/projects/"+project+"/sessions", strings.NewReader(`{"requestId":"repeat-create-1234","model":"Pro","reasoning_effort":"high"}`))
 		r.Header.Set("Origin", origin)
 		r.AddCookie(&http.Cookie{Name: cookieName, Value: token})
 		w := httptest.NewRecorder()
@@ -64,9 +67,29 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	if post("different", token).Code != 409 {
 		t.Fatal("request id reused across projects")
 	}
+	if strings.Join(a.writer.applied, ",") != "model=Pro,reasoning_effort=high" {
+		t.Fatalf("settings before first message: %v", a.writer.applied)
+	}
 	s.writeMu.Lock()
 	session := s.writers[row.ID]
 	s.stopWriter(row.ID, session)
 	s.writeMu.Unlock()
 	<-session.closed
+}
+
+type defaultsWriter struct {
+	stubWriter
+	applied []string
+}
+
+func (v *defaultsWriter) Snapshot() (acp.Live, <-chan struct{}) {
+	choices := []acp.Option{{ID: "model", Choices: []acp.Choice{{Value: "Pro"}}}}
+	if len(v.applied) > 0 {
+		choices = append(choices, acp.Option{ID: "reasoning_effort", Choices: []acp.Choice{{Value: "high"}}})
+	}
+	return acp.Live{Options: choices}, nil
+}
+func (v *defaultsWriter) Configure(id, value string) error {
+	v.applied = append(v.applied, id+"="+value)
+	return nil
 }

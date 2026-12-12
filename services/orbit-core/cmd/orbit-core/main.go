@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -25,12 +26,33 @@ func main() {
 	port := flag.Int("port", 47821, "loopback mobile backend port")
 	admin := flag.Int("admin-port", 47822, "separate PC-only pairing port")
 	state := flag.String("state", filepath.Join(dir, "Orbit", "paired-devices.json"), "paired device store")
+	agy := flag.String("antigravity", "auto", "agy executable path, auto to discover, or off")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		log.Fatal("supply the ACP adapter executable and arguments after --")
 	}
 	host := fmt.Sprintf("127.0.0.1:%d", *admin)
-	s, err := core.New(&history.Reader{Command: flag.Args()}, *state, *public, host)
+	primary := &history.Reader{Command: flag.Args()}
+	var archive core.Archive = primary
+	if *agy != "off" {
+		path := *agy
+		if path == "auto" {
+			path, _ = exec.LookPath("agy")
+			if path == "" {
+				home, _ := os.UserHomeDir()
+				path, _ = exec.LookPath(filepath.Join(home, ".local", "bin", "agy"))
+			}
+		}
+		if path != "" {
+			resolved, err := exec.LookPath(path)
+			if err != nil {
+				log.Fatal(err)
+			}
+			archive = history.NewAgents(primary, resolved)
+			log.Print("Orbit Core: Antigravity ACP enabled")
+		}
+	}
+	s, err := core.New(archive, *state, *public, host)
 	if err != nil {
 		log.Fatal(err)
 	}

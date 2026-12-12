@@ -1,13 +1,9 @@
 import SwiftUI
 import WebKit
 
-struct ProjectHTML: Identifiable {
-    let path: String
-    var id: String { path }
-    var name: String { (path as NSString).lastPathComponent }
-
-    init?(link: URL) {
-        guard let parts = URLComponents(url: link, resolvingAgainstBaseURL: false) else { return nil }
+extension URL {
+    var localReplyPath: String? {
+        guard let parts = URLComponents(url: self, resolvingAgainstBaseURL: false) else { return nil }
         let scheme = parts.scheme?.lowercased()
         var path = parts.path.replacingOccurrences(of: "\\", with: "/")
         if let drive = parts.scheme, drive.count == 1, path.hasPrefix("/") {
@@ -19,7 +15,17 @@ struct ProjectHTML: Identifiable {
               !path.hasPrefix("//") else { return nil }
         if path.range(of: #"^/[A-Za-z]:/"#, options: .regularExpression) != nil { path.removeFirst() }
         path = path.replacingOccurrences(of: #":\d+(?::\d+)?$"#, with: "", options: .regularExpression)
-        guard ["htm", "html"].contains((path as NSString).pathExtension.lowercased()) else { return nil }
+        return path
+    }
+}
+
+struct ProjectHTML: Identifiable {
+    let path: String
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+
+    init?(link: URL) {
+        guard let path = link.localReplyPath, ["htm", "html"].contains((path as NSString).pathExtension.lowercased()) else { return nil }
         self.path = path
     }
 

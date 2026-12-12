@@ -14,6 +14,7 @@ import (
 	"time"
 )
 
+var ErrSessionUnavailable = errors.New("session was removed or archived")
 var ErrInvalidCursor = errors.New("invalid session read cursor")
 var ErrActiveWriter = errors.New("session has an active writer")
 
@@ -30,14 +31,15 @@ type frame struct {
 }
 
 type Client struct {
-	cmd       *exec.Cmd
-	in        io.WriteCloser
-	out       io.ReadCloser
-	writer    *json.Encoder
-	writeMu   sync.Mutex
-	reader    *bufio.Scanner
-	next      int
-	stopClose func() bool
+	permissions permissions
+	cmd         *exec.Cmd
+	in          io.WriteCloser
+	out         io.ReadCloser
+	writer      *json.Encoder
+	writeMu     sync.Mutex
+	reader      *bufio.Scanner
+	next        int
+	stopClose   func() bool
 }
 
 func Start(ctx context.Context, argv []string) (*Client, error) {
@@ -98,29 +100,42 @@ func (c *Client) write(v any) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.writer.Encode(v) != nil {
-		return errors.New("stdio write failed")
+		return ProtocolError("stdio write failed")
 	}
 	return nil
 }
 func (c *Client) request(method string, params any) error {
 	return c.write(map[string]any{"jsonrpc": "2.0", "id": c.next, "method": method, "params": params})
 }
+
+// ProtocolError contains fixed local diagnostics, never adapter response text.
+type ProtocolError string
+
+func (e ProtocolError) Error() string { return string(e) }
+
+type RPCError int
+
+func (e RPCError) Error() string { return fmt.Sprintf("RPC error %d", int(e)) }
+
 func (c *Client) decode(f frame, result any) error {
 	if string(f.ID) != strconv.Itoa(c.next) {
-		return errors.New("unexpected response id")
+		return ProtocolError("unexpected response id")
 	}
 	if f.Error != nil {
-		var detail struct{ Reason string }
-		if f.Error.Code == -32600 && json.Unmarshal(f.Error.Data, &detail) == nil && detail.Reason == "thread_active_writer" {
+		var detail struct{ Reason, SessionID string }
+		_ = json.Unmarshal(f.Error.Data, &detail)
+		switch {
+		case f.Error.Code == -32002 && detail.SessionID != "", f.Error.Code == -32600 && detail.Reason == "archived":
+			return ErrSessionUnavailable
+		case f.Error.Code == -32600 && detail.Reason == "thread_active_writer":
 			return ErrActiveWriter
-		}
-		if f.Error.Code == -32602 && json.Unmarshal(f.Error.Data, &detail) == nil && detail.Reason == "invalid_cursor" {
+		case f.Error.Code == -32602 && detail.Reason == "invalid_cursor":
 			return ErrInvalidCursor
 		}
-		return fmt.Errorf("RPC error %d", f.Error.Code)
+		return RPCError(f.Error.Code)
 	}
 	if len(f.Result) == 0 || f.Result[0] != '{' || json.Unmarshal(f.Result, result) != nil {
-		return errors.New("invalid result")
+		return ProtocolError("invalid result")
 	}
 	return nil
 }
@@ -129,12 +144,18 @@ func (c *Client) nextResponse(notify func(string, json.RawMessage)) (frame, erro
 	for c.reader.Scan() {
 		var f frame
 		if json.Unmarshal(c.reader.Bytes(), &f) != nil || f.Version != "2.0" {
-			return frame{}, errors.New("invalid JSON-RPC frame")
+			return frame{}, ProtocolError("invalid JSON-RPC frame")
 		}
 		if f.Method == "" {
 			return f, nil
 		}
 		if len(f.ID) == 0 {
+			if f.Method == "$/cancel_request" {
+				if err := c.cancelPermission(f.Params); err != nil {
+					return frame{}, err
+				}
+				continue
+			}
 			if notify != nil {
 				notify(f.Method, f.Params)
 			}
@@ -142,6 +163,9 @@ func (c *Client) nextResponse(notify func(string, json.RawMessage)) (frame, erro
 		}
 		reply := map[string]any{"jsonrpc": "2.0", "id": f.ID}
 		if f.Method == "session/request_permission" {
+			if c.queuePermission(f) {
+				continue
+			}
 			reply["result"] = map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}
 		} else {
 			reply["error"] = map[string]any{"code": -32601, "message": "Client method not supported"}
@@ -151,7 +175,7 @@ func (c *Client) nextResponse(notify func(string, json.RawMessage)) (frame, erro
 		}
 	}
 	if c.reader.Err() != nil {
-		return frame{}, errors.New("stdio read failed or frame exceeded 32 MiB")
+		return frame{}, ProtocolError("stdio read failed or frame exceeded 32 MiB")
 	}
-	return frame{}, errors.New("agent closed stdout before response")
+	return frame{}, ProtocolError("agent closed stdout before response")
 }

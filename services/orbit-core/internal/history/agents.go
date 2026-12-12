@@ -1,0 +1,184 @@
+// Agents preserves existing Codex IDs and gives Antigravity its own project and
+// session IDs. Older mobile clients can select an agent through the project list.
+package history
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
+)
+
+const agyPrefix = "agy-"
+
+type Agents struct {
+	primary, agy *Reader
+	mu           sync.Mutex
+	active       map[string]*agySession
+}
+
+func NewAgents(primary *Reader, executable string) *Agents {
+	return &Agents{primary: primary, agy: &Reader{Command: []string{executable, "acp"}, antigravity: true}, active: make(map[string]*agySession)}
+}
+func (a *Agents) SetProjects(store *ProjectStore) { a.primary.Projects = store; a.agy.Projects = store }
+func (a *Agents) SetMedia(store media.Store)      { a.primary.Media = store; a.agy.Media = store }
+
+func (a *Agents) antigravityCatalog(ctx context.Context) (*Catalog, error) {
+	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return a.agy.Catalog(bounded)
+}
+
+func (a *Agents) Catalog(ctx context.Context) (*Catalog, error) {
+	// Run independent adapters concurrently. An unavailable provider must not hide
+	// the other provider's projects.
+	type result struct {
+		cat *Catalog
+		err error
+	}
+	ag := make(chan result, 1)
+	go func() {
+		cat, err := a.antigravityCatalog(ctx)
+		ag <- result{cat, err}
+	}()
+	primary, err := a.primary.Catalog(ctx)
+	other := <-ag
+	if other.err != nil && err != nil {
+		return nil, errors.Join(err, other.err)
+	}
+	if other.err != nil {
+		return primary, nil
+	}
+	out := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
+	if primary != nil {
+		out.Projects = append(out.Projects, primary.Projects...)
+		for id, s := range primary.Sessions {
+			out.Sessions[id] = s
+		}
+	}
+	for _, p := range other.cat.Projects {
+		p.ID = agyPrefix + p.ID
+		p.Name += " · Antigravity"
+		out.Projects = append(out.Projects, p)
+	}
+	for _, s := range other.cat.Sessions {
+		s.ID = agyPrefix + s.ID
+		s.Project = agyPrefix + s.Project
+		out.Sessions[s.ID] = s
+	}
+	sort.Slice(out.Projects, func(i, j int) bool {
+		l, r := out.Projects[i], out.Projects[j]
+		if l.Path == r.Path {
+			return l.Name < r.Name
+		}
+		return l.Path < r.Path
+	})
+	return out, nil
+}
+func (a *Agents) NewWriter(ctx context.Context, project string) (string, Writer, error) {
+	native, ok := strings.CutPrefix(project, agyPrefix)
+	if !ok {
+		return a.primary.NewWriter(ctx, project)
+	}
+	cat, err := a.antigravityCatalog(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, p := range cat.Projects {
+		if p.ID == native {
+			w, err := a.openSession(ctx, "", p.Path)
+			if err != nil {
+				return "", nil, err
+			}
+			a.retain(w)
+			a.agy.invalidateCatalog()
+			return agyPrefix + w.id, w, nil
+		}
+	}
+	return "", nil, ErrMissingProject
+}
+func (a *Agents) HasSession(ctx context.Context, id string) (bool, error) {
+	if native, ok := strings.CutPrefix(id, agyPrefix); ok {
+		return a.agy.HasSession(ctx, native)
+	}
+	return a.primary.HasSession(ctx, id)
+}
+func (a *Agents) restore(ctx context.Context, id string) (*agySession, error) {
+	cat, err := a.agy.catalogForSession(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	row, ok := cat.Sessions[id]
+	if !ok {
+		return nil, ErrMissingSession
+	}
+	for _, p := range cat.Projects {
+		if p.ID == row.Project {
+			return a.openSession(ctx, id, p.Path)
+		}
+	}
+	return nil, ErrMissingProject
+}
+func (a *Agents) retain(w *agySession) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w.release = func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.active[w.id] == w {
+			delete(a.active, w.id)
+		}
+	}
+	w.client.BindPermissionSession(w.id, func() { w.mu.Lock(); defer w.mu.Unlock(); w.signal() })
+	a.active[w.id] = w
+}
+func (a *Agents) OpenWriter(ctx context.Context, id string) (Writer, error) {
+	native, ok := strings.CutPrefix(id, agyPrefix)
+	if !ok {
+		return a.primary.OpenWriter(ctx, id)
+	}
+	w, err := a.restore(ctx, native)
+	if err != nil {
+		return nil, err
+	}
+	a.retain(w)
+	return w, nil
+}
+func (a *Agents) Follow(ctx context.Context, id, cursor string) (Batch, error) {
+	native, ok := strings.CutPrefix(id, agyPrefix)
+	if !ok {
+		return a.primary.Follow(ctx, id, cursor)
+	}
+	a.mu.Lock()
+	w := a.active[native]
+	a.mu.Unlock()
+	if w == nil {
+		var err error
+		w, err = a.restore(ctx, native)
+		if err != nil {
+			return Batch{}, err
+		}
+		defer w.Close()
+	}
+	return w.batch(cursor)
+}
+func (a *Agents) Read(ctx context.Context, id string) ([]Message, error) {
+	if !strings.HasPrefix(id, agyPrefix) {
+		return a.primary.Read(ctx, id)
+	}
+	b, err := a.Follow(ctx, id, "")
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]Message, 0, len(b.Changes))
+	for _, c := range b.Changes {
+		rows = append(rows, c.Message)
+	}
+	return rows, nil
+}
+
+func (a *Agents) AntigravityExecutable() string { return a.agy.Command[0] }

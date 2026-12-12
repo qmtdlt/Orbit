@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,21 +31,26 @@ const cookieName = "__Host-orbit-device"
 type Archive interface {
 	NewWriter(context.Context, string) (string, history.Writer, error)
 	Catalog(context.Context) (*history.Catalog, error)
+	HasSession(context.Context, string) (bool, error)
 	Read(context.Context, string) ([]history.Message, error)
 	Follow(context.Context, string, string) (history.Batch, error)
 	OpenWriter(context.Context, string) (history.Writer, error)
 }
 type Server struct {
-	media     media.Store
-	outboxDir string
-	archive   Archive
-	p         *pairs
-	public    string
-	adminHost string
-	slots     chan struct{}
-	writeMu   sync.Mutex
-	writers   map[string]*writeSession
-	creates   map[string]*creation
+	usageSlots   chan struct{}
+	projects     *history.ProjectStore
+	push         *pushProvider
+	media        media.Store
+	outboxDir    string
+	archive      Archive
+	p            *pairs
+	public       string
+	adminHost    string
+	slots        chan struct{}
+	catalogSlots chan struct{}
+	writeMu      sync.Mutex
+	writers      map[string]*writeSession
+	creates      map[string]*creation
 }
 
 func New(archive Archive, stateFile, public, adminHost string) (*Server, error) {
@@ -57,11 +63,24 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 		return nil, err
 	}
 	dir := filepath.Dir(stateFile)
+	projects, err := history.LoadProjectStore(filepath.Join(dir, "projects.json"))
+	if err != nil {
+		return nil, err
+	}
 	images := media.Store(filepath.Join(dir, "chat-images"))
+	if dual, ok := archive.(*history.Agents); ok {
+		dual.SetMedia(images)
+		dual.SetProjects(projects)
+	}
 	if r, ok := archive.(*history.Reader); ok {
 		r.Media = images
+		r.Projects = projects
 	}
-	return &Server{media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
+	push, err := loadPushProvider()
+	if err != nil {
+		return nil, err
+	}
+	return &Server{usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
 }
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -206,9 +225,21 @@ func (s *Server) Public() http.Handler {
 		if d.CanPrompt {
 			mode = "prompt"
 		}
-		send(w, 200, map[string]string{"name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": "Codex", "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
+		push := "0"
+		if s.push != nil {
+			push = "1"
+		}
+		agent := "Codex"
+		if _, ok := s.archive.(*history.Agents); ok {
+			agent = "Codex · Antigravity"
+		}
+		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "outboxSendNow": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
 	})
+	api.HandleFunc("POST /v1/push", s.registerPush)
+	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)
 	api.HandleFunc("GET /v1/conversations", s.library)
+	api.HandleFunc("POST /v1/folders", s.browseFolders)
+	api.HandleFunc("POST /v1/projects", s.addProject)
 	api.HandleFunc("GET /v1/projects", s.library)
 	api.HandleFunc("POST /v1/projects/{id}/html-preview", s.htmlPreview)
 	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
@@ -218,6 +249,8 @@ func (s *Server) Public() http.Handler {
 	api.HandleFunc("POST /v1/sessions/{sid}/takeover", s.takeover)
 	api.HandleFunc("POST /v1/sessions/{sid}/prompts", s.prompt)
 	api.HandleFunc("POST /v1/sessions/{sid}/outbox", s.editOutbox)
+	api.HandleFunc("POST /v1/sessions/{sid}/reply-image", s.replyImage)
+	api.HandleFunc("POST /v1/sessions/{sid}/stop", s.stopTurn)
 	api.HandleFunc("GET /v1/sessions/{sid}/images/{image}", func(w http.ResponseWriter, r *http.Request) {
 		data, err := s.media.Read(r.PathValue("sid"), r.PathValue("image"))
 		if err != nil {
@@ -228,38 +261,43 @@ func (s *Server) Public() http.Handler {
 		w.Write(data)
 	})
 	api.HandleFunc("POST /v1/sessions/{sid}/live", s.live)
+	api.HandleFunc("POST /v1/sessions/{sid}/permission", s.permissionDecision)
 	api.HandleFunc("POST /v1/sessions/{sid}/config", s.configure)
 	api.HandleFunc("POST /v1/sessions/{sid}/release", s.release)
-	m.Handle("/v1/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("/v1/", requestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)
 		if err != nil || !s.p.valid(c.Value) {
 			problem(w, 401, "请先配对这台设备")
 			return
 		}
 		api.ServeHTTP(w, r)
-	}))
+	})))
 	return secure(m, s.public, "")
 }
 func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 	defer cancel()
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
-		problem(w, 503, "Core 正在读取其他会话，请稍后重试")
+	id := r.PathValue("sid")
+	slots := s.catalogSlots
+	if id != "" {
+		slots = s.slots
+	}
+	if !waitForSlot(ctx, slots, w) {
 		return
 	}
-	cat, err := s.archive.Catalog(ctx)
-	if err != nil {
-		problem(w, 502, "Codex 项目读取失败，请检查本机适配器和登录状态")
-		return
-	}
-	if id := r.PathValue("sid"); id != "" {
+	defer func() { <-slots }()
+	if id != "" {
 		fresh, empty := s.newSessionState(id)
-		if _, ok := cat.Sessions[id]; !ok && !fresh {
-			problem(w, 404, "找不到该会话")
-			return
+		if !fresh {
+			known, err := s.archive.HasSession(ctx, id)
+			if err != nil {
+				archiveProblem(w, ctx, "session_lookup", err, "会话目录读取失败")
+				return
+			}
+			if !known {
+				problem(w, 404, "找不到该会话")
+				return
+			}
 		}
 		if r.Method == http.MethodPost {
 			var request struct{ Cursor string }
@@ -268,11 +306,12 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			}
 			batch := history.Batch{Reset: true, Changes: []history.Change{}}
 			if !empty {
+				var err error
 				batch, err = s.archive.Follow(ctx, id, request.Cursor)
-			}
-			if err != nil {
-				problem(w, 502, "Codex 消息同步失败")
-				return
+				if err != nil {
+					archiveProblem(w, ctx, "history_sync", err, "消息同步失败")
+					return
+				}
 			}
 			// A device may have been revoked while the adapter was reading.
 			device, _ := r.Cookie(cookieName)
@@ -289,10 +328,15 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs, err := s.archive.Read(ctx, id)
 		if err != nil {
-			problem(w, 502, "Codex 历史读取失败或超出读取上限")
+			archiveProblem(w, ctx, "history_read", err, "历史读取失败或超出读取上限")
 			return
 		}
 		send(w, 200, msgs)
+		return
+	}
+	cat, err := s.archive.Catalog(ctx)
+	if err != nil {
+		archiveProblem(w, ctx, "catalog", err, "项目读取失败，请检查本机适配器和登录状态")
 		return
 	}
 	if r.URL.Path == "/v1/conversations" {
@@ -311,7 +355,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rows = s.includeNewRows(rows, id, cat)
-		if len(rows) == 0 {
+		if len(rows) == 0 && !slices.ContainsFunc(cat.Projects, func(p history.Project) bool { return p.ID == id }) {
 			problem(w, 404, "找不到该项目")
 			return
 		}

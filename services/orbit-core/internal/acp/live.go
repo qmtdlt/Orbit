@@ -9,8 +9,9 @@ import (
 // Normalize ACP select and boolean options to mobile choices. Keep the wire
 // type so setting Fast Mode uses the representation this adapter advertised.
 type Choice struct {
-	Value string `json:"value"`
-	Name  string `json:"name"`
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 type Option struct {
 	booleanWire bool
@@ -23,28 +24,42 @@ type Activity struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Status string `json:"status"`
+	Kind   string `json:"kind,omitempty"`
 }
 type Live struct {
-	Epoch    uint64     `json:"epoch"`
-	Append   bool       `json:"append,omitempty"`
-	Activity []Activity `json:"activity,omitempty"`
-	Version  uint64     `json:"version"`
-	Phase    string     `json:"phase"`
-	ID       string     `json:"messageId,omitempty"`
-	Text     string     `json:"text,omitempty"`
-	Options  []Option   `json:"options"`
+	Permissions      []Permission `json:"permissions,omitempty"`
+	LatestActivityID string       `json:"latestActivityId,omitempty"`
+	ActiveTurn       uint64       `json:"activeTurn,omitempty"`
+	Epoch            uint64       `json:"epoch"`
+	Append           bool         `json:"append,omitempty"`
+	Activity         []Activity   `json:"activity,omitempty"`
+	Version          uint64       `json:"version"`
+	Phase            string       `json:"phase"`
+	ID               string       `json:"messageId,omitempty"`
+	Text             string       `json:"text,omitempty"`
+	Options          []Option     `json:"options"`
+}
+
+type PromptSuggestion struct {
+	ReplyID string `json:"replyId"`
+	Text    string `json:"text"`
 }
 
 type liveFeed struct {
-	mu        sync.Mutex
-	epoch     uint64
-	version   uint64
-	phase, id string
-	reply     bytes.Buffer
-	overflow  bool
-	activity  []Activity
-	options   []Option
-	changed   chan struct{}
+	suggestion       *PromptSuggestion
+	onCompletion     func()
+	mu               sync.Mutex
+	turn             uint64
+	running          bool
+	epoch            uint64
+	version          uint64
+	phase, id        string
+	reply            bytes.Buffer
+	overflow         bool
+	activity         []Activity
+	latestActivityID string
+	options          []Option
+	changed          chan struct{}
 }
 
 func (l *liveFeed) signal() {
@@ -61,15 +76,25 @@ func (l *liveFeed) setOptions(raw []json.RawMessage) {
 			ID      string `json:"configId"`
 			Type    string
 			Current json.RawMessage `json:"currentValue"`
-			Options []Choice
+			Options []struct {
+				Choice
+				Options []Choice
+			}
 		}
 		if json.Unmarshal(item, &wire) != nil {
 			continue
 		}
-		if wire.ID != "model" && wire.ID != "reasoning_effort" && wire.ID != "fast-mode" {
+		if wire.ID != "mode" && wire.ID != "model" && wire.ID != "reasoning_effort" && wire.ID != "fast-mode" {
 			continue
 		}
-		o := Option{ID: wire.ID, Type: "select", Choices: wire.Options}
+		o := Option{ID: wire.ID, Type: "select"}
+		for _, item := range wire.Options {
+			if item.Value != "" {
+				o.Choices = append(o.Choices, item.Choice)
+			} else {
+				o.Choices = append(o.Choices, item.Options...)
+			}
+		}
 		switch wire.Type {
 		case "boolean":
 			var current *bool
@@ -77,7 +102,7 @@ func (l *liveFeed) setOptions(raw []json.RawMessage) {
 				continue
 			}
 			o.booleanWire = true
-			o.Choices = []Choice{{"off", "Off"}, {"on", "On"}}
+			o.Choices = []Choice{{Value: "off", Name: "Off"}, {Value: "on", Name: "On"}}
 			o.Current = "off"
 			if *current {
 				o.Current = "on"
@@ -101,11 +126,19 @@ func (w *Writer) Snapshot() (Live, <-chan struct{}) {
 	l := &w.live
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return Live{Epoch: l.epoch, Version: l.version, Phase: l.phase, ID: l.id, Text: l.reply.String(), Options: l.options, Activity: append([]Activity(nil), l.activity...)}, l.changed
+	var activeTurn uint64
+	if l.running {
+		activeTurn = l.turn
+	}
+	var permissions []Permission
+	if w.client != nil {
+		permissions = w.PendingPermissions()
+	}
+	return Live{Permissions: permissions, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version, Phase: l.phase, ID: l.id, Text: l.reply.String(), Options: l.options, Activity: append([]Activity(nil), l.activity...), LatestActivityID: l.latestActivityID}, l.changed
 }
 
 // Keep only the tool's public presentation fields for the current turn.
-func (l *liveFeed) tool(id, title, status string) {
+func (l *liveFeed) tool(id, title, status, kind string) {
 	if id == "" {
 		return
 	}
@@ -119,6 +152,10 @@ func (l *liveFeed) tool(id, title, status string) {
 			if status != "" {
 				l.activity[i].Status = status
 			}
+			if kind != "" {
+				l.activity[i].Kind = kind
+			}
+			l.latestActivityID = id
 			l.signal()
 			return
 		}
@@ -126,10 +163,11 @@ func (l *liveFeed) tool(id, title, status string) {
 	if title == "" {
 		return
 	}
-	if len(l.activity) >= 12 {
+	if len(l.activity) >= 128 {
 		l.activity = l.activity[1:]
 	}
-	l.activity = append(l.activity, Activity{id, shortTitle(title), status})
+	l.activity = append(l.activity, Activity{ID: id, Title: shortTitle(title), Status: status, Kind: kind})
+	l.latestActivityID = id
 	l.signal()
 }
 
@@ -146,23 +184,35 @@ func (l *liveFeed) event(kind, state, id string, content json.RawMessage) {
 	defer l.mu.Unlock()
 	switch kind {
 	case "user_message", "user_message_chunk":
+		l.suggestion = nil
 		if l.phase != "" && l.phase != "idle" {
 			return
 		}
 		l.epoch++
 		l.activity = nil
+		l.latestActivityID = ""
 		l.id, l.phase, l.overflow = "", "working", false
 		l.reply.Reset()
 	case "state_update":
+		wasRunning := l.running
+		l.running = state != "idle"
+		if l.running && !wasRunning {
+			l.suggestion = nil
+			l.turn++
+		}
 		if state == "idle" {
 			l.phase = "idle"
+			if wasRunning && l.onCompletion != nil {
+				go l.onCompletion()
+			}
 		} else if l.phase == "" || l.phase == "idle" {
 			l.epoch++
 			l.activity = nil
+			l.latestActivityID = ""
 			l.id, l.overflow = "", false
 			l.reply.Reset()
 			l.phase = "working"
-		} else {
+		} else if wasRunning {
 			return
 		}
 	case "agent_thought", "agent_thought_chunk":
@@ -224,4 +274,34 @@ func (w *Writer) Configure(id, value string) error {
 		w.live.setOptions(result.ConfigOptions)
 	}
 	return err
+}
+
+// Installed after resume replay, before the writer accepts mobile prompts.
+func (w *Writer) OnCompletion(callback func()) {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	w.live.onCompletion = callback
+}
+
+func (w *Writer) Suggestion() *PromptSuggestion {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	if w.live.phase != "idle" || w.live.suggestion == nil || w.live.suggestion.ReplyID != w.live.id {
+		return nil
+	}
+	return w.live.suggestion
+}
+
+func (l *liveFeed) setSuggestion(text string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if text == "" || l.id == "" {
+		if l.suggestion == nil {
+			return
+		}
+		l.suggestion = nil
+	} else {
+		l.suggestion = &PromptSuggestion{ReplyID: l.id, Text: text}
+	}
+	l.signal()
 }

@@ -28,6 +28,7 @@ def port():
 def start_host(temp, stack, binary, tls, platform=None):
     project = temp / "Orbit"
     project.mkdir()
+    (project / "生成 预览.png").write_bytes((ios / "Orbit/Assets.xcassets/AppIcon.appiconset/orbit.png").read_bytes())
     (project / "预览 game.html").write_text('''<!doctype html><meta name="viewport" content="width=device-width">
         <button onclick="this.textContent='Game running'">Start game</button>''', encoding="utf-8")
     if platform:
@@ -102,7 +103,7 @@ def main(temp, stack):
     sim = subprocess.check_output(device, text=True).strip()
     stack.callback(run, ["xcrun","simctl","delete",sim])
     run(["xcrun","simctl","bootstatus",sim,"-b"])
-    run(["xcrun", "simctl", "addmedia", sim, ios/"Orbit/Assets.xcassets/AppIcon.appiconset/orbit.png"])
+    run(["xcrun", "simctl", "addmedia", sim, ios/"Orbit/Assets.xcassets/AppIcon.appiconset/orbit.png", ios/"Orbit/Assets.xcassets/OrbitMark.imageset/mark.png"])
     run(["xcrun","simctl","keychain",sim,"add-root-cert",cert])
     run(["xcodebuild","-project",ios/"Orbit.xcodeproj","-scheme","Orbit","-derivedDataPath",temp/"Build","-destination",f"id={sim}","-quiet","build-for-testing"])
     invites = {"TEST_RUNNER_" + key: api("/invite", {})["link"] for key, api in hosts.items()}

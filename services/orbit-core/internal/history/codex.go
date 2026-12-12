@@ -3,14 +3,15 @@ package history
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
@@ -40,13 +41,16 @@ type Message struct {
 }
 
 type Reader struct {
-	Media   media.Store
-	Command []string
-	mu      sync.Mutex
-	catalog *Catalog
-	expires time.Time
-	idleMu  sync.Mutex
-	idle    *readAdapter
+	Projects        *ProjectStore
+	projectRevision uint64
+	antigravity     bool
+	Media           media.Store
+	Command         []string
+	mu              sync.Mutex
+	catalog         atomic.Pointer[Catalog]
+	expires         time.Time
+	idleMu          sync.Mutex
+	idle            *readAdapter
 }
 
 type Writer interface {
@@ -60,6 +64,8 @@ var ErrMissingSession = errors.New("session missing from catalog")
 
 var ErrMissingProject = errors.New("project missing from catalog")
 
+var ErrHistoryLimit = errors.New("history exceeds replay limit")
+
 func (r *Reader) NewWriter(ctx context.Context, projectID string) (string, Writer, error) {
 	cat, err := r.Catalog(ctx)
 	if err != nil {
@@ -69,7 +75,7 @@ func (r *Reader) NewWriter(ctx context.Context, projectID string) (string, Write
 		if project.ID != projectID {
 			continue
 		}
-		c, err := r.open(ctx)
+		c, err := r.openAdapter(ctx, true)
 		if err != nil {
 			return "", nil, err
 		}
@@ -90,8 +96,28 @@ func (r *Reader) invalidateCatalog() {
 	r.mu.Unlock()
 }
 
+// A successful listing publishes an immutable snapshot. A follow request for a
+// listed session need not wait for another request to finish refreshing it.
+func (r *Reader) catalogForSession(ctx context.Context, id string) (*Catalog, error) {
+	if cat := r.catalog.Load(); cat != nil {
+		if _, ok := cat.Sessions[id]; ok {
+			return cat, nil
+		}
+	}
+	return r.Catalog(ctx)
+}
+
+func (r *Reader) HasSession(ctx context.Context, id string) (bool, error) {
+	cat, err := r.catalogForSession(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	_, ok := cat.Sessions[id]
+	return ok, nil
+}
+
 func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {
-	cat, err := r.Catalog(ctx)
+	cat, err := r.catalogForSession(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +135,7 @@ func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {
 	}
 	for _, project := range cat.Projects {
 		if project.ID == session.Project {
-			c, err := r.open(ctx)
+			c, err := r.openAdapter(ctx, true)
 			if err != nil {
 				return nil, err
 			}
@@ -125,9 +151,30 @@ func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {
 }
 
 func (r *Reader) open(ctx context.Context) (*acp.Client, error) {
+	return r.openAdapter(ctx, false)
+}
+
+func (r *Reader) openAdapter(ctx context.Context, promptSuggestions bool) (*acp.Client, error) {
 	c, err := acp.Start(ctx, r.Command)
 	if err != nil {
 		return nil, err
+	}
+	if r.antigravity {
+		var hello struct {
+			Protocol int `json:"protocolVersion"`
+			Caps     struct {
+				Load bool `json:"loadSession"`
+			} `json:"agentCapabilities"`
+		}
+		err = c.Call("initialize", map[string]any{"protocolVersion": 1, "clientInfo": map[string]string{"name": "orbit-core", "version": "1"}, "clientCapabilities": struct{}{}}, &hello, nil)
+		if err == nil && (hello.Protocol != 1 || !hello.Caps.Load) {
+			err = errors.New("Antigravity requires ACP v1 session/load")
+		}
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		return c, nil
 	}
 	var hello struct {
 		Protocol int `json:"protocolVersion"`
@@ -137,6 +184,10 @@ func (r *Reader) open(ctx context.Context) (*acp.Client, error) {
 		Caps struct{ Session json.RawMessage } `json:"capabilities"`
 	}
 	caps := map[string]any{"session": map[string]any{"cursors": struct{}{}}}
+	if promptSuggestions {
+		// codex-acp 2.13 enables predicted follow-ups for the Air extension.
+		caps["_meta"] = map[string]any{"jetbrains": map[string]any{"air": struct{}{}}}
+	}
 	err = c.Call("initialize", map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "orbit-core", "version": "0.1.0"}, "capabilities": caps}, &hello, nil)
 	if err == nil && (hello.Protocol != 2 || !hello.Meta.Read.Supported || len(hello.Caps.Session) == 0) {
 		err = errors.New("Codex adapter does not advertise ACP v2 session/read")
@@ -150,8 +201,9 @@ func (r *Reader) open(ctx context.Context) (*acp.Client, error) {
 func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.catalog != nil && time.Now().Before(r.expires) {
-		return r.catalog, nil
+	saved, revision := r.Projects.snapshot()
+	if cat := r.catalog.Load(); cat != nil && revision == r.projectRevision && time.Now().Before(r.expires) {
+		return cat, nil
 	}
 	c, err := r.open(ctx)
 	if err != nil {
@@ -160,24 +212,39 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 	defer c.Close()
 	catalog := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
 	projects := map[string]Project{}
-	hidden := projectlessWorkspaces()
+	var hidden map[string]bool
+	if !r.antigravity {
+		hidden = projectlessWorkspaces()
+	}
+	for id, path := range saved {
+		if strings.HasPrefix(id, agyPrefix) == r.antigravity {
+			p := folderProject(path)
+			projects[p.ID] = p
+			delete(hidden, projectPathKey(path))
+		}
+	}
 	err = c.ListSessions("", func(page []acp.SessionInfo) {
 		for _, row := range page {
 			if _, seen := catalog.Sessions[row.ID]; seen {
 				continue
 			}
-			path := filepath.Clean(row.Cwd)
+			cwd := row.Cwd
+			if r.antigravity {
+				if runtime.GOOS == "windows" && len(cwd) > 3 && cwd[0] == '/' && cwd[2] == ':' {
+					cwd = cwd[1:]
+				}
+				if !filepath.IsAbs(cwd) {
+					continue
+				}
+			}
+			path := filepath.Clean(cwd)
 			canonical := projectPathKey(path)
 			if hidden[canonical] {
 				continue
 			}
-			hash := sha256.Sum256([]byte(canonical))
-			id := fmt.Sprintf("%x", hash[:12])
-			p := projects[id]
-			p.ID = id
-			p.Name = filepath.Base(path)
-			p.Path = path
-			p.Count++
+			p := folderProject(path)
+			id := p.ID
+			p.Count = projects[id].Count + 1
 			projects[id] = p
 			title := strings.TrimSpace(row.Title)
 			if title == "" {
@@ -193,7 +260,8 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 		catalog.Projects = append(catalog.Projects, p)
 	}
 	sort.Slice(catalog.Projects, func(i, j int) bool { return catalog.Projects[i].Path < catalog.Projects[j].Path })
-	r.catalog = catalog
+	r.projectRevision = revision
+	r.catalog.Store(catalog)
 	r.expires = time.Now().Add(30 * time.Second)
 	return catalog, nil
 }
@@ -234,6 +302,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 			Title      string
 			ID         string `json:"messageId"`
 			Content    json.RawMessage
+			RawOutput  json.RawMessage
 		}
 	}
 	if json.Unmarshal(raw, &n) != nil || n.ID != target {
@@ -249,12 +318,19 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 			Type    string
 			Content media.Block
 		}
-		if json.Unmarshal(u.Content, &content) != nil || u.ToolCallID == "" {
+		if u.ToolCallID == "" || (len(u.Content) != 0 && json.Unmarshal(u.Content, &content) != nil) {
 			return
 		}
 		for _, item := range content {
-			if item.Type == "content" && (item.Content.Type == "image" || (u.Title == "Image generation" && item.Content.Type == "resource_link")) {
+			if item.Type == "content" && (item.Content.Type == "image" || item.Content.Type == "resource_link") {
 				blocks = append(blocks, item.Content)
+			}
+		}
+		// The standard ACP renderer reports saved-path-only output in rawOutput.
+		if len(blocks) == 0 && len(u.RawOutput) != 0 {
+			var output struct{ SavedPath string }
+			if json.Unmarshal(u.RawOutput, &output) == nil && output.SavedPath != "" {
+				blocks = append(blocks, media.Block{Type: "resource_link", URI: output.SavedPath})
 			}
 		}
 		if len(blocks) == 0 {
@@ -269,7 +345,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 	default:
 		return
 	}
-	if len(u.Content) == 0 || u.ID == "" {
+	if (!tool && len(u.Content) == 0) || u.ID == "" {
 		return
 	}
 
@@ -297,17 +373,20 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		case "text":
 			b.WriteString(v.Text)
 		case "resource_link":
-			if tool && t.media != "" {
+			if role == "assistant" && t.media != "" {
 				ref, err := t.media.Generated(target, v.URI)
 				if err == nil {
 					images = append(images, ref)
-				} else {
+				} else if u.Title == "Image generation" {
 					b.WriteString("〔生成的图片仅在电脑上可用〕")
 				}
 			}
 		case "image":
 			if t.media != "" {
 				id, err := t.media.Save(target, v)
+				if err != nil && role == "assistant" && v.URI != "" {
+					id, err = t.media.Generated(target, v.URI)
+				}
 				if err == nil {
 					images = append(images, id)
 					continue
@@ -316,10 +395,13 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 			b.WriteString("〔图片无法预览〕")
 		}
 	}
+	if tool && b.Len() == 0 && len(images) == 0 {
+		return
+	}
 	i, exists := t.positions[u.ID]
 	if !exists {
 		if len(t.messages) >= 50000 {
-			t.err = errors.New("history exceeds message limit")
+			t.err = ErrHistoryLimit
 			return
 		}
 		i = len(t.messages)
@@ -335,11 +417,15 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 	}
 	t.size += b.Len()
 	if t.size > 16<<20 {
-		t.err = errors.New("history exceeds 16 MiB text limit")
+		t.err = ErrHistoryLimit
 		return
 	}
 	msg.Text += b.String()
-	msg.Images = append(msg.Images, images...)
+	for _, id := range images {
+		if role == "user" || !slices.Contains(msg.Images, id) {
+			msg.Images = append(msg.Images, id)
+		}
+	}
 }
 
 func (r *Reader) Read(ctx context.Context, id string) ([]Message, error) {

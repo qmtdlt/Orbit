@@ -28,10 +28,15 @@ type writeSession struct {
 	lastKey, lastHash, receipt string
 }
 type writerStatus struct {
-	Outbox     []queuedMessage `json:"outbox,omitempty"`
-	Delivering string          `json:"delivering,omitempty"`
-	State      string          `json:"state"`
-	Lease      string          `json:"lease,omitempty"`
+	Permissions         []acp.Permission      `json:"permissions,omitempty"`
+	Suggestion          *acp.PromptSuggestion `json:"suggestion,omitempty"`
+	SerialDelivery      bool                  `json:"serialDelivery,omitempty"`
+	Outbox              []queuedMessage       `json:"outbox,omitempty"`
+	Receipts            map[string]string     `json:"receipts"`
+	Delivering          string                `json:"delivering,omitempty"`
+	DeliveringMessageID string                `json:"deliveringMessageId,omitempty"`
+	State               string                `json:"state"`
+	Lease               string                `json:"lease,omitempty"`
 }
 
 func (s *Server) promptPermission(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +102,23 @@ func (s *Server) writerState(id string, d Device) writerStatus {
 	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
 		state = "busy"
 	}
-	return writerStatus{State: state, Lease: v.lease, Outbox: append([]queuedMessage(nil), v.box.Items...), Delivering: v.delivering}
+	receipts := make(map[string]string, len(v.box.Receipts))
+	for _, receipt := range v.box.Receipts {
+		receipts[receipt.ID] = receipt.MessageID
+	}
+	var deliveringID string
+	if source, ok := v.client.(interface{ InFlightMessageID() string }); ok && v.delivering != "" {
+		deliveringID = source.InFlightMessageID()
+	}
+	var suggestion *acp.PromptSuggestion
+	if source, ok := v.client.(interface{ Suggestion() *acp.PromptSuggestion }); ok && state == "ready" {
+		suggestion = source.Suggestion()
+	}
+	var requests []acp.Permission
+	if source, ok := v.client.(permissionWriter); ok {
+		requests = source.PendingPermissions()
+	}
+	return writerStatus{Permissions: requests, Suggestion: suggestion, SerialDelivery: strings.HasPrefix(id, "agy-"), DeliveringMessageID: deliveringID, State: state, Lease: v.lease, Outbox: append([]queuedMessage(nil), v.box.Items...), Delivering: v.delivering, Receipts: receipts}
 }
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (Device, bool) {
 	cookie, err := r.Cookie(cookieName)
@@ -167,11 +188,13 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, history.ErrMissingSession):
 			problem(w, 404, "找不到该会话")
 		default:
-			problem(w, 502, "接手失败，请检查权限和电脑上的 Codex")
+			problem(w, 502, "接手失败，请检查权限和电脑上的代理程序")
 		}
 		return
 	}
 	v.client = client
+	enablePermissionUI(r, v)
+	s.attachNotifications(id, v)
 	s.writeMu.Unlock()
 	go s.watchWriter(id, v)
 	send(w, 200, s.writerState(id, d))
@@ -216,6 +239,7 @@ func (s *Server) owned(w http.ResponseWriter, r *http.Request, lease string) *wr
 		problem(w, 409, "请先点「接着问」，再重试")
 		return nil
 	}
+	enablePermissionUI(r, v)
 	v.lastSeen = time.Now()
 	return v
 }
@@ -242,10 +266,10 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	var b submission
-	if !readBody(w, r, &b, 12<<20) {
+	if !readBody(w, r, &b, 28<<20) {
 		return
 	}
-	if (strings.TrimSpace(b.Text) == "" && b.Image == nil) || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
+	if (strings.TrimSpace(b.Text) == "" && b.Image == nil && len(b.Images) == 0) || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
 		problem(w, 400, "问题为空、过长或缺少发送编号")
 		return
 	}
@@ -253,7 +277,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		s.enqueue(w, r, b)
 		return
 	}
-	if b.Image != nil {
+	if b.Image != nil || len(b.Images) != 0 {
 		problem(w, 400, "发送图片需要指定发送方式")
 		return
 	}

@@ -19,6 +19,7 @@ type previewWriter struct {
 	read       chan struct{}
 	once       sync.Once
 	configured string
+	stopped    uint64
 }
 
 func (v *previewWriter) Snapshot() (acp.Live, <-chan struct{}) {
@@ -27,6 +28,10 @@ func (v *previewWriter) Snapshot() (acp.Live, <-chan struct{}) {
 }
 func (v *previewWriter) Configure(id, value string) error {
 	v.configured = id + "=" + value
+	return nil
+}
+func (v *previewWriter) CancelTurn(_ context.Context, turn uint64) error {
+	v.stopped = turn
 	return nil
 }
 
@@ -60,12 +65,17 @@ func TestConfigAndLiveLease(t *testing.T) {
 	}
 	const live = "/v1/sessions/chat/live"
 	const cfg = "/v1/sessions/chat/config"
+	const stop = "/v1/sessions/chat/stop"
 	for _, tc := range []struct {
 		path, token, body string
 		want              int
 	}{
 		{live, other, `{"lease":"current"}`, 409},
 		{live, token, `{"lease":"expired"}`, 409},
+		{stop, other, `{"lease":"current","turn":3}`, 409},
+		{stop, token, `{"lease":"expired","turn":3}`, 409},
+		{stop, token, `{"lease":"current"}`, 400},
+		{stop, token, `{"lease":"current","turn":3}`, 200},
 		{cfg, token, `{"lease":"current","configId":"mode","value":"other"}`, 400},
 		{cfg, token, `{"lease":"current","configId":"fast-mode","value":"on"}`, 200},
 	} {
@@ -75,6 +85,9 @@ func TestConfigAndLiveLease(t *testing.T) {
 	}
 	if device.configured != "fast-mode=on" {
 		t.Fatal("setting not submitted")
+	}
+	if device.stopped != 3 {
+		t.Fatal("stop did not target the selected turn")
 	}
 	for _, tc := range []struct {
 		body, expected string

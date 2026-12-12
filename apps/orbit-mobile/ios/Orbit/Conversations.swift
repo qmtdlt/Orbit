@@ -1,18 +1,18 @@
 import SwiftUI
 
 struct ConversationLink: Hashable, Identifiable {
-    struct ID: Hashable {
-        let device: UUID
-        let session: String
-    }
+    let id: VisitID
+    var creationFields: [String: String]?
+    var routeID: VisitID?
+    var navigationID: VisitID { routeID ?? id }
     let deviceID: UUID
     let project: Project
     let conversation: Conversation
     let date: Date?
-    var id: ID { ID(device: deviceID, session: conversation.id) }
 
-    init(deviceID: UUID, project: Project, conversation: Conversation) {
-        self.deviceID = deviceID
+    @MainActor init(core: Connection, project: Project, conversation: Conversation) {
+        id = VisitID(host: core.record.originKey, item: conversation.id)
+        deviceID = core.id
         self.project = project
         self.conversation = conversation
         date = (try? Date(conversation.updatedAt, strategy: .iso8601))
@@ -20,106 +20,123 @@ struct ConversationLink: Hashable, Identifiable {
     }
 }
 
-private extension Connection {
-    func conversations() async throws -> [ConversationLink] {
-        let info = try await refreshHost()
-        if info["conversationIndex"] == "1" {
-            struct Index: Decodable {
-                let projects: [Project]
-                let sessions: [Conversation]
-            }
-            let index: Index = try await request("v1/conversations")
-            let projects = Dictionary(index.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            return index.sessions.compactMap { session in
-                guard let projectID = session.projectId, let project = projects[projectID] else { return nil }
-                return ConversationLink(deviceID: id, project: project, conversation: session)
-            }
+struct LibraryIndex: Codable {
+    var projects: [Project]
+    var sessions: [Conversation]
+    var agents: [String]?
+}
+
+struct HostLibrary {
+    let index: LibraryIndex
+    let conversations: [ConversationLink]
+    let sessionsByProject: [String: [Conversation]]
+    var projects: [Project] { index.projects }
+
+    @MainActor init(_ index: LibraryIndex, core: Connection) {
+        self.index = index
+        let byID = Dictionary(index.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        conversations = index.sessions.compactMap { session -> ConversationLink? in
+            guard let id = session.projectId, let project = byID[id] else { return nil }
+            return ConversationLink(core: core, project: project, conversation: session)
+        }.sorted {
+            if $0.date == $1.date { return $0.conversation.id < $1.conversation.id }
+            return ($0.date ?? .distantPast) > ($1.date ?? .distantPast)
         }
-        let projects: [Project] = try await request("v1/projects")
-        var links: [ConversationLink] = []
-        for project in projects {
-            let sessions: [Conversation] = try await request("v1/projects/\(project.id)/sessions")
-            links += sessions.map { ConversationLink(deviceID: id, project: project, conversation: $0) }
-        }
-        return links
+        sessionsByProject = Dictionary(grouping: conversations, by: { $0.project.id }).mapValues { $0.map(\.conversation) }
     }
 }
 
-struct ConversationsView: View {
-    let store: DeviceStore
-    @State private var results: [UUID: [ConversationLink]] = [:]
-    @State private var errors: [UUID: String] = [:]
-    @State private var pending = Set<UUID>()
-    @State private var generation = UUID()
-    @State private var search = ""
-
-    var body: some View {
-        let devices = store.devices
-        let names = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0.name) })
-        let rows = devices.flatMap { results[$0.id] ?? [] }.filter { link in
-            search.isEmpty || [link.conversation.title, link.project.name, names[link.deviceID] ?? ""]
-                .contains { $0.localizedCaseInsensitiveContains(search) }
-        }.sorted { lhs, rhs in
-            if lhs.date != rhs.date { return (lhs.date ?? .distantPast) > (rhs.date ?? .distantPast) }
-            if lhs.deviceID == rhs.deviceID { return lhs.conversation.id < rhs.conversation.id }
-            return lhs.deviceID.uuidString < rhs.deviceID.uuidString
-        }
-
-        List {
-            ForEach(rows) { link in
-                NavigationLink(value: link) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(link.conversation.title).font(.headline).lineLimit(2)
-                        HStack {
-                            Text([names[link.deviceID], link.project.name].compactMap { $0 }.joined(separator: " · "))
-                                .lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            if let date = link.date { Text(date, format: .dateTime.month().day().hour().minute()) }
-                        }.font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 4)
-                }.accessibilityIdentifier("conversation-row")
-            }
-            ForEach(devices) { device in
-                if let error = errors[device.id] {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(device.name).font(.subheadline.bold())
-                        Text(error).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if !pending.isEmpty { ProgressView("正在读取对话") }
-            if !errors.isEmpty { Button("重新加载") { Task { await load() } } }
-        }
-        .overlay {
-            if rows.isEmpty && pending.isEmpty && errors.isEmpty {
-                if !search.isEmpty { ContentUnavailableView.search(text: search) }
-                else if devices.isEmpty {
-                    ContentUnavailableView("还没有设备", systemImage: "desktopcomputer", description: Text("先到「设备管理」添加电脑。"))
-                } else {
-                    ContentUnavailableView("还没有对话", systemImage: "bubble.left.and.bubble.right")
-                }
-            }
-        }
-        .navigationTitle("对话")
-        .searchable(text: $search, prompt: "搜索对话、项目或设备")
-        .task(id: devices.map(\.id)) { await load() }
-        .refreshable { await load() }
+extension Connection {
+    func restoreLibrary() async {
+        guard !restoredLibrary, cachedLibrary == nil else { return }
+        let index = await cache.library()
+        restoredLibrary = true
+        guard cachedLibrary == nil, isPaired, let index else { return }
+        cachedLibrary = HostLibrary(index, core: self)
+        restoreAgents(index.agents)
     }
 
-    private func load() async {
-        let devices = store.devices
+    func library(force: Bool = false, info: [String: String]? = nil) async throws -> HostLibrary {
+        await restoreLibrary()
+        if let libraryRequest { return try await libraryRequest.value }
+        if !force, let cachedLibrary, let libraryUpdated, Date().timeIntervalSince(libraryUpdated) < 30 {
+            return cachedLibrary
+        }
+        let task = Task { try await self.fetchLibrary(force: force, info: info) }
+        libraryRequest = task
+        defer { libraryRequest = nil }
+        return try await task.value
+    }
+
+    private func fetchLibrary(force: Bool, info: [String: String]?) async throws -> HostLibrary {
+        let revision = libraryRevision
+        let capabilities: [String: String]
+        if let info { capabilities = info } else { capabilities = try await refreshHost(force: force) }
+        var index: LibraryIndex
+        if capabilities["conversationIndex"] == "1" {
+            index = try await request("v1/conversations")
+        } else {
+            let projects: [Project] = try await request("v1/projects")
+            var all: [Conversation] = []
+            for project in projects {
+                let sessions: [Conversation] = try await request("v1/projects/\(project.id)/sessions")
+                all += sessions.map { Conversation(id: $0.id, title: $0.title, updatedAt: $0.updatedAt, projectId: project.id) }
+            }
+            index = LibraryIndex(projects: projects, sessions: all)
+        }
+        try Task.checkCancellation()
+        guard isPaired else { throw CancellationError() }
+        if revision != libraryRevision, let cachedLibrary { return cachedLibrary }
+        index.agents = agents?.map(\.rawValue)
+        let result = HostLibrary(index, core: self)
+        cachedLibrary = result
+        libraryUpdated = Date()
+        await cache.save(index)
+        return result
+    }
+
+    func rememberProject(_ project: Project) async {
+        await restoreLibrary()
+        if cachedLibrary == nil, let libraryRequest { _ = try? await libraryRequest.value }
+        guard isPaired else { return }
+        var index = cachedLibrary?.index ?? LibraryIndex(projects: [], sessions: [], agents: agents?.map(\.rawValue))
+        if !index.projects.contains(where: { $0.id == project.id }) {
+            index.projects.append(project)
+        }
+        libraryRevision += 1
+        libraryUpdated = nil
+        cachedLibrary = HostLibrary(index, core: self)
+        await cache.save(index)
+    }
+
+    func rememberCreated(_ session: Conversation, project: Project) async {
+        libraryRevision += 1
+        libraryUpdated = nil
+        guard isPaired, var index = cachedLibrary?.index else { return }
+        if !index.sessions.contains(where: { $0.id == session.id }) {
+            index.sessions.append(Conversation(id: session.id, title: session.title, updatedAt: session.updatedAt, projectId: project.id))
+        }
+        cachedLibrary = HostLibrary(index, core: self)
+        await cache.save(index)
+    }
+}
+
+@MainActor @Observable final class LibraryResults {
+    private(set) var errors: [UUID: String] = [:]
+    private(set) var pending = Set<UUID>()
+    private var generation = UUID()
+
+    func load(_ devices: [Connection], force: Bool = false) async {
         let current = UUID()
         generation = current
         pending = Set(devices.map(\.id))
-        results = results.filter { pending.contains($0.key) }
         errors = [:]
         await withTaskGroup(of: Void.self) { group in
             for device in devices {
-                group.addTask { @MainActor in
+                group.addTask { @MainActor [self] in
                     do {
-                        let links = try await device.conversations()
+                        _ = try await device.library(force: force)
                         guard !Task.isCancelled, generation == current else { return }
-                        results[device.id] = links
                     } catch {
                         guard !Task.isCancelled, generation == current else { return }
                         errors[device.id] = error.localizedDescription

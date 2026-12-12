@@ -13,7 +13,7 @@ import (
 
 const maxHTMLBytes = 8 << 20
 
-var errHTMLTooLarge = errors.New("HTML file too large")
+var errPreviewTooLarge = errors.New("preview file too large")
 
 func (s *Server) htmlPreview(w http.ResponseWriter, r *http.Request) {
 	var request struct{ Path string }
@@ -33,7 +33,7 @@ func (s *Server) htmlPreview(w http.ResponseWriter, r *http.Request) {
 		}
 		data, err := readProjectHTML(project.Path, request.Path)
 		switch {
-		case errors.Is(err, errHTMLTooLarge):
+		case errors.Is(err, errPreviewTooLarge):
 			problem(w, 413, "HTML 文件超过 8 MiB")
 		case err != nil:
 			problem(w, 404, "找不到当前项目中的 HTML 文件")
@@ -49,6 +49,14 @@ func (s *Server) htmlPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func readProjectHTML(directory, name string) ([]byte, error) {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext != ".html" && ext != ".htm" {
+		return nil, os.ErrNotExist
+	}
+	return readProjectFile(directory, name, maxHTMLBytes)
+}
+
+func readProjectFile(directory, name string, limit int64) ([]byte, error) {
 	if !filepath.IsAbs(directory) {
 		return nil, os.ErrNotExist
 	}
@@ -59,8 +67,7 @@ func readProjectHTML(directory, name string) ([]byte, error) {
 			return nil, os.ErrNotExist
 		}
 	}
-	ext := strings.ToLower(filepath.Ext(name))
-	if !filepath.IsLocal(name) || (ext != ".html" && ext != ".htm") || strings.Contains(name, ":") {
+	if !filepath.IsLocal(name) || strings.Contains(name, ":") {
 		return nil, os.ErrNotExist
 	}
 	root, err := os.OpenRoot(directory)
@@ -69,7 +76,7 @@ func readProjectHTML(directory, name string) ([]byte, error) {
 	}
 	defer root.Close()
 	// Root confines intermediate links and platform-specific path resolution.
-	// Reject a final symlink so a renamed link cannot expose a non-HTML file.
+	// Reject a final symlink so a renamed link cannot expose an unrelated file.
 	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, os.ErrNotExist
@@ -83,12 +90,12 @@ func readProjectHTML(directory, name string) ([]byte, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, os.ErrNotExist
 	}
-	if opened.Size() > maxHTMLBytes {
-		return nil, errHTMLTooLarge
+	if opened.Size() > limit {
+		return nil, errPreviewTooLarge
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxHTMLBytes+1))
-	if len(data) > maxHTMLBytes {
-		return nil, errHTMLTooLarge
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errPreviewTooLarge
 	}
 	return data, err
 }

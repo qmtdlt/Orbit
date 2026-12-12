@@ -28,6 +28,7 @@ func secret(n int) string {
 func digest(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 type Device struct {
+	PushToken string    `json:"pushToken,omitempty"`
 	Grant     string    `json:"grant,omitempty"`
 	CanPrompt bool      `json:"canPrompt,omitempty"`
 	ID        string    `json:"id"`
@@ -158,6 +159,7 @@ func (p *pairs) state() ([]Device, *request) {
 	defer p.mu.Unlock()
 	list := []Device{}
 	for _, d := range p.live() {
+		d.PushToken = ""
 		list = append(list, d)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Until.Before(list[j].Until) })

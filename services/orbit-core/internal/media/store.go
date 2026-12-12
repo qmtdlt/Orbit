@@ -14,8 +14,11 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 const MaxBytes = 8 << 20
@@ -62,13 +65,13 @@ func Decode(b Block) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("图片编码无效")
 	}
-	if err = validate(data, b.MIME); err != nil {
+	if err = Validate(data, b.MIME); err != nil {
 		return nil, err
 	}
 	return data, nil
 }
 
-func validate(data []byte, mime string) error {
+func Validate(data []byte, mime string) error {
 	if len(data) > MaxBytes {
 		return errors.New("图片超过 8 MB")
 	}
@@ -114,6 +117,16 @@ func (s Store) Read(session, id string) ([]byte, error) {
 // Generated reads only direct, regular children of the active thread's
 // Codex generated_images directory. Other local links stay on the computer.
 func (s Store) Generated(session, path string) (string, error) {
+	if strings.HasPrefix(strings.ToLower(path), "file:") {
+		u, err := url.Parse(path)
+		if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || strings.HasPrefix(u.Path, "//") {
+			return "", os.ErrNotExist
+		}
+		path = filepath.FromSlash(u.Path)
+		if runtime.GOOS == "windows" && len(u.Path) >= 4 && u.Path[0] == '/' && u.Path[2] == ':' {
+			path = filepath.FromSlash(u.Path[1:])
+		}
+	}
 	if session == "" || session == "." || filepath.Base(session) != session || !filepath.IsLocal(session) || !filepath.IsAbs(path) {
 		return "", os.ErrNotExist
 	}
@@ -154,7 +167,7 @@ func (s Store) Generated(session, path string) (string, error) {
 	if err != nil || len(data) > MaxBytes {
 		return "", os.ErrInvalid
 	}
-	if err := validate(data, http.DetectContentType(data)); err != nil {
+	if err := Validate(data, http.DetectContentType(data)); err != nil {
 		return "", err
 	}
 	id := ID(data)
