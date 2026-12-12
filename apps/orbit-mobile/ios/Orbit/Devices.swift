@@ -40,6 +40,9 @@ struct DevicesView: View {
     @State private var libraries = LibraryResults()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
+    @Environment(\.orbitDevicePane) private var pane
+
+    private var isVisible: Bool { phase == .active && pane.visible }
 
     var body: some View {
         ScrollView {
@@ -63,13 +66,15 @@ struct DevicesView: View {
                     ForEach(store.devices) { core in
                         deviceCard(core)
                     }
-                }.padding(.horizontal, 20).padding(.vertical, 8)
+                }.padding(.horizontal, pane.isSidebar ? 14 : 20).padding(.vertical, 8)
                 recentSections
             }
         }
-        .background(Self.pageBackground)
-        .task(id: phase == .active ? store.devices.map(\.id) : nil) {
-            if phase == .active { await libraries.load(store.devices) }
+        .background {
+            if pane.isSidebar { OrbitDevicePane.background } else { Self.pageBackground }
+        }
+        .task(id: isVisible ? store.devices.map(\.id) : nil) {
+            if isVisible { await libraries.load(store.devices) }
         }
         .refreshable { await libraries.load(store.devices, force: true) }
         .navigationBarTitleDisplayMode(.inline)
@@ -150,7 +155,7 @@ struct DevicesView: View {
                 .accessibilityIdentifier("device-ssh")
             }
         }
-        .padding(14)
+        .padding(pane.isSidebar ? 12 : 14)
         .frame(maxWidth: .infinity, minHeight: cardHeight, alignment: .leading)
         .background {
             shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
@@ -180,7 +185,8 @@ struct DevicesView: View {
                 }
                 chats.append(RecentShortcut(id: link.id, agent: link.project.agent, title: link.conversation.title,
                                             detail: "\(device.name) · \(link.project.agent.rawValue) · \(link.project.folderName)",
-                                            platform: platform, updated: link.date, open: { openConversation(link) }))
+                                            platform: platform, updated: link.date, conversationCore: device,
+                                            open: { openConversation(link) }))
             }
             projects += index.projects.map { project in
                 RecentShortcut(id: VisitID(host: device.record.originKey, item: project.id), agent: project.agent, title: project.folderName,
@@ -190,7 +196,8 @@ struct DevicesView: View {
         }
         return VStack(alignment: .leading, spacing: 20) {
             RecentSection(title: "最近对话", icon: "bubble.left.and.bubble.right", titleWeight: .regular, identifier: "recent-conversation",
-                          rows: store.history.conversations.firstThree(chats, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
+                          rows: store.history.conversations.firstThree(chats, updated: \.updated, by: \.id, agent: \.agent, title: \.title),
+                          selection: pane.selection)
             RecentSection(title: "最近项目", icon: "folder", titleWeight: .semibold, identifier: "recent-project",
                           rows: store.history.projects.firstThree(projects, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
             if !libraries.pending.isEmpty {
@@ -203,8 +210,8 @@ struct DevicesView: View {
                     Button { Task { await libraries.load(device, force: true) } } label: {
                         Text("\(device.name) · \(issue.message) · 重试").font(.callout)
                     }
-                    .task(id: phase == .active ? issue.id : nil) {
-                        guard phase == .active, let seconds = issue.retryDelay else { return }
+                    .task(id: isVisible ? issue.id : nil) {
+                        guard isVisible, let seconds = issue.retryDelay else { return }
                         do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
                         await libraries.load(device, force: true, retrying: issue)
                     }
@@ -222,6 +229,7 @@ private struct RecentShortcut: Identifiable {
     let title, detail: String
     let platform: HostPlatform
     let updated: Date?
+    var conversationCore: Connection? = nil
     let open: () -> Void
 }
 
@@ -231,6 +239,7 @@ private struct RecentSection: View {
     let titleWeight: Font.Weight
     let identifier: String
     let rows: [RecentShortcut]
+    var selection: VisitID? = nil
 
     var body: some View {
         if !rows.isEmpty {
@@ -239,6 +248,7 @@ private struct RecentSection: View {
                     .accessibilityAddTraits(.isHeader)
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
+                        let selected = selection == row.id
                         Button(action: row.open) {
                             HStack(spacing: 12) {
                                 Image(systemName: icon).frame(width: 24).accessibilityHidden(true)
@@ -254,11 +264,21 @@ private struct RecentSection: View {
                                     .font(.caption)
                                 }
                                 Spacer(minLength: 4)
+                                if let core = row.conversationCore {
+                                    ConversationActivityIndicator(core: core, sessionID: row.id.item)
+                                }
                             }
                             .padding(.vertical, 8)
                             .frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.07))
+                                    .padding(.horizontal, -10)
+                            }
+                        }
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier(identifier)
                     }

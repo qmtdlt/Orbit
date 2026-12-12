@@ -76,6 +76,29 @@ private struct DeviceDestination: Hashable {
     var projectID: String? = nil
 }
 
+struct OrbitDevicePane: Equatable {
+    enum Layout { case tab, drawer, column }
+    let layout: Layout
+    let visible: Bool
+    let selection: VisitID?
+    var isSidebar: Bool { layout != .tab }
+    var coversChat: Bool { layout == .drawer && visible }
+    // The composer has 11pt margins on each side, messages have 21pt.
+    var chatColumnWidth: CGFloat { isSidebar ? 782 : .infinity }
+    static let background = Color(uiColor: .systemGroupedBackground)
+}
+
+private struct OrbitDevicePaneKey: EnvironmentKey {
+    static let defaultValue = OrbitDevicePane(layout: .tab, visible: true, selection: nil)
+}
+
+extension EnvironmentValues {
+    var orbitDevicePane: OrbitDevicePane {
+        get { self[OrbitDevicePaneKey.self] }
+        set { self[OrbitDevicePaneKey.self] = newValue }
+    }
+}
+
 private struct OrbitHome: View {
     let store: DeviceStore
     @EnvironmentObject private var notifications: CompletionNotifications
@@ -86,12 +109,19 @@ private struct OrbitHome: View {
     @State private var devicePath: [DeviceDestination] = []
     @State private var activeConversation: ConversationLink?
     @State private var pairing = false
+    @State private var sidebarCollapsed = false
+    @State private var settingsPresented = false
     @AppStorage("orbit.pushDetails") private var pushDetails = false
     @Namespace private var tabHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var usesSidebar: Bool { isPad && sizeClass == .regular }
+
     @ViewBuilder private var pageBackground: some View {
-        if tab == .devices && devicePath.isEmpty {
+        if usesSidebar {
+            Color(uiColor: .systemBackground)
+        } else if tab == .devices && devicePath.isEmpty {
             DevicesView.pageBackground
         } else {
             Color(uiColor: tab == .settings ? .systemGroupedBackground : .systemBackground)
@@ -103,29 +133,29 @@ private struct OrbitHome: View {
             // The keyboard covers the bar. Reserve only the larger inset so
             // showing or hiding the bar cannot resize the transcript a second time.
             GeometryReader { container in
-                let barHeight: CGFloat = 44
                 let keyboard = max(0, container.size.height - viewport.size.height)
-                let pageHeight = max(0, container.size.height - max(barHeight, keyboard))
+                let size = container.size
+                // Compare with the full window, not the area above the keyboard.
+                let docked = usesSidebar && size.width >= 960 && size.width > size.height
+                let barHeight: CGFloat = usesSidebar ? 0 : 44
                 VStack(spacing: 0) {
-                    tabPages.frame(height: pageHeight)
+                    workspace(docked: docked, width: size.width)
+                        .frame(height: max(0, size.height - max(barHeight, keyboard)))
                     Spacer(minLength: 0)
-                    bottomNavigation
-                        .frame(height: barHeight)
-                        .opacity(keyboard > 1 ? 0 : 1)
-                        .allowsHitTesting(keyboard <= 1)
-                        .accessibilityHidden(keyboard > 1)
+                    if !usesSidebar {
+                        bottomNavigation
+                            .frame(height: barHeight)
+                            .opacity(keyboard > 1 ? 0 : 1)
+                            .allowsHitTesting(keyboard <= 1)
+                            .accessibilityHidden(keyboard > 1)
+                    }
                 }
-                .frame(width: viewport.size.width, height: container.size.height)
+                .frame(width: viewport.size.width, height: size.height)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(pageBackground.ignoresSafeArea())
         .tint(.primary)
-        .onChange(of: tab == .conversations && phase == .active ? activeConversation?.id : nil, initial: true) { _, visible in
-            for core in store.devices {
-                core.activity.viewing = visible?.host == core.record.originKey ? visible?.item : nil
-            }
-        }
         .onChange(of: phase) { _, state in
             if state == .background { store.setBackgrounded(true) }
             if state == .active { store.setBackgrounded(false) }
@@ -159,58 +189,164 @@ private struct OrbitHome: View {
         } message: { Text(routeError ?? "") }
         .onChange(of: store.devices.map(\.id)) { _, ids in
             if let route = devicePath.first, !ids.contains(route.deviceID) { devicePath = [] }
-            if let link = activeConversation, !ids.contains(link.deviceID) { activeConversation = nil }
+            if let link = activeConversation, !ids.contains(link.deviceID) { clearConversation() }
         }
         .sheet(isPresented: $pairing) { NavigationStack { PairView(store: store) } }
-    }
-
-    private var tabPages: some View {
-        TabView(selection: $tab) {
-            NavigationStack(path: $devicePath) {
-                DevicesView(store: store, add: { pairing = true },
-                            openDevice: { devicePath.append(DeviceDestination(deviceID: $0, agent: $1)) },
-                            openProject: { deviceID, project in
-                                if let core = store.devices.first(where: { $0.id == deviceID }) {
-                                    store.history.open(host: core.record.originKey, project: project.id)
-                                }
-                                devicePath.append(DeviceDestination(deviceID: deviceID, agent: project.agent, projectID: project.id))
-                            }, openConversation: openConversation)
-                    .navigationDestination(for: DeviceDestination.self) { route in
-                        if let core = store.devices.first(where: { $0.id == route.deviceID }) {
-                            ProjectsView(core: core, store: store, agent: route.agent,
-                                         initialProjectID: route.projectID, openConversation: openConversation) { archived in
-                                if activeConversation?.id == archived { activeConversation = nil }
-                            }
+        .sheet(isPresented: $settingsPresented) {
+            NavigationStack {
+                SettingsView(store: store, pushDetails: $pushDetails, inSheet: true)
+                    .navigationTitle("设置")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { settingsPresented = false }
                         }
                     }
+            }
+            .presentationDragIndicator(.visible)
+        }
+        .onChange(of: usesSidebar) { _, regular in
+            if regular && tab == .settings {
+                tab = activeConversation == nil ? .devices : .conversations
+                settingsPresented = true
+            }
+        }
+    }
+
+    private func workspace(docked: Bool, width: CGFloat) -> some View {
+        let paneWidth = usesSidebar ? min(380, max(350, width * 0.30)) : width
+        let visible = docked ? !sidebarCollapsed : tab == .devices
+        let pane = OrbitDevicePane(layout: docked ? .column : (usesSidebar ? .drawer : .tab),
+                                   visible: visible, selection: usesSidebar ? activeConversation?.id : nil)
+        let reading = phase == .active && (docked || tab == .conversations) && !settingsPresented
+        return ZStack(alignment: .leading) {
+            tabPages(docked: docked)
+                .padding(.leading, docked && visible ? paneWidth : 0)
+                .allowsHitTesting(!pane.coversChat)
+                .accessibilityHidden(pane.coversChat)
+
+            if pane.coversChat {
+                Color.black.opacity(0.22).ignoresSafeArea()
+                    .onTapGesture { tab = .conversations }
+                    .accessibilityLabel("收起侧边栏")
+                    .accessibilityAddTraits(.isButton)
+            }
+
+            if isPad {
+                // Keep the same navigation stack and its presented terminal when
+                // resizing between a sidebar, a drawer and the compact device tab.
+                devicePane(docked: docked)
+                    .frame(width: paneWidth)
+                    .offset(x: visible ? 0 : -paneWidth)
+                    .allowsHitTesting(visible)
+                    .accessibilityHidden(!visible)
+            }
+        }
+        .environment(\.orbitDevicePane, isPad ? pane : OrbitDevicePaneKey.defaultValue)
+        .animation(usesSidebar && !reduceMotion ? .easeInOut(duration: 0.22) : nil, value: visible)
+        .onChange(of: reading ? activeConversation?.id : nil, initial: true) { _, id in
+            for core in store.devices {
+                core.activity.viewing = id?.host == core.record.originKey ? id?.item : nil
+            }
+        }
+    }
+
+    private func devicePane(docked: Bool) -> some View {
+        VStack(spacing: 0) {
+            deviceStack
+            if usesSidebar {
+                HStack {
+                    Button { devicePath.removeAll() } label: {
+                        HomeTab.devices.icon(selected: false).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .accessibilityLabel(HomeTab.devices.rawValue)
+                    Button { settingsPresented = true } label: {
+                        HomeTab.settings.icon(selected: false).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .accessibilityLabel(HomeTab.settings.rawValue)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAction(.escape) {
+                    if docked { sidebarCollapsed = true } else { tab = .conversations }
+                }
+            }
+        }
+        .background {
+            if usesSidebar { OrbitDevicePane.background.ignoresSafeArea() }
+        }
+        .overlay(alignment: .trailing) {
+            if usesSidebar {
+                Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5).ignoresSafeArea()
+            }
+        }
+    }
+
+    private var deviceStack: some View {
+        NavigationStack(path: $devicePath) {
+            DevicesView(store: store, add: { pairing = true },
+                        openDevice: { devicePath.append(DeviceDestination(deviceID: $0, agent: $1)) },
+                        openProject: { deviceID, project in
+                            if let core = store.devices.first(where: { $0.id == deviceID }) {
+                                store.history.open(host: core.record.originKey, project: project.id)
+                            }
+                            devicePath.append(DeviceDestination(deviceID: deviceID, agent: project.agent, projectID: project.id))
+                        }, openConversation: openConversation)
+                .navigationDestination(for: DeviceDestination.self) { route in
+                    if let core = store.devices.first(where: { $0.id == route.deviceID }) {
+                        ProjectsView(core: core, store: store, agent: route.agent,
+                                     initialProjectID: route.projectID, openConversation: openConversation) { archived in
+                            if activeConversation?.id == archived { clearConversation() }
+                        }
+                    }
+                }
+        }
+    }
+
+    private func tabPages(docked: Bool) -> some View {
+        // Keep the chat in the same tab across size-class changes. Its state owns
+        // the unsent draft, attachment imports and the live session.
+        TabView(selection: usesSidebar ? .constant(.conversations) : $tab) {
+            Group {
+                if isPad { Color.clear } else { deviceStack }
             }
             .environment(\.horizontalSizeClass, sizeClass)
             .toolbar(.hidden, for: .tabBar)
             .tag(HomeTab.devices)
 
             NavigationStack {
-                if let link = activeConversation,
-                   let core = store.devices.first(where: { $0.id == link.deviceID }) {
-                    ChatView(core: core, conversation: link.conversation, project: link.project, host: core.name,
-                             creationFields: link.creationFields, showHome: { tab = .devices }) { row in
-                        guard activeConversation?.id == link.id else { return }
-                        var resolved = ConversationLink(core: core, project: link.project, conversation: row)
-                        resolved.routeID = link.navigationID
-                        activeConversation = resolved
-                        Task { await core.rememberCreated(row, project: link.project) }
-                    }
+                Group {
+                    if let link = activeConversation,
+                       let core = store.devices.first(where: { $0.id == link.deviceID }) {
+                        ChatView(core: core, conversation: link.conversation, project: link.project, host: core.name,
+                                 creationFields: link.creationFields, showHome: {
+                            if docked { sidebarCollapsed = false } else { tab = .devices }
+                        }) { row in
+                            guard activeConversation?.id == link.id else { return }
+                            var resolved = ConversationLink(core: core, project: link.project, conversation: row)
+                            resolved.routeID = link.navigationID
+                            activeConversation = resolved
+                            Task { await core.rememberCreated(row, project: link.project) }
+                        }
                         .id(link.navigationID)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("关闭对话", systemImage: "xmark") {
-                                    activeConversation = nil
-                                    devicePath.removeAll()
-                                    tab = .devices
-                                }
+                    } else {
+                        Color.clear.navigationBarTitleDisplayMode(.inline)
+                    }
+                }
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        if usesSidebar {
+                            Button("切换侧边栏", systemImage: "sidebar.left") {
+                                if docked { sidebarCollapsed.toggle() } else { tab = .devices }
                             }
                         }
-                } else {
-                    Color.clear
+                        if activeConversation != nil {
+                            Button("关闭对话", systemImage: "xmark") {
+                                devicePath.removeAll()
+                                clearConversation()
+                                tab = .devices
+                            }
+                        }
+                    }
                 }
             }
             .environment(\.horizontalSizeClass, sizeClass)
@@ -262,8 +398,19 @@ private struct OrbitHome: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func clearConversation() {
+        activeConversation = nil
+        if usesSidebar {
+            sidebarCollapsed = false
+            tab = .devices
+        }
+    }
+
     private func openConversation(_ link: ConversationLink) {
-        activeConversation = link
+        if !usesSidebar || activeConversation?.id != link.id {
+            activeConversation = link
+        }
+        settingsPresented = false
         tab = .conversations
     }
 }
@@ -271,6 +418,7 @@ private struct OrbitHome: View {
 private struct SettingsView: View {
     let store: DeviceStore
     @Binding var pushDetails: Bool
+    var inSheet = false
     @State private var showQuickPrompts = false
     @AppStorage(ChatSendMode.preferenceKey) private var sendMode = ChatSendMode.immediate
     @AppStorage("orbit.autoRead") private var autoRead = false
@@ -326,7 +474,7 @@ private struct SettingsView: View {
                 LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知")
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(inSheet ? .visible : .hidden, for: .navigationBar)
         .sheet(isPresented: $showQuickPrompts) { QuickPromptSettings() }
     }
 }

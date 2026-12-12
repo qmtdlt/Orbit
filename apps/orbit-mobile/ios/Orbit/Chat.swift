@@ -934,6 +934,7 @@ struct ChatView: View {
     let conversation: Conversation
     let context: String
     let projectID: String
+    @Environment(\.orbitDevicePane) private var pane
     private let initialCreation: [String: String]?
     @State private var recoveryCreation: [String: String]?
     private var creationFields: [String: String]? { recoveryCreation ?? initialCreation }
@@ -972,7 +973,8 @@ struct ChatView: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            Transcript(chat: chat, reader: reader, dictating: dictation.phase != .idle)
+            Transcript(chat: chat, reader: reader, dictating: dictation.phase != .idle,
+                       maxColumnWidth: pane.chatColumnWidth)
                 .id("\(chat.base)#\(transcriptGeneration)")
                 .contentShape(Rectangle())
                 .onTapGesture { composing = false }
@@ -983,6 +985,7 @@ struct ChatView: View {
                     return .handled
                 })
             controls.padding(.horizontal, 11).padding(.vertical, 6)
+                .frame(maxWidth: pane.chatColumnWidth)
         }
         .overlayPreferenceValue(ComposerBounds.self) { anchor in
             if let anchor {
@@ -1003,6 +1006,12 @@ struct ChatView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .onDisappear { editTask?.cancel() }
+        .onChange(of: pane.coversChat) { _, covered in
+            if covered {
+                composing = false
+                showAttachments = false
+            }
+        }
         .onChange(of: phase) { _, phase in
             if phase == .background || (phase == .inactive && dictation.phase != .authorizing) {
                 dictation.cancel()
@@ -1909,6 +1918,7 @@ private struct Transcript: View {
     let chat: Chat
     let reader: ReplyReader
     let dictating: Bool
+    let maxColumnWidth: CGFloat
     @State private var expandedTool: String?
     @AppStorage("orbit.autoRead") private var autoRead = false
     @Environment(\.scenePhase) private var phase
@@ -1990,28 +2000,31 @@ private struct Transcript: View {
                 let messages = chat.messages
                 let progress = chat.transcriptProgress(for: messages)
                 let pages = TranscriptPages(count: messages.count)
+                // Constrain the text, keeping scrolling and edge gestures full-width.
+                let columnWidth = min(size.size.width, maxColumnWidth)
                 let transcript = ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         ForEach(0..<pages.historyCount, id: \.self) { page in
                             VStack(alignment: .leading, spacing: 22) {
-                                rows(messages[pages.history(page)], progress: progress, width: size.size.width)
+                                rows(messages[pages.history(page)], progress: progress, width: columnWidth)
                             }
                         }
                         // The scroll target and the live rows are one lazy item.
                         // A separate spacer could outlive all the visible text.
                         VStack(alignment: .leading, spacing: 22) {
-                            rows(messages[pages.tail], progress: progress, width: size.size.width)
+                            rows(messages[pages.tail], progress: progress, width: columnWidth)
                             if let current = progress.trailing {
                                 progressRow(current)
                                     .padding(.horizontal, 21)
-                                    .frame(width: size.size.width, alignment: .leading)
+                                    .frame(width: columnWidth, alignment: .leading)
                             }
                         }
-                        .frame(width: size.size.width, alignment: .leading)
+                        .frame(width: columnWidth, alignment: .leading)
                         .padding(.bottom, 35)
                         .id(TranscriptTarget.end)
                     }
-                    .frame(width: size.size.width, alignment: .leading)
+                    .frame(width: columnWidth, alignment: .leading)
+                    .frame(width: size.size.width)
                     .padding(.top, 12)
                     .background {
                         if #unavailable(iOS 18.0) {

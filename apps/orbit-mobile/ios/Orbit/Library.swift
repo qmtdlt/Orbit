@@ -26,6 +26,7 @@ struct ProjectsView: View {
     let agent: ProjectAgent
     let openConversation: (ConversationLink) -> Void
     let didArchive: (VisitID) -> Void
+    @Environment(\.orbitDevicePane) private var pane
     @State private var expanded: Set<String>
     @State private var projectOrder: VisitOrder
     @State private var legacyRows: [Project]?
@@ -108,9 +109,16 @@ struct ProjectsView: View {
             } else if error == nil { ProgressView("正在读取项目") }
         }
         .listStyle(.plain)
+        .scrollContentBackground(pane.isSidebar ? .hidden : .automatic)
+        .background {
+            if pane.isSidebar { OrbitDevicePane.background.ignoresSafeArea() }
+        }
         .navigationTitle(core.name + " · " + agent.rawValue)
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await load(force: true) }.task { await load() }
+        .refreshable { await load(force: true) }
+        .task(id: pane.visible) {
+            if pane.visible { await load() }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("添加项目", systemImage: "plus") { choosingFolder = true }
@@ -180,6 +188,7 @@ struct ProjectsView: View {
         }
         .buttonStyle(.plain)
         .listRowSeparator(.hidden)
+        .listRowBackground(pane.isSidebar ? OrbitDevicePane.background : nil)
         .listRowInsets(EdgeInsets(top: 4, leading: 24, bottom: 4, trailing: 16))
     }
 
@@ -255,11 +264,19 @@ struct ProjectsView: View {
     }
 
     private func conversationRow(_ session: Conversation, in project: Project) -> some View {
-        HStack(spacing: 4) {
+        let selected = pane.selection == VisitID(host: core.record.originKey, item: session.id)
+        return HStack(spacing: 4) {
             Button { openConversation(ConversationLink(core: core, project: project, conversation: session)) } label: {
-                ConversationRowLabel(core: core, session: session)
+                HStack(spacing: 10) {
+                    Text(session.title).lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ConversationActivityIndicator(core: core, sessionID: session.id)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .disabled(archivingID == session.id)
+            .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("session-row")
             if project.agent == .codex {
                 if archivingID == session.id {
@@ -277,6 +294,13 @@ struct ProjectsView: View {
             }
         }
         .buttonStyle(.plain)
+        .listRowBackground(pane.isSidebar ? OrbitDevicePane.background : nil)
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.07))
+                    .padding(.leading, -48)
+            }
+        }
     }
 
     private func archive(_ session: Conversation) async {
@@ -304,40 +328,39 @@ struct ProjectsView: View {
     }
 }
 
-private struct ConversationRowLabel: View {
+struct ConversationActivityIndicator: View {
     let core: Connection
-    let session: Conversation
+    let sessionID: String
     @Environment(\.scenePhase) private var phase
+    @Environment(\.orbitDevicePane) private var pane
     @State private var disconnected = false
 
     var body: some View {
-        let status = core.activity[session.id]
-        let watching = status == .running && phase == .active && core.activity.viewing != session.id
-        HStack(spacing: 10) {
-            Text(session.title).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if status == .unread {
-                Circle().fill(.blue).frame(width: 8, height: 8)
-                    .frame(width: 36).accessibilityLabel("已完成，未读")
-            } else if watching && !disconnected {
-                ProgressView().controlSize(.small)
-                    .frame(width: 36).accessibilityLabel("正在执行")
-            }
-        }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
-        .task(id: watching) {
-            guard watching else { return }
-            while !Task.isCancelled, core.isPaired, core.activity[session.id] == .running {
-                do {
-                    try await core.activity.refresh(session.id, core: core)
-                    disconnected = false
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    disconnected = true
+        let status = core.activity[sessionID]
+        if status == .unread {
+            Circle().fill(.blue).frame(width: 8, height: 8)
+                .frame(width: 36).accessibilityLabel("已完成，未读")
+        } else if status == .running && phase == .active && pane.visible && core.activity.viewing != sessionID {
+            ZStack {
+                if !disconnected {
+                    ProgressView().controlSize(.small)
+                        .frame(width: 36).accessibilityLabel("正在执行")
                 }
-                try? await Task.sleep(for: .seconds(disconnected ? 6 : 2))
             }
+            .task(id: sessionID) { await watchActivity() }
+        }
+    }
+
+    private func watchActivity() async {
+        while !Task.isCancelled, core.isPaired, core.activity[sessionID] == .running {
+            do {
+                try await core.activity.refresh(sessionID, core: core)
+                disconnected = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                disconnected = true
+            }
+            try? await Task.sleep(for: .seconds(disconnected ? 6 : 2))
         }
     }
 }
