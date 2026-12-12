@@ -571,6 +571,8 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             Transcript(chat: chat, reader: reader, dictating: dictation.phase != .idle)
+                .contentShape(Rectangle())
+                .onTapGesture { composing = false }
                 .environment(\.openURL, OpenURLAction { url in
                     guard let file = ProjectHTML(previewURL: url) else { return .systemAction }
                     preview = file
