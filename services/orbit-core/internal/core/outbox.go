@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
 
@@ -69,18 +70,16 @@ func (m queuedMessage) imageIDs() []string {
 	return m.Images
 }
 
-// Codex handles these commands outside ordinary steering. Sending one to a
-// busy adapter would reserve the writer until the current turn finishes.
+// ACP v2 only offers ordinary input for steering. Reserve a separate turn
+// for slash commands, including newly added commands. Skills and absolute
+// paths with further components remain ordinary input.
 func (m queuedMessage) waitsForIdle() bool {
-	text := strings.TrimSpace(m.Text)
-	if !strings.HasPrefix(text, "/") {
+	text, slash := strings.CutPrefix(strings.TrimSpace(m.Text), "/")
+	if !slash {
 		return false
 	}
-	switch strings.ToLower(strings.Fields(text)[0]) {
-	case "/plan", "/status", "/rename", "/logout", "/skills", "/mcp", "/compact", "/review", "/review-branch", "/review-commit", "/goal":
-		return true
-	}
-	return false
+	fields := strings.Fields(text)
+	return len(fields) > 0 && !strings.HasPrefix(fields[0], "$") && !strings.ContainsAny(fields[0], `/\`)
 }
 func (m queuedMessage) hash() string {
 	// IDs are fixed-length hex. Keep the existing digest for text and single-image receipts.
@@ -97,8 +96,8 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		return
 	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	v := s.owned(w, r, b.Lease)
+	s.writeMu.Unlock()
 	if v == nil {
 		return
 	}
@@ -155,31 +154,15 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 		m.Files = append(m.Files, ref)
 	}
-	for _, done := range v.box.Receipts {
-		if done.ID != m.ID {
-			continue
-		}
-		if done.Hash != m.hash() {
-			problem(w, 409, "同一发送编号不能更改内容")
+	hash := m.hash()
+	if total > 0 {
+		// Avoid writing orphan attachments for duplicates or a full queue.
+		s.writeMu.Lock()
+		admit := s.owned(w, r, b.Lease) == v && v.canEnqueue(w, m.ID, hash)
+		s.writeMu.Unlock()
+		if !admit {
 			return
 		}
-		send(w, 200, map[string]string{"messageId": done.MessageID})
-		return
-	}
-	for _, q := range v.box.Items {
-		if q.ID != m.ID {
-			continue
-		}
-		if q.hash() != m.hash() {
-			problem(w, 409, "同一发送编号不能更改内容")
-			return
-		}
-		send(w, 202, q)
-		return
-	}
-	if len(v.box.Items) >= 24 {
-		problem(w, 429, "待发送消息已满，请稍后再发")
-		return
 	}
 	for _, pixels := range pictures {
 		if err := s.media.Put(r.PathValue("sid"), pixels); err != nil {
@@ -193,6 +176,12 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 			return
 		}
 	}
+	// Other requests may have changed the lease or queue during disk I/O.
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if s.owned(w, r, b.Lease) != v || !v.canEnqueue(w, m.ID, hash) {
+		return
+	}
 	next := v.box
 	next.Items = append(next.Items, m)
 	if err := next.save(); err != nil {
@@ -201,6 +190,37 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	}
 	v.box = next
 	send(w, 202, m)
+}
+
+// Called under writeMu. A duplicate gets the original response.
+func (v *writeSession) canEnqueue(w http.ResponseWriter, id, hash string) bool {
+	for _, done := range v.box.Receipts {
+		if done.ID != id {
+			continue
+		}
+		if done.Hash != hash {
+			problem(w, 409, "同一发送编号不能更改内容")
+			return false
+		}
+		send(w, 200, map[string]string{"messageId": done.MessageID})
+		return false
+	}
+	for _, q := range v.box.Items {
+		if q.ID != id {
+			continue
+		}
+		if q.hash() != hash {
+			problem(w, 409, "同一发送编号不能更改内容")
+			return false
+		}
+		send(w, 202, q)
+		return false
+	}
+	if len(v.box.Items) >= 24 {
+		problem(w, 429, "待发送消息已满，请稍后再发")
+		return false
+	}
+	return true
 }
 
 func (s *Server) outboxFile(w http.ResponseWriter, r *http.Request) {
@@ -327,7 +347,7 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) dispatch(id string, v *writeSession) {
 	s.writeMu.Lock()
-	if s.writers[id] != v || v.operating || len(v.box.Items) == 0 || time.Now().After(v.until) {
+	if s.writers[id] != v || v.operating || v.stopping || len(v.box.Items) == 0 || time.Now().After(v.until) {
 		s.writeMu.Unlock()
 		return
 	}
@@ -364,6 +384,19 @@ func (s *Server) dispatch(id string, v *writeSession) {
 	s.writeMu.Unlock()
 
 	go s.deliver(id, v, m)
+}
+
+// Insertion may have succeeded before the pipe failed. Require an explicit
+// retry with the original key, even when Done wins the race with Prompt.
+func (v *writeSession) failDelivery(request string) {
+	for i := range v.box.Items {
+		if v.box.Items[i].ID == request {
+			v.box.Items[i].Failed = true
+			v.box.Items[i].Attempting = false
+			_ = v.box.save()
+			return
+		}
+	}
 }
 
 func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
@@ -417,16 +450,18 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	if s.writers[id] != v {
 		return
 	}
+	if err != nil {
+		v.failDelivery(m.ID)
+		var protocol acp.ProtocolError
+		if errors.As(err, &protocol) {
+			s.stopWriter(id, v)
+		}
+		return
+	}
 	// Other queued messages may have been removed or added while ACP was running.
 	for i, q := range v.box.Items {
 		if q.ID != m.ID {
 			continue
-		}
-		if err != nil {
-			v.box.Items[i].Failed = true
-			v.box.Items[i].Attempting = false
-			_ = v.box.save()
-			return
 		}
 		next := v.box
 		next.Items = append([]queuedMessage(nil), v.box.Items[:i]...)

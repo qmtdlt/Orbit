@@ -27,10 +27,10 @@ type agySession struct {
 	lastRole     string
 	sequence     int
 	busy         bool
-	phase        string
-	turn         acp.TurnStatus
-	version      uint64
-	changed      chan struct{}
+	live         acp.V1Feed
+	echoed       bool
+	retryKey     string
+	retryID      string
 	onCompletion func()
 	pendingID    string
 	options      []acp.Option
@@ -41,7 +41,8 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 	if err != nil {
 		return nil, err
 	}
-	w := &agySession{client: c, id: id, transcript: transcript{media: a.agy.Media, positions: map[string]int{}}, phase: "idle", version: 1, changed: make(chan struct{})}
+	w := &agySession{client: c, id: id, transcript: transcript{media: a.agy.Media, positions: map[string]int{}}}
+	w.live.Wake()
 	method := "session/new"
 	params := map[string]any{"cwd": cwd, "mcpServers": []string{}}
 	if id != "" {
@@ -112,12 +113,16 @@ func (w *agySession) replaceOptions(options []agyConfigOption) {
 		}
 	}
 	w.options = mobile
-	w.signal()
+	w.live.Wake()
 }
 
 type agyUpdate struct {
 	ConfigOptions []agyConfigOption `json:"configOptions,omitempty"`
 	Kind          string            `json:"sessionUpdate"`
+	ToolCallID    string            `json:"toolCallId,omitempty"`
+	ToolKind      string            `json:"kind,omitempty"`
+	Title         string            `json:"title,omitempty"`
+	Status        string            `json:"status,omitempty"`
 	Content       json.RawMessage   `json:"content"`
 	ID            string            `json:"messageId"`
 }
@@ -136,6 +141,9 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lastActivity = time.Now()
+	if (n.Update.Kind == "agent_message" || n.Update.Kind == "user_message") && len(n.Update.Content) > 0 && n.Update.Content[0] == '{' {
+		n.Update.Content = append(append(json.RawMessage{'['}, n.Update.Content...), ']')
+	}
 	switch n.Update.Kind {
 	case "config_option_update":
 		if n.Update.ConfigOptions != nil {
@@ -143,11 +151,27 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 		}
 	case "user_message_chunk", "user_message":
 		if w.busy {
-			return
-		} // The submitted content is already in the local transcript.
+			w.echoed = true
+			return // Already shown under the locally assigned ID.
+		}
 		w.appendMessage("user", n.Update)
+	case "tool_call", "tool_call_update":
+		if w.busy {
+			u := n.Update
+			if u.Kind == "tool_call" && u.Status == "" {
+				u.Status = "pending"
+			}
+			w.live.Tool(u.ToolCallID, u.Title, u.Status, u.ToolKind)
+		}
+	case "agent_thought", "agent_thought_chunk":
+		if w.busy {
+			w.live.Content(n.Update.Kind, "", nil)
+		}
 	case "agent_message_chunk", "agent_message":
-		w.appendMessage("assistant", n.Update)
+		id := w.appendMessage("assistant", n.Update)
+		if w.busy {
+			w.live.Content(n.Update.Kind, id, n.Update.Content)
+		}
 	}
 }
 func (w *agySession) appendMessage(role string, u agyUpdate) string {
@@ -189,19 +213,50 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 func (w *agySession) Snapshot() (acp.Live, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return acp.Live{TurnStatus: w.turn, Permissions: w.PendingPermissions(), Phase: w.phase, Version: w.version, Options: w.options}, w.changed
+	data, changed := w.live.Snapshot()
+	data.Options = w.options
+	data.Permissions = w.PendingPermissions()
+	return data, changed
 }
-func (w *agySession) setPhase(phase string) {
-	w.phase = phase
-	w.signal()
+
+func (w *agySession) CancelTurn(ctx context.Context, turn uint64) error {
+	current, changed := w.Snapshot()
+	if turn == 0 || current.ActiveTurn != turn {
+		return nil
+	}
+	if err := w.client.CancelSession(w.id); err != nil {
+		return err
+	}
+	for {
+		// A permission request can race the cancel notification.
+		for _, request := range current.Permissions {
+			reply, err := w.ClaimPermission(request.ID, "")
+			if errors.Is(err, acp.ErrPermissionExpired) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := reply(); err != nil {
+				return err
+			}
+		}
+		select {
+		case <-changed:
+			current, changed = w.Snapshot()
+			if current.ActiveTurn != turn {
+				return nil
+			}
+		case <-w.Done():
+			return acp.ProtocolError("writer disconnected")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
-func (w *agySession) signal() {
-	w.version++
-	close(w.changed)
-	w.changed = make(chan struct{})
-}
-func (w *agySession) call(method string, params, result any) error {
-	err := w.client.Call(method, params, result, w.observe)
+
+func (w *agySession) call(method string, params, result any, sent func()) error {
+	err := w.client.CallWithSent(method, params, result, w.observe, sent)
 	var protocol acp.ProtocolError
 	if errors.As(err, &protocol) {
 		// Framing is no longer trustworthy, even if the child is still alive.
@@ -221,7 +276,7 @@ func (w *agySession) Configure(id, value string) error {
 	}
 	var result struct{ ConfigOptions []agyConfigOption }
 	params := map[string]string{"sessionId": w.id, "configId": wireID, "value": value}
-	if err := w.call("session/set_config_option", params, &result); err != nil {
+	if err := w.call("session/set_config_option", params, &result, nil); err != nil {
 		return err
 	}
 	w.mu.Lock()
@@ -238,34 +293,59 @@ func (w *agySession) Prompt(text, key string) (string, error) {
 	return w.PromptBlocks([]media.Block{{Type: "text", Text: text}}, key)
 }
 func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, error) {
+	raw, err := json.Marshal(blocks)
+	if err != nil {
+		return "", err
+	}
 	w.mu.Lock()
 	if w.busy {
 		w.mu.Unlock()
 		return "", errors.New("Antigravity is busy")
 	}
 	w.busy = true
-	w.lastRole = ""
-	raw, err := json.Marshal(blocks)
-	if err != nil {
-		w.busy = false
-		w.mu.Unlock()
-		return "", err
-	}
-	id := w.appendMessage("user", agyUpdate{Kind: "user_message", Content: raw})
-	w.pendingID = id
-	w.turn.Start()
-	w.setPhase("working")
+	w.echoed = false
+	previousRole, previousSequence := w.lastRole, w.sequence
+	start := len(w.transcript.messages)
 	w.mu.Unlock()
+
+	var id string
 	var result struct{ StopReason string }
-	err = w.call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result)
+	err = w.call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.retryID != "" && w.retryKey == key {
+			id = w.retryID
+		} else {
+			w.lastRole = ""
+			id = w.appendMessage("user", agyUpdate{Kind: "user_message", Content: raw})
+		}
+		w.pendingID = id
+		w.lastActivity = time.Now()
+		w.live.Start(id)
+	})
 	if err == nil && result.StopReason == "" {
 		err = errors.New("missing Antigravity stop reason")
 	}
 	w.mu.Lock()
 	w.busy = false
 	w.pendingID = ""
-	w.turn.Finish(agyOutcome(result.StopReason, err))
-	w.setPhase("idle")
+	if id != "" {
+		w.live.Finish(agyOutcome(result.StopReason, err))
+		w.retryID, w.retryKey = "", ""
+		if err != nil {
+			// No echo or reply: undo only this attempt's provisional user row.
+			// Otherwise keep the evidence and reuse its ID on explicit retry.
+			t := &w.transcript
+			if !w.echoed && len(t.messages) == start+1 && t.messages[start].ID == id {
+				delete(t.positions, id)
+				t.size -= len(t.messages[start].Text)
+				t.messages = t.messages[:start]
+				w.lastRole, w.sequence = previousRole, previousSequence
+			} else {
+				w.retryKey, w.retryID = key, id
+			}
+		}
+	}
 	callback := w.onCompletion
 	w.mu.Unlock()
 	if err != nil {

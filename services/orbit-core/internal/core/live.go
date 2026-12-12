@@ -38,19 +38,19 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "当前回复不支持停止")
 		return
 	}
-	if v.operating {
+	if v.stopping {
 		s.writeMu.Unlock()
-		problem(w, 409, "消息正在投递，请稍后再试")
+		problem(w, 409, "正在停止当前回复")
 		return
 	}
 	// Keep the next queued prompt from starting between the turn check and cancellation.
-	v.operating = true
+	v.stopping = true
 	s.writeMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	err := client.CancelTurn(ctx, b.Turn)
 	s.writeMu.Lock()
-	v.operating = false
+	v.stopping = false
 	s.writeMu.Unlock()
 	if err != nil {
 		problem(w, 502, "电脑尚未确认停止回复")
@@ -90,7 +90,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		}
 		data, changed := client.Snapshot()
 		s.writeMu.Unlock()
-		if data.Version != b.After || !wait {
+		if b.After == 0 || data.Version != b.After || !wait {
 			if b.ActivityVersion != 0 && b.ActivityVersion == data.ActivityVersion {
 				data.Activity = nil
 			}
@@ -123,7 +123,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
-	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
+	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
 		s.writeMu.Unlock()
 		problem(w, 409, "请等当前回复完成再调整")
 		return
@@ -148,6 +148,10 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	timer.Stop()
 	s.writeMu.Lock()
 	v.operating = false
+	var protocol acp.ProtocolError
+	if errors.As(err, &protocol) {
+		s.stopWriter(r.PathValue("sid"), v)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
 		problem(w, 502, "电脑未确认设置，请刷新后重试")

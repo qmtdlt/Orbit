@@ -116,6 +116,12 @@ func readOnce[T any](ctx context.Context, r *Reader, slot *adapterSlot, a *readA
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
 	}
-	reusable = err == nil
+	var protocol acp.ProtocolError
+	select {
+	case <-a.client.Done():
+		// A final valid response can race process exit.
+	default:
+		reusable = !errors.As(err, &protocol)
+	}
 	return result, err
 }

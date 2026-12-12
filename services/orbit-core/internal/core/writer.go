@@ -25,7 +25,7 @@ type writeSession struct {
 	cancel                     context.CancelFunc
 	stop, closed               chan struct{}
 	lastSeen, until            time.Time
-	operating                  bool
+	operating, stopping        bool
 	lastKey, lastHash, receipt string
 }
 type writerStatus struct {
@@ -78,7 +78,7 @@ func (s *Server) stopWriter(id string, v *writeSession) {
 	}
 	delete(s.writers, id)
 	close(v.stop)
-	if v.operating {
+	if v.operating || v.stopping {
 		v.cancel()
 	}
 }
@@ -100,7 +100,7 @@ func (s *Server) writerState(id string, d Device) writerStatus {
 		return writerStatus{State: "opening"}
 	}
 	state := "ready"
-	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
+	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
 		state = "busy"
 	}
 	receipts := make(map[string]string, len(v.box.Receipts))
@@ -214,6 +214,12 @@ func (v *writeSession) deliveryExpired(now time.Time) bool {
 	if source, ok := v.client.(interface{ LastActivity() time.Time }); ok {
 		return now.Sub(v.deliverySince) >= 15*time.Minute && now.Sub(source.LastActivity()) >= 15*time.Minute
 	}
+	// Codex may hold a steer until the active turn releases its insertion
+	// slot. Silence during a running tool is not a missing acknowledgement.
+	if v.client.Busy() || v.stopping {
+		v.deliverySince = now
+		return false
+	}
 	return now.Sub(v.deliverySince) >= 75*time.Second
 }
 
@@ -231,6 +237,9 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 			return
 		case <-v.client.Done():
 			s.writeMu.Lock()
+			if s.writers[id] == v && v.delivering != "" {
+				v.failDelivery(v.delivering)
+			}
 			s.stopWriter(id, v)
 			s.writeMu.Unlock()
 			return
@@ -243,18 +252,9 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 				return
 			}
 			if v.deliveryExpired(now) {
-				// Insertion may have succeeded. Require an explicit retry with
-				// the original key before this item can be dispatched again.
-				for i := range v.box.Items {
-					if v.box.Items[i].ID == v.delivering {
-						v.box.Items[i].Failed = true
-						v.box.Items[i].Attempting = false
-						_ = v.box.save()
-						break
-					}
-				}
+				v.failDelivery(v.delivering)
 				s.stopWriter(id, v)
-			} else if now.After(v.until) || (!v.operating && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
+			} else if now.After(v.until) || (!v.operating && !v.stopping && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
 				s.stopWriter(id, v)
 			}
 			s.writeMu.Unlock()
@@ -288,7 +288,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
-	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
+	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
 		s.writeMu.Unlock()
 		problem(w, 409, "请等当前回复完成再交还")
 		return
@@ -342,21 +342,21 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]string{"messageId": receipt})
 		return
 	}
-	if v.operating || v.client.Busy() || len(v.box.Items) > 0 {
+	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
 		s.writeMu.Unlock()
 		problem(w, 409, "当前正在回复，请稍后重试")
 		return
 	}
 	v.operating = true
 	v.lastKey, v.lastHash, v.receipt = b.RequestID, hash, ""
+	v.delivering, v.deliverySince = b.RequestID, time.Now()
 	s.writeMu.Unlock()
 
 	// Finish admission even if the HTTP reply is lost. ACP's durable message key
 	// is scoped to the device and session and survives a new adapter process.
-	timer := time.AfterFunc(75*time.Second, v.cancel)
 	receipt, err := v.client.Prompt(b.Text, v.owner+"-"+b.RequestID)
-	timer.Stop()
 	s.writeMu.Lock()
+	v.delivering, v.deliverySince = "", time.Time{}
 	v.operating = false
 	v.receipt = receipt
 	if receipt != "" && err == nil {

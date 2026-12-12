@@ -79,3 +79,56 @@ actor OfflineCache {
         try? FileManager.default.removeItem(at: directory)
     }
 }
+
+// Pending sends must survive cache eviction. Keep the original per-session key
+// for Keychain compatibility, but give each pairing a removable directory.
+struct UnconfirmedFiles {
+    private let root: URL
+    private let ticket: String
+    private let directory: URL
+
+    init(_ credentials: Credentials, root: URL = URL.applicationSupportDirectory.appending(path: "Unconfirmed", directoryHint: .isDirectory)) {
+        self.root = root
+        ticket = credentials.ticket
+        directory = root.appending(path: Self.digest("pairing/" + credentials.ticket), directoryHint: .isDirectory)
+    }
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func legacyFile(_ id: String) -> URL {
+        root.appending(path: Self.digest(ticket + "/" + id))
+    }
+
+    private func variants(_ file: URL) -> [URL] {
+        [file, file.appendingPathExtension("edit"), file.appendingPathExtension("first")]
+    }
+
+    func file(for id: String) -> URL {
+        let old = legacyFile(id)
+        let current = directory.appending(path: old.lastPathComponent)
+        let manager = FileManager.default
+        for (source, target) in zip(variants(old), variants(current)) where manager.fileExists(atPath: source.path) {
+            do {
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                if !manager.fileExists(atPath: target.path) { try manager.moveItem(at: source, to: target) }
+            } catch {
+                // Keep the old file accessible if the protected directory is unavailable.
+                if !manager.fileExists(atPath: target.path) { return old }
+            }
+        }
+        return current
+    }
+
+    func discard(legacySessions: Set<String>) {
+        let manager = FileManager.default
+        try? manager.removeItem(at: directory)
+        for id in legacySessions {
+            let old = legacyFile(id)
+            for file in variants(old) where manager.fileExists(atPath: file.path) {
+                try? manager.removeItem(at: file)
+            }
+        }
+    }
+}

@@ -48,6 +48,7 @@ type Server struct {
 	adminHost    string
 	slots        chan struct{}
 	catalogSlots chan struct{}
+	createSlots  chan struct{}
 	writeMu      sync.Mutex
 	writers      map[string]*writeSession
 	creates      map[string]*creation
@@ -80,7 +81,7 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
+	return &Server{usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), createSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
 }
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -291,6 +292,10 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	defer func() { <-slots }()
 	if id != "" {
 		fresh, empty := s.newSessionState(id)
+		if !fresh && empty {
+			sessionUnlisted(w)
+			return
+		}
 		if !fresh {
 			known, err := s.archive.HasSession(ctx, id)
 			if err != nil {

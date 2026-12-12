@@ -6,7 +6,6 @@ import (
 	"errors"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 	"strings"
-	"sync/atomic"
 )
 
 // Writer owns a dedicated adapter. Calls are serialized by the session owner.
@@ -17,7 +16,6 @@ type Writer struct {
 	client    *Client
 	session   string
 	cwd       string
-	busy      atomic.Bool
 	responses chan frame
 	done      chan struct{}
 }
@@ -33,7 +31,6 @@ func (c *Client) Create(cwd string) (*Writer, string, error) {
 
 func (c *Client) setupWriter(method, id, cwd string) (*Writer, string, error) {
 	w := &Writer{client: c, session: id, cwd: cwd, responses: make(chan frame, 1), done: make(chan struct{})}
-	w.busy.Store(id != "")
 	var setup struct {
 		SessionID         string
 		ConfigOptions     []json.RawMessage
@@ -111,9 +108,6 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 		w.live.setSuggestion(text)
 		return
 	}
-	if u.SessionUpdate == "state_update" {
-		w.busy.Store(u.State != "idle")
-	}
 	if u.SessionUpdate == "config_option_update" {
 		w.live.setOptions(u.ConfigOptions)
 		return
@@ -134,7 +128,11 @@ func (w *Writer) listen() {
 		w.responses <- f
 	}
 }
-func (w *Writer) Busy() bool            { return w.busy.Load() }
+func (w *Writer) Busy() bool {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	return w.live.running
+}
 func (w *Writer) Done() <-chan struct{} { return w.done }
 func (w *Writer) Close()                { w.client.Close() }
 
@@ -151,7 +149,7 @@ func (w *Writer) CancelTurn(ctx context.Context, turn uint64) error {
 	l.stopping = true
 	var changed <-chan struct{} = l.changed
 	l.mu.Unlock()
-	err := w.client.write(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": w.session}})
+	err := w.client.CancelSession(w.session)
 	defer func() {
 		l.mu.Lock()
 		if l.turn.TurnID == turn {
@@ -193,7 +191,7 @@ func (w *Writer) PromptBlocks(blocks []media.Block, key string) (string, error) 
 		return "", err
 	}
 	if ack.MessageID == "" {
-		return "", errors.New("missing prompt receipt")
+		return "", ProtocolError("missing prompt receipt")
 	}
 	return ack.MessageID, nil
 }
@@ -208,7 +206,7 @@ func (w *Writer) call(method string, params, result any) error {
 	case f := <-w.responses:
 		return c.decode(f, result)
 	case <-w.done:
-		return errors.New("writer disconnected")
+		return ProtocolError("writer disconnected")
 	}
 }
 

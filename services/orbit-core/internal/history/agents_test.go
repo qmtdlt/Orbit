@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,14 +14,12 @@ import (
 )
 
 func TestAntigravityTurnStatus(t *testing.T) {
-	w := agySession{client: &acp.Client{}, phase: "idle", changed: make(chan struct{})}
-	w.turn.Start()
-	w.setPhase("working")
-	if running, _ := w.Snapshot(); running.TurnID != 1 || running.ActiveTurn != 0 || running.ElapsedMS != nil || running.Outcome != "" {
+	w := agySession{client: &acp.Client{}}
+	w.live.Start("prompt")
+	if running, _ := w.Snapshot(); running.TurnID != 1 || running.ActiveTurn != 1 || running.ElapsedMS != nil || running.Outcome != "" {
 		t.Fatalf("unexpected Antigravity status: %+v", running)
 	}
-	w.turn.Finish(agyOutcome("end_turn", nil))
-	w.setPhase("idle")
+	w.live.Finish(agyOutcome("end_turn", nil))
 	if done, _ := w.Snapshot(); done.TurnID != 1 || done.Outcome != "completed" || done.ElapsedMS == nil || done.ActiveTurn != 0 {
 		t.Fatalf("missing completion: %+v", done)
 	}
@@ -159,5 +158,126 @@ func TestAgentsCatalogEmptyAntigravity(t *testing.T) {
 	_, _, err = agents.NewWriter(t.Context(), agyPrefix+p.ID)
 	if !errors.Is(err, ErrMissingProject) {
 		t.Fatalf("new writer for stale mirrored project: got %v, want ErrMissingProject", err)
+	}
+}
+
+func TestAntigravityLiveAndTranscript(t *testing.T) {
+	w := agySession{id: "s", client: &acp.Client{}, transcript: transcript{positions: map[string]int{}}}
+	event := func(update string) acp.Live {
+		w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":`+update+`}`))
+		live, _ := w.Snapshot()
+		return live
+	}
+	w.live.Wake()
+	if h := event(`{"sessionUpdate":"tool_call","toolCallId":"past","title":"Past"}`); len(h.Activity) != 0 {
+		t.Fatal("replay leaked historic tools")
+	}
+	w.busy = true
+	w.live.Start("user")
+	_, changed := w.Snapshot()
+	thought := event(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"private"}}`)
+	if thought.Phase != "thinking" || thought.Text != "" {
+		t.Fatal("thought should only change the phase")
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("thought did not wake live reader")
+	}
+	started := event(`{"sessionUpdate":"tool_call","toolCallId":"x","title":"Read","kind":"read","status":"in_progress"}`)
+	done := event(`{"sessionUpdate":"tool_call_update","toolCallId":"x","status":"completed"}`)
+	if started.Phase != "working" || started.ActivityVersion == 0 || done.ActivityVersion <= started.ActivityVersion ||
+		len(done.Activity) != 1 || done.Activity[0].Status != "completed" || done.Activity[0].Kind != "read" {
+		t.Fatal("tool delta lost its presentation fields")
+	}
+	event(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}`)
+	reply := event(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"b"}}`)
+	full := event(`{"sessionUpdate":"agent_message","content":[{"type":"text","text":"abc"}]}`)
+	batch, err := w.batch("")
+	if err != nil || len(batch.Changes) != 1 || reply.Text != "ab" || reply.Phase != "answering" ||
+		full.ID != reply.ID || full.Text != "abc" || full.Epoch == reply.Epoch ||
+		batch.Changes[0].ID != full.ID || batch.Changes[0].Text != full.Text {
+		t.Fatal("preview and transcript disagree")
+	}
+}
+
+// Synthetic v1 server. The first two attempts fail without a user echo.
+// Only a session/cancel notification completes the third prompt.
+func TestV1RetryAdapter(t *testing.T) {
+	if os.Getenv("ORBIT_TEST_V1_RETRY") != "1" {
+		return
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for i := 0; i < 3; i++ {
+		var req struct {
+			ID     int
+			Method string
+		}
+		if in.Decode(&req) != nil || req.Method != "session/prompt" {
+			return
+		}
+		response := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+		switch i {
+		case 0:
+			response["error"] = map[string]int{"code": -32602}
+		case 1:
+			response["result"] = struct{}{}
+		case 2:
+			var cancel struct {
+				ID     *int
+				Method string
+				Params struct{ SessionID string }
+			}
+			if in.Decode(&cancel) != nil || cancel.ID != nil || cancel.Method != "session/cancel" || cancel.Params.SessionID != "s" {
+				return
+			}
+			response["result"] = map[string]string{"stopReason": "cancelled"}
+		}
+		if out.Encode(response) != nil {
+			return
+		}
+	}
+	// Keep the child alive until the parent has consumed the last response.
+	_ = in.Decode(&struct{}{})
+}
+
+func TestAntigravityRetryAndStop(t *testing.T) {
+	t.Setenv("ORBIT_TEST_V1_RETRY", "1")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, err := acp.Start(ctx, []string{os.Args[0], "-test.run=^TestV1RetryAdapter$"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	w := agySession{id: "s", client: c, transcript: transcript{positions: map[string]int{}}}
+	w.live.Wake()
+	for range 2 {
+		if _, err := w.Prompt("hello", "key"); err == nil {
+			t.Fatal("missing prompt failure")
+		}
+		if b, err := w.batch(""); err != nil || len(b.Changes) != 0 {
+			t.Fatal("failed prompt remained in transcript")
+		}
+	}
+	_, changed := w.Snapshot()
+	result := make(chan error, 1)
+	go func() { _, err := w.Prompt("hello", "key"); result <- err }()
+	select {
+	case <-changed:
+	case <-ctx.Done():
+		t.Fatal("prompt did not start")
+	}
+	live, _ := w.Snapshot()
+	if live.ActiveTurn == 0 || w.CancelTurn(ctx, live.ActiveTurn) != nil {
+		t.Fatal("cancel failed")
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	ended, _ := w.Snapshot()
+	b, err := w.batch("")
+	if ended.ActiveTurn != 0 || ended.Outcome != "stopped" || err != nil || len(b.Changes) != 1 || b.Changes[0].ID != live.PromptMessageID {
+		t.Fatal("retry or cancellation lost the single user row")
 	}
 }

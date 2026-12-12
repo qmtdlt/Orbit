@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 )
@@ -107,5 +108,36 @@ func TestCancelledReadDiscardsAdapter(t *testing.T) {
 	if a := r.followReader.take(); a != nil {
 		a.close()
 		t.Fatal("cancelled adapter was returned for reuse")
+	}
+}
+
+func TestBusinessErrorsRetainHealthyReader(t *testing.T) {
+	r := testReader(t)
+	var first *acp.Client
+	for _, result := range []error{acp.ErrSessionUnavailable, acp.RPCError(-32602), nil} {
+		_, err := withReader(t.Context(), r, &r.followReader, func(c *acp.Client) (int, error) {
+			if first == nil {
+				first = c
+			} else if c != first {
+				t.Fatal("business error discarded a healthy adapter")
+			}
+			return 0, result
+		})
+		if !errors.Is(err, result) {
+			t.Fatal("reader did not preserve the business result")
+		}
+	}
+}
+
+func TestCatalogMissRefreshesOnce(t *testing.T) {
+	r := testReader(t)
+	r.catalog.Store(&Catalog{Sessions: map[string]Session{}})
+	r.expires = time.Now().Add(30 * time.Second)
+	if known, err := r.HasSession(t.Context(), "shared"); err != nil || !known {
+		t.Fatal("newly published session hidden by a cached miss")
+	}
+	fresh := r.catalog.Load()
+	if known, err := r.HasSession(t.Context(), "missing"); err != nil || known || r.catalog.Load() != fresh {
+		t.Fatal("consecutive misses did not share a fresh listing")
 	}
 }

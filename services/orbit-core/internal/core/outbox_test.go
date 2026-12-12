@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
 
@@ -84,7 +85,7 @@ func TestCommandsWaitWithoutReservingBusyWriter(t *testing.T) {
 	client.busy.Store(true)
 	v := &writeSession{client: client, until: time.Now().Add(time.Hour)}
 	s := &Server{writers: map[string]*writeSession{"chat": v}}
-	for _, command := range []string{"/goal ship", " /review", "/compact", "/review-branch main"} {
+	for _, command := range []string{"/goal ship", " /review", "/compact", "/review-branch main", "/future-command arg", "/ status"} {
 		v.box.Items = []queuedMessage{{ID: "cmd", Text: command, Mode: "steer", SendNow: true}}
 		s.dispatch("chat", v)
 		if v.operating || v.delivering != "" {
@@ -291,5 +292,31 @@ func TestMultiImagePrompt(t *testing.T) {
 	submit(blocks, 200)
 	if client.callsWithImages != 1 || !reflect.DeepEqual(client.blocks, blocks) {
 		t.Fatal("image-only prompt lost order or was delivered multiple times")
+	}
+}
+
+type failingPrompt struct {
+	stubWriter
+	err error
+}
+
+func (w *failingPrompt) Prompt(string, string) (string, error) { return "", w.err }
+
+func TestDeliveryRetiresOnlyBrokenWriters(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		retired bool
+	}{
+		{acp.ProtocolError("invalid result"), true},
+		{acp.RPCError(-32800), false},
+	} {
+		m := queuedMessage{ID: "request", Mode: "queue", Text: "hello"}
+		v := &writeSession{client: &failingPrompt{err: tc.err}, stop: make(chan struct{}), operating: true,
+			delivering: m.ID, box: outbox{path: filepath.Join(t.TempDir(), "outbox.json"), Items: []queuedMessage{m}}}
+		s := &Server{writers: map[string]*writeSession{"chat": v}}
+		s.deliver("chat", v, m)
+		if (s.writers["chat"] == nil) != tc.retired || !v.box.Items[0].Failed || v.operating {
+			t.Fatal("incorrect writer recovery after failed delivery")
+		}
 	}
 }

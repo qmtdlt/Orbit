@@ -251,3 +251,29 @@ func TestCompletionFiresOncePerRunningTurn(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 }
+
+func TestUnknownEndsForegroundAndUnblocksWriter(t *testing.T) {
+	w := Writer{session: "s"}
+	state := func(name string) Live {
+		raw, _ := json.Marshal(map[string]any{"sessionId": "s", "update": map[string]string{"sessionUpdate": "state_update", "state": name}})
+		w.observe("session/update", raw)
+		live, _ := w.Snapshot()
+		if w.Busy() != (live.ActiveTurn != 0) {
+			t.Fatal("scheduler and live state diverged")
+		}
+		return live
+	}
+	if initial := state("unknown"); initial.ActiveTurn != 0 || initial.Phase != "idle" || initial.Outcome != "" {
+		t.Fatal("unknown started a turn")
+	}
+	first := state("running")
+	if waiting := state("requires_action"); first.ActiveTurn == 0 || waiting.ActiveTurn != first.ActiveTurn {
+		t.Fatal("permission wait lost the active turn")
+	}
+	if ended := state("unknown"); ended.ActiveTurn != 0 || ended.Outcome != "failed" || ended.Phase != "idle" {
+		t.Fatal("lost foreground did not end as failed")
+	}
+	if next := state("requires_action"); next.ActiveTurn <= first.ActiveTurn {
+		t.Fatal("new foreground did not recover")
+	}
+}

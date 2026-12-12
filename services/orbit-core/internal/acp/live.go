@@ -221,7 +221,15 @@ func (w *Writer) PluginContext() (string, []Command) {
 }
 
 func (w *Writer) Snapshot() (Live, <-chan struct{}) {
-	l := &w.live
+	data, changed := w.live.snapshot()
+	if w.client != nil {
+		data.Permissions = w.PendingPermissions()
+	}
+	data.CanListPlugins = w.cwd != ""
+	return data, changed
+}
+
+func (l *liveFeed) snapshot() (Live, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var activeTurn uint64
@@ -243,15 +251,11 @@ func (w *Writer) Snapshot() (Live, <-chan struct{}) {
 			latest = ""
 		}
 	}
-	var permissions []Permission
-	if w.client != nil {
-		permissions = w.PendingPermissions()
-	}
 	return Live{
-		TurnStatus: turn, Permissions: permissions, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
+		TurnStatus: turn, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
 		Phase: l.phase, PromptMessageID: l.promptMessageID, ID: l.id, Text: l.reply.String(), Options: l.options,
 		Activity: activity, ActivityVersion: l.activityVersion, LatestActivityID: latest,
-		PlanMode: l.planMode, CanSetGoal: l.canSetGoal, CanListPlugins: w.cwd != "",
+		PlanMode: l.planMode, CanSetGoal: l.canSetGoal,
 	}, l.changed
 }
 
@@ -272,11 +276,20 @@ func (l *liveFeed) finishReplay() {
 
 // Keep only the tool's public presentation fields for the current turn.
 func (l *liveFeed) tool(id, title, status, kind string) {
+	l.updateTool(id, title, status, kind, false)
+}
+
+func (l *liveFeed) updateTool(id, title, status, kind string, v1 bool) {
 	if id == "" {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// V1 has no foreground state notifications. V2 may already be thinking
+	// about the next step when a previous tool's completion arrives.
+	if v1 && l.running {
+		l.phase = "working"
+	}
 	for i := range l.activity {
 		if l.activity[i].ID == id {
 			if title != "" {
@@ -295,7 +308,10 @@ func (l *liveFeed) tool(id, title, status, kind string) {
 		}
 	}
 	if title == "" {
-		return
+		if !v1 {
+			return
+		}
+		title = "工具"
 	}
 	if len(l.activity) >= 128 {
 		l.activity = l.activity[1:]
@@ -353,7 +369,8 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 		}
 		l.resetPreview(id)
 	case "state_update":
-		if state != "idle" {
+		// codex-acp's foreground states also include idle and unknown.
+		if state == "running" || state == "requires_action" {
 			if l.running {
 				return
 			}
@@ -366,14 +383,8 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 			l.stopping = false
 			l.inferredStop = false
 		} else {
-			// Idle snapshots filter unfinished tools.
-			if len(l.activity) != 0 && l.phase != "idle" {
-				l.activityVersion = l.version + 1
-			}
-			l.phase = "idle"
-			if l.running {
-				l.running = false
-				outcome := "failed"
+			outcome := "failed"
+			if state == "idle" {
 				switch stopReason {
 				case "cancelled":
 					outcome = "stopped"
@@ -387,11 +398,8 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 						outcome = "stopped"
 					}
 				}
-				l.turn.Finish(outcome)
-				if l.onCompletion != nil {
-					go l.onCompletion()
-				}
 			}
+			l.finish(outcome)
 		}
 	case "agent_thought", "agent_thought_chunk":
 		// ACP merges summary and raw reasoning into this notification. Publish
@@ -448,6 +456,54 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 	}
 	l.signal()
 }
+
+// Caller holds mu. Idle snapshots filter unfinished tools.
+func (l *liveFeed) finish(outcome string) {
+	if len(l.activity) != 0 && l.phase != "idle" {
+		l.activityVersion = l.version + 1
+	}
+	l.phase = "idle"
+	if l.running {
+		l.running = false
+		l.turn.Finish(outcome)
+		if l.onCompletion != nil {
+			go l.onCompletion()
+		}
+	}
+}
+
+// V1Feed uses the prompt request and its final response as turn boundaries.
+// The adapter supplies only content and tool notifications between them.
+type V1Feed struct{ liveFeed }
+
+func (l *V1Feed) Wake() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.phase == "" {
+		l.phase = "idle"
+	}
+	l.signal()
+}
+
+func (l *V1Feed) Start(promptID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.resetPreview(promptID)
+	l.turn.Start()
+	l.running = true
+	l.signal()
+}
+
+func (l *V1Feed) Finish(outcome string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.finish(outcome)
+	l.signal()
+}
+
+func (l *V1Feed) Tool(id, title, status, kind string)              { l.updateTool(id, title, status, kind, true) }
+func (l *V1Feed) Content(kind, id string, content json.RawMessage) { l.event(kind, "", id, content) }
+func (l *V1Feed) Snapshot() (Live, <-chan struct{})                { return l.snapshot() }
 
 func (w *Writer) Configure(id, value string) error {
 	snapshot, _ := w.Snapshot()

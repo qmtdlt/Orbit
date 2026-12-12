@@ -46,6 +46,16 @@ func TestDeliveryExpiryExcludesActiveTurnsAndApprovalWait(t *testing.T) {
 	if !v.deliveryExpired(now) {
 		t.Fatal("missing prompt acknowledgement did not time out")
 	}
+	codex := &stubWriter{}
+	codex.busy.Store(true)
+	v.client = codex
+	if v.deliveryExpired(now) {
+		t.Fatal("pending steer killed a running turn")
+	}
+	codex.busy.Store(false)
+	if v.deliveryExpired(now.Add(time.Minute)) || !v.deliveryExpired(now.Add(76*time.Second)) {
+		t.Fatal("post-turn insertion did not receive its own timeout")
+	}
 	client := &timedTurnWriter{last: now.Add(-time.Minute)}
 	v.client = client
 	v.deliverySince = now.Add(-time.Hour)

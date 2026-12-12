@@ -51,6 +51,7 @@ type Reader struct {
 	gate            chan struct{}
 	catalog         atomic.Pointer[Catalog]
 	expires         time.Time
+	nextMissRefresh time.Time
 	listReader      adapterSlot
 	followReader    adapterSlot
 }
@@ -113,7 +114,7 @@ func (r *Reader) catalogForSession(ctx context.Context, id string) (*Catalog, er
 			return cat, nil
 		}
 	}
-	return r.Catalog(ctx)
+	return r.catalogSnapshot(ctx, id)
 }
 
 func (r *Reader) HasSession(ctx context.Context, id string) (bool, error) {
@@ -131,14 +132,6 @@ func (r *Reader) OpenWriter(ctx context.Context, id string) (Writer, error) {
 		return nil, err
 	}
 	session, ok := cat.Sessions[id]
-	if !ok {
-		r.invalidateCatalog()
-		cat, err = r.Catalog(ctx)
-		if err != nil {
-			return nil, err
-		}
-		session, ok = cat.Sessions[id]
-	}
 	if !ok {
 		return nil, ErrMissingSession
 	}
@@ -209,6 +202,10 @@ func (r *Reader) openAdapter(ctx context.Context, promptSuggestions bool) (*acp.
 }
 
 func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
+	return r.catalogSnapshot(ctx, "")
+}
+
+func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalog, error) {
 	gate := r.catalogGate()
 	select {
 	case gate <- struct{}{}:
@@ -220,8 +217,14 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 		return nil, err
 	}
 	saved, revision := r.Projects.snapshot()
-	if cat := r.catalog.Load(); cat != nil && revision == r.projectRevision && time.Now().Before(r.expires) {
-		return cat, nil
+	now := time.Now()
+	if cat := r.catalog.Load(); cat != nil && revision == r.projectRevision && now.Before(r.expires) {
+		_, listed := cat.Sessions[missingID]
+		if missingID == "" || listed || now.Before(r.nextMissRefresh) {
+			return cat, nil
+		}
+		// Coalesce misses across sessions while the regular listing is fresh.
+		r.nextMissRefresh = now.Add(2 * time.Second)
 	}
 	catalog, err := withReader(ctx, r, &r.listReader, func(c *acp.Client) (*Catalog, error) {
 		return r.readCatalog(c, saved)
@@ -232,6 +235,9 @@ func (r *Reader) Catalog(ctx context.Context) (*Catalog, error) {
 	r.projectRevision = revision
 	r.catalog.Store(catalog)
 	r.expires = time.Now().Add(30 * time.Second)
+	if missingID != "" {
+		r.nextMissRefresh = time.Now().Add(2 * time.Second)
+	}
 	return catalog, nil
 }
 

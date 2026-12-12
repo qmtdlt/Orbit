@@ -24,4 +24,24 @@ final class ConnectionTests: XCTestCase {
         XCTAssertLessThan(delta, replay)
         XCTAssertGreaterThan(live, 20)
     }
+
+    func testRetryReconfirmsLiveWithoutReplayingHistory() throws {
+        let fields: [String: Any] = ["after": 23, "lease": "current", "offset": 42, "epoch": 12, "activityVersion": 9]
+        let retry = try XCTUnwrap(OrbitHTTP.retryBody("v1/sessions/thread/live", fields))
+        XCTAssertEqual(retry["after"] as? Int, 0)
+        XCTAssertEqual(retry["lease"] as? String, "current")
+        for key in ["epoch", "offset", "activityVersion"] {
+            XCTAssertEqual(retry[key] as? Int, fields[key] as? Int)
+        }
+        let updates = OrbitHTTP.retryBody("v1/sessions/thread/updates", ["cursor": "resume"])
+        XCTAssertEqual(updates?["cursor"] as? String, "resume")
+        XCTAssertNil(updates?["after"])
+    }
+
+    func testCommandScheduling() {
+        XCTAssertTrue(ChatSendMode.requiresIdle(" /status"))
+        XCTAssertTrue(ChatSendMode.requiresIdle("/future-command argument"))
+        XCTAssertFalse(ChatSendMode.requiresIdle("/$skill argument"))
+        XCTAssertFalse(ChatSendMode.requiresIdle("/Users/example/notes"))
+    }
 }

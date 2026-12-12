@@ -133,7 +133,7 @@ func (a *Agents) retain(w *agySession) {
 			delete(a.active, w.id)
 		}
 	}
-	w.client.BindPermissionSession(w.id, func() { w.mu.Lock(); defer w.mu.Unlock(); w.signal() })
+	w.client.BindPermissionSession(w.id, w.live.Wake)
 	a.active[w.id] = w
 }
 func (a *Agents) OpenWriter(ctx context.Context, id string) (Writer, error) {

@@ -85,11 +85,17 @@ func TestConfigAndLiveLease(t *testing.T) {
 			t.Fatalf("unexpected %s: %d", tc.path, w.Code)
 		}
 	}
-	if device.configured != "fast-mode=on" {
-		t.Fatal("setting not submitted")
-	}
 	if device.stopped != 3 {
 		t.Fatal("stop did not target the selected turn")
+	}
+	session.operating, session.delivering = true, "waiting"
+	if w := post(stop, token, `{"lease":"current","turn":4}`); w.Code != 200 || device.stopped != 4 ||
+		!session.operating || session.stopping || session.delivering != "waiting" {
+		t.Fatal("cancel blocked on or released a pending delivery")
+	}
+	session.operating, session.delivering = false, ""
+	if device.configured != "fast-mode=on" {
+		t.Fatal("setting not submitted")
 	}
 	for _, tc := range []struct {
 		body  string

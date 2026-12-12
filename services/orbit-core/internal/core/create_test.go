@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
@@ -15,14 +16,19 @@ import (
 
 type newArchive struct {
 	Archive
-	calls  int
-	writer *defaultsWriter
+	calls            int
+	writer           *defaultsWriter
+	started, proceed chan struct{}
 }
 
 func (a *newArchive) NewWriter(_ context.Context, project string) (string, history.Writer, error) {
 	a.calls++
 	if project != "project" {
 		return "", nil, history.ErrMissingProject
+	}
+	if a.started != nil {
+		close(a.started)
+		<-a.proceed
 	}
 	a.writer = &defaultsWriter{stubWriter: stubWriter{done: make(chan struct{})}}
 	return "new-id", a.writer, nil
@@ -56,7 +62,34 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	if post("unknown", token).Code != 404 {
 		t.Fatal("unknown project accepted")
 	}
-	w := post("project", token)
+	// Saturated history reads must not prevent a new writer from opening.
+	for range cap(s.slots) {
+		s.slots <- struct{}{}
+	}
+	a.started, a.proceed = make(chan struct{}), make(chan struct{})
+	first, retry := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- post("project", token) }()
+	select {
+	case <-a.started:
+	case <-time.After(time.Second):
+		close(a.proceed)
+		t.Fatal("creation waited for a read slot")
+	}
+	go func() { retry <- post("project", token) }()
+	select {
+	case <-retry:
+		close(a.proceed)
+		t.Fatal("retry returned before the original creation completed")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(a.proceed)
+	w := <-first
+	if dup := <-retry; dup.Code != 200 || dup.Body.String() != w.Body.String() {
+		t.Fatal("concurrent retry did not receive the original result")
+	}
+	for range cap(s.slots) {
+		<-s.slots
+	}
 	var row history.Session
 	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &row) != nil || row.ID != "new-id" || row.Project != "project" {
 		t.Fatalf("bad session: %s", w.Body.String())
@@ -75,6 +108,9 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	s.stopWriter(row.ID, session)
 	s.writeMu.Unlock()
 	<-session.closed
+	if known, empty := s.newSessionState(row.ID); known || !empty {
+		t.Fatal("released blank session would attempt to read missing history")
+	}
 }
 
 type defaultsWriter struct {

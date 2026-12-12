@@ -1,6 +1,7 @@
 import SwiftUI
 import CryptoKit
 import Combine
+import Darwin
 
 enum ChatSendMode: String, CaseIterable {
     case immediate = "steer"
@@ -13,13 +14,10 @@ enum ChatSendMode: String, CaseIterable {
 
     // Mirror Core's queuedMessage.waitsForIdle for the send hint and queue controls.
     static func requiresIdle(_ text: String) -> Bool {
-        guard let command = text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
-              command.first == "/" else { return false }
-        switch command.lowercased() {
-        case "/plan", "/status", "/rename", "/logout", "/skills", "/mcp", "/compact",
-             "/review", "/review-branch", "/review-commit", "/goal": return true
-        default: return false
-        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.first == "/",
+              let name = trimmed.dropFirst().split(maxSplits: 1, whereSeparator: \.isWhitespace).first else { return false }
+        return name.first != "$" && !name.contains("/") && !name.contains("\\")
     }
 }
 
@@ -204,6 +202,7 @@ private struct OutgoingMessage {
     @ObservationIgnored private var historyPass = 0
     @ObservationIgnored private var historyRequested = false
     @ObservationIgnored private var historyWait: Task<Void, Never>?
+    let layouts = AnswerLayouts()
     var history: [Message] = []
     var writer = Writer(state: "loading")
     var live: Live?
@@ -276,9 +275,9 @@ private struct OutgoingMessage {
         self.core = core
         sessionID = id
         base = "v1/sessions/\(id)/"
-        let scope = core.record.credentials.ticket + "/" + id
-        pendingKey = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
-        pendingFile = URL.applicationSupportDirectory.appending(path: "Unconfirmed", directoryHint: .isDirectory).appending(path: pendingKey)
+        let file = core.unconfirmed.file(for: id)
+        pendingFile = file
+        pendingKey = file.lastPathComponent
         queueCache.totalCostLimit = 32 << 20
         queueCache.countLimit = 24
     }
@@ -306,9 +305,13 @@ private struct OutgoingMessage {
     private func resolveOutgoing(_ requestID: String, as messageID: String?) {
         guard let i = outgoing.firstIndex(where: { $0.requestID == requestID }) else { return }
         let oldID = outgoing[i].id
-        let anchor = messageID ?? outgoing[i].afterID
+        // A local Codex command can have a receipt without a durable user row.
+        // Let history provide the bubble for commands that do get persisted.
+        let command = !sessionID.hasPrefix("agy-") && ChatSendMode.requiresIdle(outgoing[i].text)
+        let confirmedID = command ? nil : messageID
+        let anchor = confirmedID ?? outgoing[i].afterID
         for j in outgoing.indices where outgoing[j].afterID == oldID { outgoing[j].afterID = anchor }
-        if let messageID, !history.contains(where: { $0.id == messageID }) {
+        if let messageID = confirmedID, !history.contains(where: { $0.id == messageID }) {
             outgoing[i].messageID = messageID
         } else {
             outgoing.remove(at: i)
@@ -323,9 +326,12 @@ private struct OutgoingMessage {
         // A 202 only means Core queued the first prompt. Keep a draft until
         // the adapter actually publishes a user row, even across Core restarts.
         if accepted, history.isEmpty, !sessionID.hasPrefix("agy-") {
-            try? FileManager.default.moveItem(at: pendingFile, to: firstFile)
+            // Same directory, so rename atomically replaces a stale recovery copy.
+            // If the move fails, preserve the source for the next reconciliation.
+            guard Darwin.rename(pendingFile.path, firstFile.path) == 0 else { return }
+        } else {
+            try? FileManager.default.removeItem(at: pendingFile)
         }
-        try? FileManager.default.removeItem(at: pendingFile)
         Vault.remove(pendingKey)
     }
     // Wake the single cursor reader rather than starting competing reads.
@@ -340,6 +346,7 @@ private struct OutgoingMessage {
         if !restoredHistory {
             let savedPending = await Pending.read(pendingFile)
             let saved = await core.cache.transcript(sessionID)
+            if let saved { await layouts.prepare(saved.messages) }
             guard !Task.isCancelled, core.isPaired else { return }
             restoredHistory = true
             pending = savedPending ?? Vault.load(pendingKey)
@@ -358,7 +365,8 @@ private struct OutgoingMessage {
             let pass = historyPass
             do {
                 let batch: Batch = try await core.request(base + "updates", ["cursor": cursor])
-                guard !Task.isCancelled else { return }
+                if !batch.changes.isEmpty { await layouts.prepare(batch.changes) }
+                guard !Task.isCancelled, core.isPaired else { return }
                 // Older hosts do not return delivery IDs. Only match new history rows
                 // on those hosts, consuming one local send per matching user message.
                 let legacyEchoes = batch.writer.receipts == nil && !outgoing.isEmpty
@@ -391,6 +399,10 @@ private struct OutgoingMessage {
                 }
                 previews.reconcile(with: history, generation: pass)
                 for item in outgoing {
+                    if batch.writer.outbox?.contains(where: { $0.id == item.requestID && $0.failed == true }) == true {
+                        resolveOutgoing(item.requestID, as: nil)
+                        continue
+                    }
                     let inFlight = batch.writer.delivering == item.requestID ? batch.writer.deliveringMessageId : nil
                     if let id = batch.writer.receipts?[item.requestID] ?? inFlight ?? item.messageID {
                         resolveOutgoing(item.requestID, as: id)
@@ -448,8 +460,11 @@ private struct OutgoingMessage {
                         guard generation == writeGeneration else { continue }
                         writeGeneration += 1
                         setWriter(Writer(state: "loading"))
+                        sessionUnavailable = failure.status == 404
+                        if sessionUnavailable {
+                            Task { _ = try? await core.refreshHost(force: true) }
+                        }
                         if failure.code == "session_missing" || failure.status == 401 {
-                            sessionUnavailable = failure.status == 404
                             history = []
                             cursor = ""
                             revision += 1
@@ -459,21 +474,18 @@ private struct OutgoingMessage {
                         // A catalog miss is ambiguous, especially just after a restart.
                         // Preserve the cursor, the visible history and any unsent text.
                         unlistedCount += 1
-                        sessionUnavailable = true
                         syncError = "电脑暂时找不到这个会话。"
                         if unlistedCount >= 3 { return }
                     }
                 } else if let network = error as? URLError {
                     syncError = OrbitHTTP.connectionMessage(network) + "正在重连。"
                 } else {
-                    syncError = "无法读取同步结果。\(error.localizedDescription)"
+                    syncError = "无法读取同步结果，正在重试。"
                 }
             }
             guard !Task.isCancelled else { return }
             if historyRequested && syncError == nil { continue }
-            // The host can reuse its catalog for 30 seconds. Make the last
-            // automatic retry after that snapshot expires.
-            let delay: Duration = syncError != nil ? .seconds(syncDisconnected ? 2 : (unlistedCount == 2 ? 26 : 5))
+            let delay: Duration = syncError != nil ? .seconds(syncDisconnected || unlistedCount > 0 ? 2 : 5)
                 : (previews.awaitingHistory ? .milliseconds(450) : .seconds(3))
             let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
             historyWait = wait
@@ -488,6 +500,7 @@ private struct OutgoingMessage {
         while !Task.isCancelled && writer.lease == lease {
             do {
                 let previous = live
+                if confirmedNetwork != core.readGeneration { version = 0 }
                 var fields: [String: Any] = ["lease": lease, "after": version,
                     "epoch": previous?.epoch ?? 0, "offset": previous?.text?.utf8.count ?? 0]
                 // Only send the optional revision to hosts that advertised it.
@@ -643,6 +656,12 @@ private struct OutgoingMessage {
         }
     }
 
+    func finishDraftTransfer() {
+        if let current = core.pendingRequestIDs[sessionID], current != pending?.requestId { return }
+        clearPending()
+        try? FileManager.default.removeItem(at: firstFile)
+    }
+
     // Editing takes a message out of Core's queue. Never remove it until all
     // attachments are available, or populate the composer before Core agrees.
     func updateQueue(_ operation: QueueAction, id: String) async -> Bool {
@@ -654,8 +673,14 @@ private struct OutgoingMessage {
         }
         action = true
         var edit: Pending?
+        let changesMembership = operation == .edit || operation == .remove
+        if changesMembership, !core.queueEditsInFlight.insert(sessionID).inserted {
+            action = false
+            notice = "上一次队列操作正在确认，请稍后重试。"
+            return false
+        }
         defer {
-            if edit != nil { core.queueEditsInFlight.remove(sessionID) }
+            if changesMembership { core.queueEditsInFlight.remove(sessionID) }
             action = false
             editingQueueID = nil
             requestHistory()
@@ -674,13 +699,14 @@ private struct OutgoingMessage {
                       writer.outbox?.contains(where: { $0.id == id }) == true else {
                     throw OrbitFailure(message: "消息状态已更新，无法取回。")
                 }
-                guard core.queueEditsInFlight.insert(sessionID).inserted else {
-                    throw OrbitFailure(message: "上一次编辑正在确认，请稍后重试。")
-                }
                 let backup = Pending(requestId: id, text: item.text, images: restored.images, files: restored.files)
                 edit = backup
                 queuedEditID = nil
                 try await backup.save(to: editFile)
+                guard core.isPaired else {
+                    discardEdit()
+                    throw CancellationError()
+                }
                 try Task.checkCancellation()
                 guard writer.lease == lease else { throw OrbitFailure(message: "连接已更新，请重新确认队列。") }
             }
@@ -692,7 +718,14 @@ private struct OutgoingMessage {
                 writer.outbox?.removeAll { $0.id == id }
                 queueCache.removeObject(forKey: id as NSString)
                 resolveOutgoing(id, as: nil)
-                if queuedEditID == id { discardEdit() }
+                if operation == .remove {
+                    if queuedEditID == id || recoveredEdit?.requestId == id {
+                        discardEdit()
+                    } else if queuedEditID == nil,
+                              let saved = await Pending.read(editFile), saved.requestId == id {
+                        discardEdit()
+                    }
+                }
                 if history.isEmpty, let first = await Pending.read(firstFile), first.requestId == id {
                     try? FileManager.default.removeItem(at: firstFile)
                 }
@@ -725,7 +758,7 @@ private struct OutgoingMessage {
     }
 
     func perform(_ path: String, body: [String: Any] = [:]) async {
-        guard !action, let lease = writer.lease else { return }
+        guard core.isPaired, !action, let lease = writer.lease else { return }
         if path == "stop" {
             guard let id = body["turn"] as? UInt64, id == stoppableTurn else { return }
             turn.stopping = id
@@ -736,6 +769,13 @@ private struct OutgoingMessage {
         fields["lease"] = lease
         do {
             if path == "prompts" {
+                // A cold-start chat can acquire its lease before /host returns.
+                // Join that request before deciding whether to send a queue mode.
+                if pending == nil && core.hostInfo.isEmpty {
+                    try await core.refreshHost()
+                    try Task.checkCancellation()
+                    guard writer.lease == lease, core.isPaired else { return }
+                }
                 let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard pending != nil || ((!text.isEmpty || hasAttachments) && text.utf8.count <= 32768) else {
                     notice = "请输入不超过 32 KB 的消息。"; return
@@ -949,8 +989,9 @@ struct ChatView: View {
                     let row: Conversation = try await chat.core.request("v1/projects/\(projectID)/sessions", creationFields)
                     try Task.checkCancellation()
                     let connected = Chat(core: chat.core, id: row.id)
-                    if recoveryCreation != nil {
-                        await chat.copyDraft(to: connected)
+                    let recovering = recoveryCreation == nil ? nil : chat
+                    if let recovering {
+                        await recovering.copyDraft(to: connected)
                         try Task.checkCancellation()
                         openedFromCreate = true
                         recoveryCreation = nil
@@ -959,6 +1000,7 @@ struct ChatView: View {
                     }
                     chat = connected
                     created(row)
+                    if let recovering, recovering.base != connected.base { recovering.finishDraftTransfer() }
                 } catch {
                     if !Task.isCancelled { creationError = error.localizedDescription }
                     return
@@ -1166,10 +1208,10 @@ struct ChatView: View {
     }
 
     private func queueView(_ items: [QueuedMessage]) -> some View {
-        let compact = verticalSizeClass == .compact || (composing && chat.hasAttachments)
+        let compact = verticalSizeClass == .compact || composing
         return ChatQueueView(items: items, delivering: chat.writer.delivering, editing: chat.editingQueueID,
                       canGuide: chat.core.outboxSendNow && chat.writer.serialDelivery != true,
-                      rowLimit: compact ? 1 : (composing || chat.hasAttachments ? 2 : 4),
+                      rowLimit: compact ? 1 : (chat.hasAttachments ? 2 : 4),
                       thumbnail: { item, id in
             ConversationImage(core: chat.core, path: chat.base + "images/" + id,
                               localData: chat.queuedPreview(item), compact: true)
@@ -1410,6 +1452,9 @@ private struct BottomEdge: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+// Keep the scroll destination distinct from message IDs and inline image paths.
+private enum TranscriptTarget: Hashable { case end }
+
 private struct LatestMessageButton: View {
     let action: () -> Void
 
@@ -1423,36 +1468,55 @@ private struct LatestMessageButton: View {
 @available(iOS 18.0, *)
 private struct FollowChatEdge: ViewModifier {
     let showingTools: Bool
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition(idType: TranscriptTarget.self, edge: .bottom)
     @State private var atBottom = true
     @State private var userScrolling = false
-
-    private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY < 80
-    }
+    @State private var awaitingEnd = false
+    @State private var scrollGeneration = 0
 
     func body(content: Content) -> some View {
         content
-            .scrollPosition($position)
+            .scrollPosition($position, anchor: .bottom)
+            .onScrollTargetVisibilityChange(idType: TranscriptTarget.self) { visible in
+                atBottom = visible.contains(.end)
+                if atBottom { awaitingEnd = false }
+            }
             .onScrollPhaseChange { _, phase, context in
+                if phase == .tracking || phase == .interacting { awaitingEnd = false }
                 if phase == .interacting { userScrolling = true }
                 guard phase == .idle, userScrolling else { return }
                 userScrolling = false
                 // A drag clears the edge position. Restore it once, after deceleration.
-                if !showingTools && nearBottom(context.geometry) { position.scrollTo(edge: .bottom) }
+                let geometry = context.geometry
+                if !showingTools && abs(geometry.contentSize.height - geometry.visibleRect.maxY) < 80 {
+                    position.scrollTo(edge: .bottom)
+                }
             }
+            .id(scrollGeneration)
             .onChange(of: showingTools) { _, expanded in
-                if expanded { position = ScrollPosition() }
+                awaitingEnd = false
+                if expanded { position = ScrollPosition(idType: TranscriptTarget.self) }
                 else if atBottom && !userScrolling { position.scrollTo(edge: .bottom) }
             }
-            // Never issue a scroll from a layout update. Lazy row estimates can
-            // change again as a result of the scroll itself.
-            .onScrollGeometryChange(for: Bool.self, of: nearBottom) { _, near in
-                atBottom = near
+            .task(id: awaitingEnd) {
+                // A stale lazy layout can leave the entire viewport beyond the
+                // last row. Recover once for this tap only, never during a drag
+                // or in a geometry callback. Keep the chat and narration alive.
+                guard awaitingEnd else { return }
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !Task.isCancelled, awaitingEnd, !atBottom, !userScrolling else { return }
+                awaitingEnd = false
+                position = ScrollPosition(idType: TranscriptTarget.self, edge: .bottom)
+                scrollGeneration += 1
             }
             .overlay(alignment: .bottom) {
                 if !atBottom && !userScrolling {
-                    LatestMessageButton { position.scrollTo(edge: .bottom) }
+                    LatestMessageButton {
+                        // Target the actual footer. A distant edge depends on
+                        // the estimated height of every unmeasured lazy row.
+                        awaitingEnd = true
+                        position.scrollTo(id: TranscriptTarget.end, anchor: .bottom)
+                    }
                 }
             }
     }
@@ -1470,13 +1534,13 @@ private struct LegacyFollowChatEdge: ViewModifier {
             .defaultScrollAnchor(.bottom)
             .onPreferenceChange(BottomEdge.self) { follow = $0 < height + 100 }
             .onChange(of: revision) { _, _ in
-                if follow && !showingTools { proxy.scrollTo("bottom", anchor: .bottom) }
+                if follow && !showingTools { proxy.scrollTo(TranscriptTarget.end, anchor: .bottom) }
             }
             .overlay(alignment: .bottom) {
                 if !follow {
                     LatestMessageButton {
                         follow = true
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                        proxy.scrollTo(TranscriptTarget.end, anchor: .bottom)
                     }
                 }
             }
@@ -1575,7 +1639,7 @@ private struct Transcript: View {
                         }
                         messageImages(m)
                         if !m.text.isEmpty {
-                            AnswerText(text: m.text, core: chat.core, sessionBase: chat.base,
+                            AnswerText(text: m.text, core: chat.core, sessionBase: chat.base, layouts: chat.layouts,
                                        isStreaming: chat.live?.messageId == m.id && chat.live?.running == true)
                                 .lineSpacing(4)
                         }
@@ -1594,14 +1658,24 @@ private struct Transcript: View {
                 let messages = chat.messages
                 let progress = chat.transcriptProgress(for: messages)
                 let transcript = ScrollView {
-                    // Keep the visible tail in the same stack that corrects the
-                    // estimated heights of older rows as they scroll off screen.
-                    LazyVStack(alignment: .leading, spacing: 22) {
+                    let content = Group {
                         rows(messages, progress: progress, width: size.size.width)
                         if let current = progress.trailing {
                             progressRow(current)
                         }
-                        Color.clear.frame(height: 1).padding(.bottom, 12).id("bottom")
+                        Color.clear.frame(height: 13).id(TranscriptTarget.end)
+                    }
+                    // Short transcripts can have a single multi-screen row. Measure
+                    // it unconditionally, even when the keyboard narrows the viewport.
+                    // For longer histories keep all rows and the anchor in one lazy stack.
+                    Group {
+                        if messages.count <= 12 {
+                            VStack(alignment: .leading, spacing: 22) { content }
+                                .scrollTargetLayout()
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 22) { content }
+                                .scrollTargetLayout()
+                        }
                     }
                     .padding(.horizontal, 21).padding(.top, 12)
                     .background {

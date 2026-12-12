@@ -55,21 +55,31 @@ private struct OrbitHome: View {
 
     var body: some View {
         GeometryReader { viewport in
-            // Lay out the pages in the keyboard-safe viewport. The second reader
-            // measures the same window without the keyboard, even during dismissal.
+            // The keyboard covers the bar. Reserve only the larger inset so
+            // showing or hiding the bar cannot resize the transcript a second time.
             GeometryReader { container in
+                let barHeight: CGFloat = 44
+                let keyboard = max(0, container.size.height - viewport.size.height)
+                let pageHeight = max(0, container.size.height - max(barHeight, keyboard))
                 VStack(spacing: 0) {
-                    tabPages
-                    if container.size.height <= viewport.size.height + 1 {
-                        bottomNavigation
-                    }
+                    tabPages.frame(height: pageHeight)
+                    Spacer(minLength: 0)
+                    bottomNavigation
+                        .frame(height: barHeight)
+                        .opacity(keyboard > 1 ? 0 : 1)
+                        .allowsHitTesting(keyboard <= 1)
+                        .accessibilityHidden(keyboard > 1)
                 }
-                .frame(width: viewport.size.width, height: viewport.size.height)
+                .frame(width: viewport.size.width, height: container.size.height)
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(pageBackground.ignoresSafeArea())
         .tint(.primary)
+        .onChange(of: phase) { _, state in
+            if state == .background { store.setBackgrounded(true) }
+            if state == .active { store.setBackgrounded(false) }
+        }
         .task(id: phase) { if phase == .active { store.restore(); await notifications.refresh() } }
         .task(id: "\(phase == .active)-\(notifications.denied)-\(notifications.token ?? "")-\(store.devices.map(\.id))") {
             if phase == .active { await notifications.sync(store.devices) }

@@ -13,6 +13,7 @@ import (
 // A retry with the same device-scoped request ID recovers the original session.
 // Keep its row visible while the adapter waits for the first prompt to be saved.
 type creation struct {
+	done    chan struct{}
 	sent    bool
 	lease   string
 	project string
@@ -42,31 +43,51 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	key := d.ID + "/" + b.RequestID
 	now := time.Now()
 	for k, c := range s.creates {
-		if now.After(c.until) && s.writers[c.row.ID] == nil {
+		if c.row.ID != "" && now.After(c.until) && s.writers[c.row.ID] == nil {
 			delete(s.creates, k)
 		}
 	}
 	if c := s.creates[key]; c != nil {
+		s.writeMu.Unlock()
+		if c.project != project {
+			problem(w, 409, "同一创建编号不能更换项目")
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-c.done:
+		}
+		s.writeMu.Lock()
+		fresh, allowed := s.authorized(w, r)
 		row := c.row
 		s.writeMu.Unlock()
-		if c.project != project || row.ID == "" {
-			problem(w, 409, "创建请求正在处理或编号冲突")
+		if !allowed {
+			return
+		}
+		if fresh.ID != d.ID || fresh.Grant != d.Grant {
+			problem(w, 403, "设备授权已变化")
+			return
+		}
+		if row.ID == "" {
+			problem(w, 502, "创建会话失败，请重试")
 			return
 		}
 		send(w, 200, row)
 		return
 	}
-	record := &creation{project: project, until: now.Add(15 * time.Minute)}
+	record := &creation{project: project, until: now.Add(15 * time.Minute), done: make(chan struct{})}
+	defer close(record.done)
 	s.creates[key] = record
 	s.writeMu.Unlock()
 
-	if !waitForSlot(r.Context(), s.slots, w) {
+	if !waitForSlot(r.Context(), s.createSlots, w) {
 		s.writeMu.Lock()
 		delete(s.creates, key)
 		s.writeMu.Unlock()
 		return
 	}
-	defer func() { <-s.slots }()
+	defer func() { <-s.createSlots }()
 	ctx, cancel := context.WithCancel(context.Background())
 	timer := time.AfterFunc(75*time.Second, cancel)
 	id, client, err := s.archive.NewWriter(ctx, project)
@@ -130,6 +151,10 @@ func (s *Server) newSessionState(id string) (known, empty bool) {
 	for _, c := range s.creates {
 		if c.row.ID == id {
 			v := s.writers[id]
+			if !c.sent && v == nil {
+				// No writer and no durable history. Keep the phone's draft.
+				return false, true
+			}
 			empty := v != nil && v.lease == c.lease && !c.sent && v.lastKey == ""
 			// Antigravity reads the open writer directly, including its first turn.
 			if empty && strings.HasPrefix(id, "agy-") {

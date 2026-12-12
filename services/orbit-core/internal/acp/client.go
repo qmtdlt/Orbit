@@ -49,6 +49,7 @@ func Start(ctx context.Context, argv []string) (*Client, error) {
 		return nil, errors.New("missing agent executable")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	configureProcess(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -86,7 +87,7 @@ func (c *Client) Close() {
 	select {
 	case <-c.done:
 	case <-time.After(3 * time.Second):
-		c.cmd.Process.Kill()
+		c.cmd.Cancel()
 		<-c.done
 	}
 }
@@ -94,15 +95,28 @@ func (c *Client) Close() {
 // Call consumes notifications before the response, including session history replay.
 // Server-supplied text, error data and stderr can contain private conversation content.
 func (c *Client) Call(method string, params any, result any, notify func(string, json.RawMessage)) error {
+	return c.CallWithSent(method, params, result, notify, nil)
+}
+
+// Publish a cancellable v1 turn only after its request is on the pipe.
+func (c *Client) CallWithSent(method string, params any, result any, notify func(string, json.RawMessage), sent func()) error {
 	c.next++
 	if err := c.request(method, params); err != nil {
 		return err
+	}
+	if sent != nil {
+		sent()
 	}
 	f, err := c.nextResponse(notify)
 	if err != nil {
 		return err
 	}
 	return c.decode(f, result)
+}
+
+// A notification shares the write lock but never consumes a request ID or response.
+func (c *Client) CancelSession(session string) error {
+	return c.write(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": session}})
 }
 
 func (c *Client) write(v any) error {

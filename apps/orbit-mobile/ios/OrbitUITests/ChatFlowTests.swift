@@ -375,6 +375,110 @@ final class ChatFlowTests: XCTestCase {
         returnToPairing(app)
     }
 
+    private func openFixtureChat(_ invite: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        pair(invite, in: app)
+        app.buttons["device-agent-Codex"].firstMatch.tap()
+        let project = app.buttons["project-row"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.tap()
+        let session = app.buttons["session-row"].firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        return app
+    }
+
+    func testFirstJumpToLatestFromLongUserBubble() throws {
+        guard let invite = ProcessInfo.processInfo.environment["ORBIT_SCROLL_INVITE"] else {
+            throw XCTSkip("Run the isolated Core scrolling fixture.")
+        }
+        let app = openFixtureChat(invite)
+        let transcript = app.scrollViews.firstMatch
+        let latest = app.buttons["回到最新消息"]
+        let tail = transcript.staticTexts["这是最末尾的回复。"]
+        let question = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "超长提问")).firstMatch
+        XCTAssertTrue(tail.waitForExistence(timeout: 10))
+        XCTAssertTrue(tail.isHittable)
+        let bottomY = tail.frame.midY
+        func settled() -> Bool {
+            !latest.exists && tail.exists && tail.isHittable &&
+            transcript.frame.contains(CGPoint(x: tail.frame.midX, y: tail.frame.midY)) &&
+            abs(tail.frame.midY - bottomY) <= 4
+        }
+        // The first tap must work before any fling to the bottom or manual correction.
+        for _ in 0..<2 {
+            for _ in 0..<3 { transcript.swipeDown(velocity: .slow) }
+            XCTAssertTrue(latest.waitForExistence(timeout: 5))
+            XCTAssertTrue(question.exists && question.frame.intersects(transcript.frame))
+            XCTAssertFalse(tail.exists && tail.isHittable)
+            XCTAssertFalse(app.keyboards.firstMatch.exists)
+            latest.tap()
+            let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in settled() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 2), .completed)
+            let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !settled() }, object: nil)
+            lost.isInverted = true
+            XCTAssertEqual(XCTWaiter.wait(for: [lost], timeout: 1.5), .completed)
+        }
+        app.tabBars.buttons["设备管理"].tap()
+        returnToPairing(app)
+    }
+
+    func testLongReplyWithTwoQueuedMessagesAcrossKeyboardResizes() throws {
+        guard let invite = ProcessInfo.processInfo.environment["ORBIT_KEYBOARD_INVITE"] else {
+            throw XCTSkip("Run the isolated Core keyboard fixture.")
+        }
+        let app = openFixtureChat(invite)
+        let take = app.buttons["接着问"]
+        XCTAssertTrue(take.waitForExistence(timeout: 10))
+        take.tap()
+
+        let input = app.descendants(matching: .any)["compose"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let transcript = app.scrollViews.firstMatch
+        let tail = transcript.staticTexts["长消息最后一行"]
+        let queue = app.scrollViews["chat-queue"]
+        XCTAssertTrue(app.buttons["停止回复"].waitForExistence(timeout: 10))
+        XCTAssertTrue(tail.waitForExistence(timeout: 5))
+        // Commands are queued independently of the simulator's default send mode.
+        for command in ["/status", "/plan"] {
+            input.tap()
+            input.typeText(command)
+            app.buttons["发送"].tap()
+            XCTAssertTrue(queue.staticTexts[command].waitForExistence(timeout: 10))
+        }
+        let rows = queue.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "queue-row-"))
+        XCTAssertEqual(rows.count, 2)
+        let twoRows = queue.frame.height
+
+        func checkVisible(keyboardShown: Bool) {
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                keyboard.exists == keyboardShown && tail.exists && tail.isHittable &&
+                transcript.frame.contains(CGPoint(x: tail.frame.midX, y: tail.frame.midY)) &&
+                tail.frame.maxY <= queue.frame.minY + 1 &&
+                (keyboardShown ? queue.frame.height < twoRows : abs(queue.frame.height - twoRows) < 1)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
+            let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !tail.exists || !tail.isHittable || !transcript.frame.intersects(tail.frame)
+            }, object: nil)
+            lost.isInverted = true
+            XCTAssertEqual(XCTWaiter.wait(for: [lost], timeout: 0.8), .completed)
+        }
+
+        checkVisible(keyboardShown: false)
+        for _ in 0..<3 {
+            input.tap()
+            checkVisible(keyboardShown: true)
+            transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+            checkVisible(keyboardShown: false)
+            XCTAssertEqual(rows.count, 2)
+        }
+        app.tabBars.buttons["设备管理"].tap()
+        returnToPairing(app)
+    }
+
     func testMultipleDevices() throws {
         let env = ProcessInfo.processInfo.environment
         guard let win = env["ORBIT_WIN_INVITE"], let linux = env["ORBIT_LINUX_INVITE"] else {

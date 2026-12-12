@@ -117,6 +117,7 @@ func TestFollowLookupUsesListedSessionWithoutRefreshingEitherAgent(t *testing.T)
 	}
 	// An unknown ID still needs the current provider's listing.
 	agents.primary.expires = time.Now().Add(time.Minute)
+	agents.primary.nextMissRefresh = time.Now().Add(time.Second)
 	known, err := agents.HasSession(context.Background(), "unlisted")
 	if err != nil || known {
 		t.Fatalf("unlisted: known=%v err=%v", known, err)

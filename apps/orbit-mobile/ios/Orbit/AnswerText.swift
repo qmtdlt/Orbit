@@ -9,12 +9,12 @@ struct AnswerText: View {
     @State private var copied: Int?
     @StateObject private var rendered: RenderedAnswer
 
-    init(text: String, core: Connection, sessionBase: String, isStreaming: Bool = false) {
+    init(text: String, core: Connection, sessionBase: String, layouts: AnswerLayouts, isStreaming: Bool = false) {
         let source = AnswerSource(text: text, streaming: isStreaming)
         self.source = source
         self.core = core
         self.sessionBase = sessionBase
-        _rendered = StateObject(wrappedValue: RenderedAnswer(source))
+        _rendered = StateObject(wrappedValue: RenderedAnswer(source, layouts: layouts))
     }
 
     var body: some View {
@@ -68,21 +68,50 @@ private enum AnswerPart: Sendable {
     }
 }
 
-// Keep small replies ready on first layout. Parse large history entries and
-// streaming updates off the main actor, serialized per reply.
+// Prepare recent, complete history rows before publishing them to the scroll
+// view. Keep this cache private to the open conversation.
+@MainActor final class AnswerLayouts {
+    private final class Layout: Sendable {
+        let parts: [AnswerPart]
+        init(_ text: String) {
+            var parser = AnswerParser()
+            parts = parser.render(AnswerSource(text: text, streaming: false))
+        }
+    }
+
+    private let cache = NSCache<NSString, Layout>()
+
+    init() {
+        cache.countLimit = 12
+        cache.totalCostLimit = 2 << 20
+    }
+
+    func prepare(_ messages: [Message]) async {
+        for row in messages.suffix(12) where row.role == "assistant" && row.append != true {
+            let text = row.text
+            guard text.utf8.count > 4096, cache.object(forKey: text as NSString) == nil else { continue }
+            let layout = await Task.detached(priority: .userInitiated) { Layout(text) }.value
+            guard !Task.isCancelled else { return }
+            cache.setObject(layout, forKey: text as NSString, cost: text.utf8.count)
+        }
+    }
+
+    fileprivate func parts(for text: String) -> [AnswerPart]? {
+        cache.object(forKey: text as NSString)?.parts
+    }
+}
+
+// The first measurement needs the real fences, links and image slots. StateObject
+// constructs this once when a row appears. Subsequent deltas stay off the main actor.
 @MainActor private final class RenderedAnswer: ObservableObject {
     @Published private(set) var parts: [AnswerPart]
     private var source: AnswerSource?
     private let renderer: AnswerRenderer
 
-    init(_ source: AnswerSource) {
+    init(_ source: AnswerSource, layouts: AnswerLayouts) {
         var parser = AnswerParser()
-        if source.text.utf8.count > 4096 {
-            parts = [.prose([.text(AttributedString(source.text))])]
-        } else {
-            self.source = source
-            parts = parser.render(source)
-        }
+        self.source = source
+        parts = layouts.parts(for: source.text) ?? parser.render(source)
         renderer = AnswerRenderer(parser)
     }
 

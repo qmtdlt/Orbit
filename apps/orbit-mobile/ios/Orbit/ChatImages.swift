@@ -228,11 +228,17 @@ struct RecentScreenshotButton: View {
         cache.removeAllObjects()
     }
 
-    func load(core: Connection, path: String, reference: String?, local: Data?, retry: Bool) async -> Asset? {
+    func cached(path: String, reference: String?) -> Asset? {
         let key = path + "\n" + (reference ?? "")
         // Attachment paths include their content hash. Project files can change.
-        if let asset = cache.object(forKey: key as NSString),
-           reference == nil || Date().timeIntervalSince(asset.created) < 10 { return asset }
+        guard let asset = cache.object(forKey: key as NSString),
+              reference == nil || Date().timeIntervalSince(asset.created) < 10 else { return nil }
+        return asset
+    }
+
+    func load(core: Connection, path: String, reference: String?, local: Data?, retry: Bool) async -> Asset? {
+        let key = path + "\n" + (reference ?? "")
+        if let asset = cached(path: path, reference: reference) { return asset }
         if let task = loading[key] { return await task.value }
         if !retry, local == nil, let until = failures[key], until > Date() { return nil }
         let task = Task<Asset?, Never> {
@@ -267,7 +273,13 @@ struct ConversationImage: View {
     var thumbnailBounds = CGSize(width: 260, height: 200)
     var localData: Data?
     var compact = false
-    @State private var asset: ChatImageStore.Asset?
+    @State private var loaded: (key: String, asset: ChatImageStore.Asset)?
+    private var key: String { path + "\n" + (reference ?? "") }
+    private var asset: ChatImageStore.Asset? {
+        guard core.isPaired else { return nil }
+        if loaded?.key == key { return loaded?.asset }
+        return core.chatImages.cached(path: path, reference: reference)
+    }
     @State private var failed = false
     @State private var reload = 0
     @State private var expanded = false
@@ -310,19 +322,26 @@ struct ConversationImage: View {
         // The loader, failure button and final thumbnail occupy the same row height.
         .frame(width: compact ? 32 : thumbnailBounds.width, height: compact ? 32 : thumbnailBounds.height,
                alignment: reference == nil ? .trailing : .leading)
-        .task(id: "\(path)\n\(reference ?? "")\n\(reload)\n\(visible)") {
+        .task(id: "\(key)\n\(reload)\n\(visible)\n\(expanded)") {
             if #available(iOS 18.0, *), !compact, !visible {
-                if !expanded { asset = nil }
+                // Ignore visibility flicker while the keyboard is animating.
+                guard !expanded else { return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                loaded = nil
                 return
             }
-            asset = nil
+            guard !Task.isCancelled, core.isPaired else { return }
             failed = false
-            guard !Task.isCancelled else { return }
-            let loaded = await core.chatImages.load(core: core, path: path, reference: reference,
+            if let hit = core.chatImages.cached(path: path, reference: reference) {
+                loaded = (key, hit)
+                return
+            }
+            if loaded?.key == key && (reference == nil || expanded) { return }
+            let result = await core.chatImages.load(core: core, path: path, reference: reference,
                                                     local: localData, retry: reload > 0)
             guard !Task.isCancelled, core.isPaired else { return }
-            asset = loaded
-            failed = loaded == nil
+            loaded = result.map { (key, $0) }
+            failed = result == nil
         }
         .sheet(isPresented: $expanded) {
             if let asset { ChatImageSheet(image: UIImage(data: asset.data) ?? asset.thumbnail) }

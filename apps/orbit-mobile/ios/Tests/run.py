@@ -93,7 +93,8 @@ def main(temp, stack):
     tls.load_cert_chain(cert, key)
     run(["go", "build", "-o", temp/"core", "./cmd/orbit-core"], cwd=module)
     hosts = {}
-    for key, platform in [("ORBIT_UI_INVITE", None), ("ORBIT_WIN_INVITE", ("Studio PC", "windows")), ("ORBIT_LINUX_INVITE", ("Linux 开发机", "linux"))]:
+    for key, platform in [("ORBIT_UI_INVITE", None), ("ORBIT_KEYBOARD_INVITE", None), ("ORBIT_SCROLL_INVITE", None),
+                          ("ORBIT_WIN_INVITE", ("Studio PC", "windows")), ("ORBIT_LINUX_INVITE", ("Linux 开发机", "linux"))]:
         directory = temp / key
         directory.mkdir()
         hosts[key] = start_host(directory, stack, temp/"core", tls, platform)
