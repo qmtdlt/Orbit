@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/codexapp"
 )
 
 type liveWriter interface {
@@ -152,6 +153,12 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 }
 
 func optionValue(snapshot acp.Live, id, value string) (string, bool) {
+	if id == acp.CollaborationMode && snapshot.PlanMode != nil && (value == "default" || value == "plan") {
+		if *snapshot.PlanMode {
+			return "plan", true
+		}
+		return "default", true
+	}
 	for _, o := range snapshot.Options {
 		if o.ID != id {
 			continue
@@ -163,6 +170,46 @@ func optionValue(snapshot acp.Live, id, value string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func (s *Server) plugins(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Lease string }
+	if !body(w, r, &b) {
+		return
+	}
+	s.writeMu.Lock()
+	v := s.owned(w, r, b.Lease)
+	if v == nil {
+		s.writeMu.Unlock()
+		return
+	}
+	client, ok := v.client.(interface {
+		PluginContext() (string, []acp.Command)
+	})
+	s.writeMu.Unlock()
+	if !ok {
+		problem(w, 400, "当前会话无法选择 Codex 插件")
+		return
+	}
+	cwd, skills := client.PluginContext()
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if !waitForSlot(ctx, s.usageSlots, w) {
+		return
+	}
+	defer func() { <-s.usageSlots }()
+	plugins, err := codexapp.InstalledPlugins(ctx, cwd)
+	s.writeMu.Lock()
+	owner := s.owned(w, r, b.Lease)
+	s.writeMu.Unlock()
+	if owner == nil {
+		return
+	}
+	if err != nil && len(skills) == 0 {
+		problem(w, 502, "无法读取已启用的插件，请检查电脑上的 Codex 后重试。")
+		return
+	}
+	send(w, 200, map[string]any{"plugins": plugins, "skills": skills, "pluginsUnavailable": err != nil})
 }
 
 // Older clients cannot display a blocked operation. Keep their previous

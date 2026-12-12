@@ -38,6 +38,7 @@ type Message struct {
 	Role   string   `json:"role"`
 	Text   string   `json:"text"`
 	Images []string `json:"images,omitempty"`
+	Files  []string `json:"files,omitempty"`
 }
 
 type Reader struct {
@@ -303,12 +304,17 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 			ID         string `json:"messageId"`
 			Content    json.RawMessage
 			RawOutput  json.RawMessage
+			Plan       acp.Plan
 		}
 	}
 	if json.Unmarshal(raw, &n) != nil || n.ID != target {
 		return
 	}
 	u := n.Update
+	if u.Kind == "plan_update" {
+		u.ID, u.Content = u.Plan.Message()
+		u.Kind = "agent_message"
+	}
 	var role string
 	var blocks []media.Block
 	tool := false
@@ -361,6 +367,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 	}
 	var b strings.Builder
 	var images []string
+	var files []string
 	for _, v := range blocks {
 		// Codex v2 can replay a user image as a data URL inside a text link.
 		if v.Type == "text" && strings.HasPrefix(v.Text, "[@image](data:image/") && strings.HasSuffix(v.Text, ")") {
@@ -371,8 +378,17 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		}
 		switch v.Type {
 		case "text":
+			if role == "user" {
+				if name, ok := t.media.MentionedFile(target, v.Text); ok {
+					files = append(files, name)
+					continue
+				}
+			}
 			b.WriteString(v.Text)
 		case "resource_link":
+			if role == "user" && v.Name != "" && strings.HasPrefix(v.URI, "file://") {
+				files = append(files, v.Name)
+			}
 			if role == "assistant" && t.media != "" {
 				ref, err := t.media.Generated(target, v.URI)
 				if err == nil {
@@ -414,6 +430,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		t.size -= len(msg.Text)
 		msg.Text = ""
 		msg.Images = nil
+		msg.Files = nil
 	}
 	t.size += b.Len()
 	if t.size > 16<<20 {
@@ -421,6 +438,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		return
 	}
 	msg.Text += b.String()
+	msg.Files = append(msg.Files, files...)
 	for _, id := range images {
 		if role == "user" || !slices.Contains(msg.Images, id) {
 			msg.Images = append(msg.Images, id)

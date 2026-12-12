@@ -17,16 +17,18 @@ type submission struct {
 	Lease, Text, RequestID, Mode string
 	Image                        *media.Block
 	Images                       []media.Block
+	Files                        []media.FileUpload
 }
 type queuedMessage struct {
-	ID         string   `json:"id"`
-	Mode       string   `json:"mode"`
-	Text       string   `json:"text"`
-	Image      string   `json:"image,omitempty"`
-	Images     []string `json:"images,omitempty"`
-	Failed     bool     `json:"failed,omitempty"`
-	SendNow    bool     `json:"sendNow,omitempty"`
-	Attempting bool     `json:"attempting,omitempty"`
+	ID         string          `json:"id"`
+	Mode       string          `json:"mode"`
+	Text       string          `json:"text"`
+	Image      string          `json:"image,omitempty"`
+	Images     []string        `json:"images,omitempty"`
+	Files      []media.FileRef `json:"files,omitempty"`
+	Failed     bool            `json:"failed,omitempty"`
+	SendNow    bool            `json:"sendNow,omitempty"`
+	Attempting bool            `json:"attempting,omitempty"`
 }
 type deliveryReceipt struct{ ID, Hash, MessageID string }
 type outbox struct {
@@ -68,7 +70,12 @@ func (m queuedMessage) imageIDs() []string {
 }
 func (m queuedMessage) hash() string {
 	// IDs are fixed-length hex. Keep the existing digest for text and single-image receipts.
-	return digest(m.Mode + "\x00" + strings.Join(m.imageIDs(), ",") + "\x00" + m.Text)
+	key := m.Mode + "\x00" + strings.Join(m.imageIDs(), ",") + "\x00" + m.Text
+	if len(m.Files) != 0 {
+		files, _ := json.Marshal(m.Files)
+		return digest("files\x00" + string(files) + "\x00" + key)
+	}
+	return digest(key)
 }
 func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	if b.Mode != "queue" && b.Mode != "steer" {
@@ -94,8 +101,8 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 		blocks = []media.Block{*b.Image}
 	}
-	if len(blocks) > 9 {
-		problem(w, 400, "每条消息最多 9 张图片")
+	if len(blocks)+len(b.Files) > 9 {
+		problem(w, 400, "每条消息最多 9 个附件")
 		return
 	}
 	var pictures [][]byte
@@ -111,7 +118,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 			return
 		}
 		total += len(data)
-		if total > 20<<20 {
+		if total > media.MaxAttachmentBytes {
 			problem(w, 413, "图片合计超过 20 MiB")
 			return
 		}
@@ -120,6 +127,19 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	}
 	if len(m.Images) == 1 {
 		m.Image, m.Images = m.Images[0], nil
+	}
+	for _, file := range b.Files {
+		ref, err := file.Reference()
+		if err != nil {
+			problem(w, 400, err.Error())
+			return
+		}
+		total += len(file.Data)
+		if total > media.MaxAttachmentBytes {
+			problem(w, 413, "附件合计超过 20 MiB")
+			return
+		}
+		m.Files = append(m.Files, ref)
 	}
 	for _, done := range v.box.Receipts {
 		if done.ID != m.ID {
@@ -150,6 +170,12 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	for _, pixels := range pictures {
 		if err := s.media.Put(r.PathValue("sid"), pixels); err != nil {
 			problem(w, 507, "电脑无法保存图片")
+			return
+		}
+	}
+	for i, ref := range m.Files {
+		if err := s.media.PutFile(r.PathValue("sid"), ref, b.Files[i].Data); err != nil {
+			problem(w, 507, "电脑无法保存附件")
 			return
 		}
 	}
@@ -279,10 +305,10 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	var receipt string
 	var err error
 	ids := m.imageIDs()
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(m.Files) == 0 {
 		receipt, err = v.client.Prompt(m.Text, key)
 	} else {
-		blocks := make([]media.Block, 0, 1+len(ids))
+		blocks := make([]media.Block, 0, 1+len(ids)+len(m.Files))
 		if strings.TrimSpace(m.Text) != "" {
 			blocks = append(blocks, media.Block{Type: "text", Text: m.Text})
 		}
@@ -295,13 +321,23 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 			blocks = append(blocks, media.Block{Type: "image", MIME: http.DetectContentType(data), Data: base64.StdEncoding.EncodeToString(data)})
 		}
 		if err == nil {
+			for _, ref := range m.Files {
+				var file media.Block
+				file, err = s.media.FileBlock(id, ref)
+				if err != nil {
+					break
+				}
+				blocks = append(blocks, file)
+			}
+		}
+		if err == nil {
 			rich, ok := v.client.(interface {
 				PromptBlocks([]media.Block, string) (string, error)
 			})
 			if ok {
 				receipt, err = rich.PromptBlocks(blocks, key)
 			} else {
-				err = errors.New("image input unavailable")
+				err = errors.New("attachment input unavailable")
 			}
 		}
 	}

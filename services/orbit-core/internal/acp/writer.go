@@ -16,6 +16,7 @@ type Writer struct {
 	live      liveFeed
 	client    *Client
 	session   string
+	cwd       string
 	busy      atomic.Bool
 	responses chan frame
 	done      chan struct{}
@@ -31,11 +32,12 @@ func (c *Client) Create(cwd string) (*Writer, string, error) {
 }
 
 func (c *Client) setupWriter(method, id, cwd string) (*Writer, string, error) {
-	w := &Writer{client: c, session: id, responses: make(chan frame, 1), done: make(chan struct{})}
+	w := &Writer{client: c, session: id, cwd: cwd, responses: make(chan frame, 1), done: make(chan struct{})}
 	w.busy.Store(id != "")
 	var setup struct {
-		SessionID     string
-		ConfigOptions []json.RawMessage
+		SessionID         string
+		ConfigOptions     []json.RawMessage
+		AvailableCommands []Command
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": []string{}}
 	if id != "" {
@@ -54,6 +56,9 @@ func (c *Client) setupWriter(method, id, cwd string) (*Writer, string, error) {
 		return nil, "", errors.New("unexpected resumed session")
 	}
 	w.live.setOptions(setup.ConfigOptions)
+	if setup.AvailableCommands != nil {
+		w.live.setCommands(setup.AvailableCommands)
+	}
 	c.BindPermissionSession(w.session, func() {
 		w.live.mu.Lock()
 		defer w.live.mu.Unlock()
@@ -73,6 +78,8 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 			ToolCallID, Title, Status, Kind string
 			Content                         json.RawMessage
 			ConfigOptions                   []json.RawMessage
+			AvailableCommands               []Command
+			Plan                            Plan
 			Meta                            struct {
 				PromptSuggestions *struct {
 					Suggestions []struct{ Text string }
@@ -84,6 +91,16 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 		return
 	}
 	u := p.Update
+	switch u.SessionUpdate {
+	case "available_commands_update":
+		w.live.setCommands(u.AvailableCommands)
+		return
+	case "plan_update":
+		if id, content := u.Plan.Message(); id != "" {
+			w.live.event("agent_message", "", id, content)
+		}
+		return
+	}
 	if u.SessionUpdate == "session_info_update" && u.Meta.PromptSuggestions != nil {
 		text := ""
 		if items := u.Meta.PromptSuggestions.Suggestions; len(items) > 0 {

@@ -114,7 +114,7 @@ function displayWriter(view) {
   list.replaceChildren();
   for (const item of view.writer?.outbox || []) {
     const delivering = view.writer.delivering === item.id;
-    const row = node("li", (item.failed ? "投递未确认" : delivering ? "正在投递" : "待发送") + " · " + (item.text || "图片").slice(0,80) + " ");
+    const row = node("li", (item.failed ? "投递未确认" : delivering ? "正在投递" : "待发送") + " · " + (item.text || item.files?.map(file => file.name).join("、") || "图片").slice(0,80) + " ");
     for (const action of item.failed ? ["retry","remove"] : ["remove"]) {
       const button = node("button", action === "retry" ? "重试" : "移除");
       button.type = "button"; button.className = "quiet"; button.disabled = delivering || view.working;
@@ -289,14 +289,19 @@ function applyBatch(view, batch) {
     const body = article.lastChild;
     if (change.append) body.appendData(change.text);
     else body.data = change.text;
-    if (!change.append) article.querySelectorAll?.("img").forEach(img => img.remove());
+    if (!change.append) article.querySelectorAll?.("img, .attachment-name").forEach(item => item.remove());
+    for (const name of change.files || []) {
+      const label = node("div", "📎 " + name);
+      label.className = "attachment-name";
+      article.insertBefore(label, body);
+    }
     for (const ref of change.images || []) {
       if (!/^[0-9a-f]{64}$/.test(ref)) continue;
       const img = document.createElement("img");
       img.src = view.base + "/images/" + ref; img.alt = "聊天图片"; img.loading = "lazy";
       article.insertBefore(img, body);
     }
-    article.hidden = !body.length && !article.querySelector?.("img");
+    article.hidden = !body.length && !article.querySelector?.("img, .attachment-name");
   }
   view.loaded = true;
   view.cursor = batch.cursor;

@@ -233,7 +233,7 @@ func (s *Server) Public() http.Handler {
 		if _, ok := s.archive.(*history.Agents); ok {
 			agent = "Codex · Antigravity"
 		}
-		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "outboxSendNow": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
+		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
 	})
 	api.HandleFunc("POST /v1/push", s.registerPush)
 	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)
@@ -264,6 +264,7 @@ func (s *Server) Public() http.Handler {
 	api.HandleFunc("POST /v1/sessions/{sid}/live", s.live)
 	api.HandleFunc("POST /v1/sessions/{sid}/permission", s.permissionDecision)
 	api.HandleFunc("POST /v1/sessions/{sid}/config", s.configure)
+	api.HandleFunc("POST /v1/sessions/{sid}/plugins", s.plugins)
 	api.HandleFunc("POST /v1/sessions/{sid}/release", s.release)
 	m.Handle("/v1/", requestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(cookieName)

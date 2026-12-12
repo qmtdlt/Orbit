@@ -1,19 +1,44 @@
 import SwiftUI
 import Photos
-import PhotosUI
 import ImageIO
 
 struct DraftImage: Codable {
     let jpeg: Data
     init(_ data: Data) throws {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        try self.init(source: CGImageSourceCreateWithData(data as CFData, nil))
+    }
+
+    init(contentsOf url: URL) throws {
+        try self.init(source: CGImageSourceCreateWithURL(url as CFURL, nil))
+    }
+
+    private init(source: CGImageSource?) throws {
+        guard let source,
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 2400
-              ] as CFDictionary),
-              let encoded = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.84),
-              encoded.count <= 8 << 20 else { throw OrbitFailure(message: "无法读取图片，请选择另一张。") }
+              ] as CFDictionary) else { throw OrbitFailure(message: "无法读取图片，请选择另一张。") }
+        try self.init(preview: UIImage(cgImage: thumbnail))
+    }
+
+    init(capture: UIImage) throws {
+        let size = capture.size
+        guard size.width > 0, size.height > 0 else { throw OrbitFailure(message: "相机没有返回照片。") }
+        let scale = min(1, 2400 / max(size.width, size.height))
+        let bounds = CGRect(origin: .zero, size: CGSize(width: max(1, (size.width * scale).rounded()),
+                                                        height: max(1, (size.height * scale).rounded())))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let upright = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in capture.draw(in: bounds) }
+        try self.init(preview: upright)
+    }
+
+    private init(preview: UIImage) throws {
+        guard let encoded = preview.jpegData(compressionQuality: 0.84), encoded.count <= 8 << 20 else {
+            throw OrbitFailure(message: "无法压缩这张图片，请选择另一张。")
+        }
         jpeg = encoded
     }
 }
@@ -55,135 +80,43 @@ struct DraftImagePreview: View {
     }
 }
 
-struct ChatImagePicker: View {
-    let limit: Int
-    @Binding var images: [DraftImage]
-    @Binding var notice: String?
-    @Binding var loading: Bool
-    @State private var selection: [PhotosPickerItem] = []
-    @State private var showActions = false
-    @State private var screenshot: PHAsset?
-
-    var body: some View {
-        Button { showActions = true } label: {
-            Image(systemName: "plus").frame(width: 44, height: 44)
-        }
-        .accessibilityLabel("添加图片")
-        .disabled(loading || (limit > 1 && images.count >= limit))
-        .popover(isPresented: $showActions, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 0) {
-                RecentScreenshotButton { asset in
-                    screenshot = asset
-                    showActions = false
-                }
-                PhotosPicker(selection: $selection, maxSelectionCount: max(1, limit - images.count),
-                             selectionBehavior: .ordered, matching: .images) {
-                    Label("从照片选择", systemImage: "photo.on.rectangle")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                Button {
-                    showActions = false
-                    guard let data = UIPasteboard.general.image?.pngData() else {
-                        notice = "剪贴板里没有图片。"; return
-                    }
-                    do { try append(DraftImage(data)); notice = nil } catch { notice = error.localizedDescription }
-                } label: {
-                    Label("粘贴图片", systemImage: "doc.on.clipboard")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-            }
-            .font(.body)
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            .frame(minWidth: 180)
-            .presentationCompactAdaptation(.popover)
-        }
-        .task(id: screenshot) {
-            guard let screenshot else { return }
-            loading = true
-            defer { loading = false }
-            do {
-                let options = PHImageRequestOptions()
-                options.isNetworkAccessAllowed = true
-                let data: Data? = await withCheckedContinuation { continuation in
-                    PHImageManager.default().requestImageDataAndOrientation(for: screenshot, options: options) { data, _, _, _ in
-                        continuation.resume(returning: data)
-                    }
-                }
-                try Task.checkCancellation()
-                guard let data else { throw OrbitFailure(message: "无法读取这张截图，请从照片中选择。") }
-                let image = try await Task.detached { try DraftImage(data) }.value
-                try Task.checkCancellation()
-                try append(image)
-                notice = nil
-            } catch {
-                if !Task.isCancelled { notice = error.localizedDescription }
-            }
-            self.screenshot = nil
-        }
-        .task(id: selection) {
-            guard !selection.isEmpty else { return }
-            showActions = false
-            loading = true
-            defer { loading = false }
-            var failed = 0
-            for photo in selection {
-                do {
-                    try Task.checkCancellation()
-                    guard let data = try await photo.loadTransferable(type: Data.self) else {
-                        throw OrbitFailure(message: "无法读取所选照片。")
-                    }
-                    let item = try await Task.detached { try DraftImage(data) }.value
-                    try Task.checkCancellation()
-                    try append(item)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    failed += 1
-                    notice = "有 \(failed) 张未添加。\(error.localizedDescription)"
-                }
-            }
-            if failed == 0 { notice = nil }
-            selection = []
-        }
-    }
-
-    private func append(_ picture: DraftImage) throws {
-        if limit == 1 { images = [picture]; return }
-        guard images.count < limit else { throw OrbitFailure(message: "每条消息最多 \(limit) 张图片。") }
-        let total = images.reduce(picture.jpeg.count) { $0 + $1.jpeg.count }
-        guard total <= 20 << 20 else { throw OrbitFailure(message: "图片合计最多 20 MiB。") }
-        images.append(picture)
-    }
-}
-
-private struct RecentScreenshotButton: View {
+struct RecentScreenshotButton: View {
     let select: (PHAsset) -> Void
+    let notice: (String) -> Void
     @State private var preview: (asset: PHAsset, image: UIImage)?
+    @State private var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var requested = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let preview {
+            if status == .notDetermined {
+                Button { requested = true } label: {
+                    AttachmentMenuLabel("最近截图", icon: "camera.viewfinder")
+                }
+            } else if let preview {
                 Button { select(preview.asset) } label: {
                     HStack(spacing: 12) {
                         Image(uiImage: preview.image)
-                            .resizable().scaledToFit()
-                            .frame(width: 54, height: 70)
+                            .resizable().scaledToFill().frame(width: 40, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                         Text("最近截图")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("添加最近截图")
-                Divider()
             }
         }
-        .task {
-            var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-            if status == .notDetermined {
+        .task(id: requested) {
+            status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            if requested && status == .notDetermined {
                 status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             }
-            guard !Task.isCancelled, status == .authorized || status == .limited else { return }
+            guard !Task.isCancelled else { return }
+            guard status == .authorized || status == .limited else {
+                if requested { notice("请在系统设置中允许 Orbit 读取最近截图。") }
+                return
+            }
             let now = Date()
             let fetch = PHFetchOptions()
             fetch.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate <= %@ AND (mediaSubtypes & %d) != 0",
@@ -192,13 +125,18 @@ private struct RecentScreenshotButton: View {
             fetch.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
             fetch.fetchLimit = 1
             guard let asset = PHAsset.fetchAssets(with: .image, options: fetch).firstObject,
-                  let date = asset.creationDate else { return }
+                  let date = asset.creationDate else {
+                if requested { notice("最近两分钟没有可添加的截图。") }
+                return
+            }
+            if requested { select(asset); return }
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
             let thumbnail: UIImage? = await withCheckedContinuation { continuation in
                 PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 162, height: 210),
-                                                      contentMode: .aspectFit, options: options) { image, _ in
+                                                      contentMode: .aspectFit, options: options) { image, info in
+                    guard info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
                     continuation.resume(returning: image)
                 }
             }

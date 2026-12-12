@@ -2,16 +2,16 @@
 package usage
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
 	"slices"
 	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/codexapp"
 )
 
 type Window struct {
@@ -125,71 +125,9 @@ func (r codexLimits) report() Report {
 	return report
 }
 
-// App Server uses newline-delimited JSON. Only an initialized, read-only
-// account query is issued. No conversation or turn is opened.
 func Codex(ctx context.Context) (Report, error) {
-	path := os.Getenv("CODEX_PATH")
-	if path == "" {
-		path = "codex"
-	}
-	cmd := exec.CommandContext(ctx, path, "app-server")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return Report{}, err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		return Report{}, err
-	}
-	if err = cmd.Start(); err != nil {
-		return Report{}, err
-	}
-	defer func() {
-		in.Close()
-		out.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-	}()
-	stopClose := context.AfterFunc(ctx, func() { out.Close() })
-	defer stopClose()
-	scanner := bufio.NewScanner(out)
-	scanner.Buffer(make([]byte, 4096), 4<<20)
-	read := func(id int) (json.RawMessage, error) {
-		for scanner.Scan() {
-			var f struct {
-				ID     *int
-				Result json.RawMessage
-				Error  json.RawMessage
-			}
-			if err := json.Unmarshal(scanner.Bytes(), &f); err != nil {
-				return nil, err
-			}
-			if f.ID != nil && *f.ID == id {
-				if len(f.Error) > 0 || len(f.Result) == 0 {
-					return nil, errors.New("Codex account query unavailable")
-				}
-				return f.Result, nil
-			}
-		}
-		return nil, errors.New("Codex connection ended")
-	}
-	if _, err = fmt.Fprintln(in, `{"method":"initialize","id":1,"params":{"clientInfo":{"name":"orbit","version":"1"},"capabilities":{"experimentalApi":true}}}`); err != nil {
-		return Report{}, err
-	}
-	if _, err = read(1); err != nil {
-		return Report{}, err
-	}
-	if _, err = fmt.Fprintln(in, `{"method":"initialized"}
-{"method":"account/rateLimits/read","id":2}`); err != nil {
-		return Report{}, err
-	}
-	raw, err := read(2)
-	if err != nil {
-		return Report{}, err
-	}
 	var limits codexLimits
-	if err = json.Unmarshal(raw, &limits); err != nil {
+	if err := codexapp.Read(ctx, "account/rateLimits/read", nil, &limits); err != nil {
 		return Report{}, err
 	}
 	return limits.report(), nil

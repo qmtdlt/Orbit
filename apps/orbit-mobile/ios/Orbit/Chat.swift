@@ -12,15 +12,17 @@ enum ChatSendMode: String, CaseIterable {
     var alternate: Self { self == .immediate ? .queued : .immediate }
 }
 
-struct Message: Identifiable, Codable, Equatable { let id, role: String; var text: String; var append: Bool?; var images: [String]? }
+struct Message: Identifiable, Codable, Equatable { let id, role: String; var text: String; var append: Bool?; var images: [String]?; var files: [String]? }
 private extension Message {
     var canReadAloud: Bool { role == "assistant" && !id.hasPrefix("tool-image/") && !text.isEmpty }
 }
 
 struct QueuedMessage: Identifiable, Decodable {
+    struct FileRef: Decodable { let name: String }
     let id, mode, text: String
     let image: String?
     var images: [String]?
+    var files: [FileRef]?
     var imageIDs: [String] { images ?? image.map { [$0] } ?? [] }
     let failed: Bool?
     var sendNow: Bool?
@@ -118,6 +120,7 @@ struct Live: Decodable {
     let append: Bool?
     let epoch: UInt64?
     let options: [Option]?
+    let planMode, canSetGoal, canListPlugins: Bool?
 
     func overlayReply(on rows: inout [Message]) {
         // An interrupted stream can end without ever producing a history row.
@@ -136,6 +139,7 @@ private struct Pending: Codable {
     var mode: String?
     var image: DraftImage? // Pending sends saved by older clients.
     var images: [DraftImage]?
+    var files: [DraftFile]?
     var pictures: [DraftImage] { images ?? image.map { [$0] } ?? [] }
 }
 
@@ -143,6 +147,7 @@ private struct OutgoingMessage {
     let requestID: String
     let text: String
     let imageIDs: [String]
+    let fileNames: [String]
     var afterID: String?
     let historyAnchor: String?
     var messageID: String?
@@ -155,9 +160,11 @@ private struct OutgoingMessage {
     private let pendingKey: String
     private let pendingFile: URL
     var images: [DraftImage] = []
-    var loadingImage = false
-    var hasDraft: Bool { !images.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var canSend: Bool { hasDraft && !action && !loadingImage && writer.lease != nil && (writer.state == "ready" || (core.chatDelivery && writer.state == "busy")) }
+    var files: [DraftFile] = []
+    var loadingAttachment = false
+    var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
+    var hasDraft: Bool { hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { hasDraft && !action && !loadingAttachment && writer.lease != nil && (writer.state == "ready" || (core.chatDelivery && writer.state == "busy")) }
     struct Timing { let duration: Int; let finished: Date }
     var timings: [String: Timing] = [:]
     private var turnStart: Date?
@@ -166,7 +173,7 @@ private struct OutgoingMessage {
     var live: Live?
     var pending: Pending?
     private var currentReplySuggestion: String? {
-        guard images.isEmpty, !loadingImage, pending == nil, !action,
+        guard !hasAttachments, !loadingAttachment, pending == nil, !action,
               writer.state == "ready", writer.lease != nil, live?.phase == "idle",
               syncError == nil, streamError == nil, outgoing.isEmpty,
               let suggestion = writer.suggestion, !suggestion.text.isEmpty,
@@ -215,15 +222,15 @@ private struct OutgoingMessage {
             let anchor = item.afterID.flatMap { id in result.lastIndex { $0.id == id } }
                 ?? item.historyAnchor.flatMap { id in result.lastIndex { $0.id == id } }
             let position = anchor.map { $0 + 1 } ?? 0
-            result.insert(Message(id: item.id, role: "user", text: item.text, images: item.imageIDs), at: position)
+            result.insert(Message(id: item.id, role: "user", text: item.text, images: item.imageIDs, files: item.fileNames), at: position)
         }
         return result
     }
 
-    private func showOutgoing(_ id: String, text: String, images: [String]) {
+    private func showOutgoing(_ id: String, text: String, images: [String], files: [String]) {
         guard !outgoing.contains(where: { $0.requestID == id }) else { return }
         let anchor = messages.last?.id
-        outgoing.append(OutgoingMessage(requestID: id, text: text, imageIDs: images, afterID: anchor, historyAnchor: history.last?.id))
+        outgoing.append(OutgoingMessage(requestID: id, text: text, imageIDs: images, fileNames: files, afterID: anchor, historyAnchor: history.last?.id))
         revision += 1
     }
 
@@ -278,6 +285,7 @@ private struct OutgoingMessage {
                             if change.append == true {
                                 history[i].text += change.text
                                 if let images = change.images { history[i].images = (history[i].images ?? []) + images }
+                                if let files = change.files { history[i].files = (history[i].files ?? []) + files }
                             } else { history[i] = change }
                         } else { index[change.id] = history.count; history.append(change) }
                     }
@@ -295,7 +303,7 @@ private struct OutgoingMessage {
                 if legacyEchoes {
                     for row in batch.changes where row.role == "user" && !previousIDs.contains(row.id) {
                         if let item = outgoing.first(where: {
-                            $0.messageID == nil && $0.text == row.text && $0.imageIDs == (row.images ?? [])
+                            $0.messageID == nil && $0.text == row.text && $0.imageIDs == (row.images ?? []) && $0.fileNames == (row.files ?? [])
                         }) { resolveOutgoing(item.requestID, as: row.id) }
                     }
                 }
@@ -305,6 +313,7 @@ private struct OutgoingMessage {
                     clearPending()
                     draft = ""
                     images = []
+                    files = []
                     notice = nil
                 }
                 syncError = nil
@@ -435,20 +444,27 @@ private struct OutgoingMessage {
         do {
             if path == "prompts" {
                 let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard pending != nil || ((!text.isEmpty || !images.isEmpty) && text.utf8.count <= 32768) else {
+                guard pending != nil || ((!text.isEmpty || hasAttachments) && text.utf8.count <= 32768) else {
                     notice = "请输入不超过 32 KB 的消息。"; return
+                }
+                if pending == nil && live?.canSetGoal == true && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
+                    let objective = text.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return }
+                    guard objective.utf16.count <= 4000 else {
+                        notice = "目标最多 4000 个字符。"; return
+                    }
                 }
                 let requestedMode = body["mode"] as? String ?? ChatSendMode.immediate.rawValue
                 let mode = writer.serialDelivery == true ? ChatSendMode.queued.rawValue : requestedMode
                 let item = pending ?? Pending(requestId: UUID().uuidString, text: text,
-                                              mode: core.chatDelivery ? mode : nil, images: images)
+                                              mode: core.chatDelivery ? mode : nil, images: images, files: files)
                 try FileManager.default.createDirectory(at: pendingFile.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(item).write(to: pendingFile, options: [.atomic, .completeFileProtection])
                 pending = item
                 let showInTranscript = item.mode != "queue" || writer.state == "ready"
                 if showInTranscript {
                     let imageIDs = item.pictures.map { SHA256.hash(data: $0.jpeg).map { String(format: "%02x", $0) }.joined() }
-                    showOutgoing(item.requestId, text: item.text, images: imageIDs)
+                    showOutgoing(item.requestId, text: item.text, images: imageIDs, files: item.files?.map(\.name) ?? [])
                 }
                 fields["text"] = item.text
                 fields["requestId"] = item.requestId
@@ -456,15 +472,19 @@ private struct OutgoingMessage {
                 let blocks = item.pictures.map { ["type": "image", "mimeType": "image/jpeg", "data": $0.jpeg.base64EncodedString()] }
                 if blocks.count == 1 { fields["image"] = blocks[0] }
                 if blocks.count > 1 { fields["images"] = blocks }
-                struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]? }
+                if let files = item.files, !files.isEmpty {
+                    fields["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
+                }
+                struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
                 let ack: Receipt = try await core.request(base + path, fields)
                 if let id = ack.messageId { resolveOutgoing(item.requestId, as: id) }
                 if !showInTranscript, item.mode == "queue", let id = ack.id, writer.receipts?[id] == nil,
                    !(writer.outbox ?? []).contains(where: { $0.id == id }) {
-                    writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: item.mode ?? "steer", text: item.text, image: ack.image, images: ack.images, failed: false)]
+                    writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: item.mode ?? "steer", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false)]
                 }
                 clearPending()
                 images = []
+                files = []
                 revision += 1
                 draft = ""
                 writeGeneration += 1
@@ -488,7 +508,7 @@ private struct OutgoingMessage {
         } catch {
             if let failure = error as? OrbitFailure, [400, 413, 429, 507].contains(failure.status), path == "prompts", let item = pending {
                 resolveOutgoing(item.requestId, as: nil)
-                draft = item.text; images = item.pictures
+                draft = item.text; images = item.pictures; files = item.files ?? []
                 clearPending()
             }
             if !Task.isCancelled { notice = error.localizedDescription }
@@ -519,6 +539,8 @@ struct ChatView: View {
     @State private var showPermissions = false
     @State private var showOptions = false
     @State private var showQueue = false
+    @State private var showAttachments = false
+    @State private var showPlugins = false
     @State private var reader = ReplyReader()
     @State private var dictation = ChatDictation()
     @FocusState private var composing: Bool
@@ -545,10 +567,15 @@ struct ChatView: View {
         .overlayPreferenceValue(ComposerBounds.self) { anchor in
             if let anchor {
                 GeometryReader { geometry in
-                    QuickPromptWheel(availableHeight: geometry[anchor].minY) { prompt in
+                    let bounds = geometry[anchor]
+                    QuickPromptWheel(availableHeight: bounds.minY) { prompt in
                         if !chat.draft.isEmpty && !chat.draft.hasSuffix("\n") { chat.draft += "\n" }
                         chat.draft += prompt.text
                         composing = true
+                    }
+                    .accessibilityHidden(showAttachments)
+                    if chat.core.chatDelivery && creationFields == nil {
+                        attachments(bounds: bounds, size: geometry.size)
                     }
                 }
             }
@@ -565,6 +592,16 @@ struct ChatView: View {
         }
         .sheet(item: $preview) { file in
             HTMLPreview(core: chat.core, projectID: projectID, file: file)
+        }
+        .sheet(isPresented: $showPlugins) {
+            ChatPluginsSheet(load: {
+                guard let lease = chat.writer.lease else { throw OrbitFailure(message: "请先接手这段对话。") }
+                return try await chat.core.request(chat.base + "plugins", ["lease": lease])
+            }, select: { reference in
+                if !chat.draft.isEmpty && chat.draft.last?.isWhitespace == false { chat.draft += " " }
+                chat.draft += reference + " "
+                composing = true
+            })
         }
         .tint(chatAccent)
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
@@ -612,7 +649,10 @@ struct ChatView: View {
             NavigationStack {
                 List(chat.writer.waitingItems) { item in
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(item.text.isEmpty ? "图片" : item.text).lineLimit(3)
+                        if !item.text.isEmpty { Text(item.text).lineLimit(3) }
+                        ForEach(Array((item.files ?? []).enumerated()), id: \.offset) { _, file in
+                            Label(file.name, systemImage: "paperclip")
+                        }
                         ForEach(Array(item.imageIDs.enumerated()), id: \.offset) { _, image in
                             ConversationImage(core: chat.core, path: chat.base + "images/" + image)
                         }
@@ -769,7 +809,7 @@ struct ChatView: View {
                 if chat.pending != nil && chat.action {
                     ProgressView("正在发送")
                 } else if let pending = chat.pending {
-                    Text(pending.text.isEmpty ? "图片" : pending.text).lineLimit(2)
+                    Text(pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text).lineLimit(2)
                     Button("重试同一条") { Task { await chat.perform("prompts") } }
                         .disabled(chat.action || (!chat.core.chatDelivery && chat.writer.state != "ready"))
                 } else {
@@ -782,34 +822,57 @@ struct ChatView: View {
         }
     }
 
+    private func attachments(bounds: CGRect, size: CGSize) -> some View {
+        @Bindable var chat = chat
+        return ChatAttachmentPicker(bounds: bounds, size: size, limit: chat.core.multiImage ? 9 : 1,
+                                    allowFiles: chat.core.chatFiles, isOpen: $showAttachments, images: $chat.images,
+                                    files: $chat.files, notice: $chat.notice, loading: $chat.loadingAttachment,
+                                    planMode: chat.live?.planMode, canChangePlan: canChangePlan,
+                                    togglePlan: togglePlan, choosePlugin: chat.live?.canListPlugins == true ? { showPlugins = true } : nil,
+                                    pursueGoal: chat.live?.canSetGoal == true ? {
+            guard !chat.hasAttachments else { chat.notice = "请先移除附件，目标只支持文字。"; return }
+            if chat.draft.split(whereSeparator: \.isWhitespace).first != "/goal" {
+                chat.draft = "/goal " + chat.draft
+            }
+            composing = true
+        } : nil)
+    }
+
+    private var canChangePlan: Bool {
+        !chat.action && chat.writer.state == "ready" && (chat.writer.outbox ?? []).isEmpty
+    }
+
+    private func togglePlan() {
+        guard let enabled = chat.live?.planMode, canChangePlan else { return }
+        Task { await chat.perform("config", body: ["configId": "collaboration_mode", "value": enabled ? "default" : "plan"]) }
+    }
+
     private var composer: some View {
         @Bindable var chat = chat
         let options = chat.live?.options ?? []
         let model = options.first { $0.id == "model" }?.currentName
         let effort = options.first { $0.id == "reasoning_effort" }?.currentName
-        let stopTurn = !chat.hasDraft && !chat.action && !chat.loadingImage ? chat.live?.activeTurn : nil
+        let stopTurn = !chat.hasDraft && !chat.action && !chat.loadingAttachment ? chat.live?.activeTurn : nil
         let listening = dictation.phase != .idle
         let voiceInput = !composing && chat.draft.isEmpty
         let enabled = !listening && (chat.canSend || stopTurn != nil)
 
         return VStack(alignment: .leading, spacing: 0) {
-            if chat.loadingImage {
-                ProgressView("正在读取图片")
+            if chat.live?.planMode == true {
+                Button(action: togglePlan) {
+                    Label("方案模式", systemImage: "list.bullet").font(.footnote.weight(.medium))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(chatAccent.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain).padding(.leading, 8).padding(.top, 4)
+                .accessibilityHint("关闭方案模式").disabled(!canChangePlan)
+            }
+            if chat.loadingAttachment {
+                ProgressView("正在读取附件")
                     .font(.footnote)
                     .padding(10)
-            } else if !chat.images.isEmpty {
-                let thumbnailSide: CGFloat = verticalSizeClass == .compact ? 64 : 110
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(chat.images.enumerated()), id: \.offset) { index, image in
-                            DraftImagePreview(image: image, side: thumbnailSide) { chat.images.remove(at: index) }
-                        }
-                    }
-                    .padding(.horizontal, 7)
-                }
-                .frame(height: thumbnailSide)
-                .scrollIndicators(.hidden)
-                .padding(.top, 5)
+            } else if chat.hasAttachments {
+                DraftAttachmentsView(images: $chat.images, files: $chat.files, side: verticalSizeClass == .compact ? 64 : 110)
             }
 
             let suggestion = chat.suggestionText
@@ -867,8 +930,11 @@ struct ChatView: View {
 
             HStack(spacing: 0) {
                 if chat.core.chatDelivery && creationFields == nil {
-                    ChatImagePicker(limit: chat.core.multiImage ? 9 : 1, images: $chat.images, notice: $chat.notice, loading: $chat.loadingImage)
-                        .font(.title2).tint(.primary)
+                    Button { showAttachments.toggle() } label: {
+                        Image(systemName: "plus").font(.title2).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("添加附件").accessibilityIdentifier("添加图片")
+                    .disabled(chat.loadingAttachment || chat.action)
                 }
                 if model != nil || effort != nil {
                     Button { showOptions = true } label: {
@@ -934,8 +1000,8 @@ struct ChatView: View {
         .padding(.vertical, 2)
         .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
-        .onChange(of: !chat.images.isEmpty) { _, hasImage in
-            if hasImage { composing = true }
+        .onChange(of: chat.hasAttachments) { _, hasAttachments in
+            if hasAttachments { composing = true }
         }
     }
 }
@@ -1053,6 +1119,11 @@ private struct Transcript: View {
                                     Spacer(minLength: max(28, size.size.width * 0.12))
                                     VStack(alignment: .trailing, spacing: 6) {
                                         messageImages(m)
+                                        ForEach(Array((m.files ?? []).enumerated()), id: \.offset) { _, name in
+                                            Label(name, systemImage: "paperclip").font(.subheadline)
+                                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                                        }
                                         if !m.text.isEmpty {
                                             Text(verbatim: m.text)
                                                 .foregroundStyle(.primary)

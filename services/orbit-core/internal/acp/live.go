@@ -3,8 +3,31 @@ package acp
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strings"
 	"sync"
+	"unicode"
 )
+
+const CollaborationMode = "collaboration_mode"
+
+type Command struct {
+	Type        string `json:"type,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// Orbit receives complete Markdown plan snapshots from ACP v2. Structured
+// task lists are separate from the user-facing proposal.
+type Plan struct{ Type, PlanID, Content string }
+
+func (p Plan) Message() (string, json.RawMessage) {
+	if p.Type != "markdown" || p.PlanID == "" || p.Content == "" {
+		return "", nil
+	}
+	content, _ := json.Marshal([]map[string]string{{"type": "text", "text": p.Content}})
+	return p.PlanID, content
+}
 
 // Normalize ACP select and boolean options to mobile choices. Keep the wire
 // type so setting Fast Mode uses the representation this adapter advertised.
@@ -27,6 +50,9 @@ type Activity struct {
 	Kind   string `json:"kind,omitempty"`
 }
 type Live struct {
+	PlanMode         *bool        `json:"planMode,omitempty"`
+	CanSetGoal       bool         `json:"canSetGoal,omitempty"`
+	CanListPlugins   bool         `json:"canListPlugins,omitempty"`
 	Permissions      []Permission `json:"permissions,omitempty"`
 	LatestActivityID string       `json:"latestActivityId,omitempty"`
 	ActiveTurn       uint64       `json:"activeTurn,omitempty"`
@@ -46,6 +72,9 @@ type PromptSuggestion struct {
 }
 
 type liveFeed struct {
+	planMode         *bool
+	canSetGoal       bool
+	skills           []Command
 	suggestion       *PromptSuggestion
 	onCompletion     func()
 	mu               sync.Mutex
@@ -71,6 +100,7 @@ func (l *liveFeed) signal() {
 }
 func (l *liveFeed) setOptions(raw []json.RawMessage) {
 	var opts = []Option{}
+	var planMode *bool
 	for _, item := range raw {
 		var wire struct {
 			ID      string `json:"configId"`
@@ -84,7 +114,7 @@ func (l *liveFeed) setOptions(raw []json.RawMessage) {
 		if json.Unmarshal(item, &wire) != nil {
 			continue
 		}
-		if wire.ID != "mode" && wire.ID != "model" && wire.ID != "reasoning_effort" && wire.ID != "fast-mode" {
+		if wire.ID != "mode" && wire.ID != "model" && wire.ID != "reasoning_effort" && wire.ID != "fast-mode" && wire.ID != CollaborationMode {
 			continue
 		}
 		o := Option{ID: wire.ID, Type: "select"}
@@ -114,12 +144,48 @@ func (l *liveFeed) setOptions(raw []json.RawMessage) {
 		default:
 			continue
 		}
-		opts = append(opts, o)
+		if o.ID == CollaborationMode {
+			if (o.Current == "default" || o.Current == "plan") &&
+				slices.ContainsFunc(o.Choices, func(c Choice) bool { return c.Value == "default" }) &&
+				slices.ContainsFunc(o.Choices, func(c Choice) bool { return c.Value == "plan" }) {
+				on := o.Current == "plan"
+				planMode = &on
+			}
+		} else {
+			opts = append(opts, o)
+		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.options = opts
+	l.planMode = planMode
 	l.signal()
+}
+
+func (l *liveFeed) setCommands(commands []Command) {
+	goal := false
+	skills := []Command{}
+	seen := map[string]bool{}
+	for _, command := range commands {
+		if command.Name == "goal" && command.Type != "skill" {
+			goal = true
+		}
+		name, mentioned := strings.CutPrefix(command.Name, "$")
+		if (mentioned || command.Type == "skill") && name != "" && strings.IndexFunc(name, unicode.IsSpace) < 0 && !seen[name] {
+			seen[name] = true
+			skills = append(skills, Command{Name: name, Description: command.Description})
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.canSetGoal, l.skills = goal, skills
+	l.signal()
+}
+
+func (w *Writer) PluginContext() (string, []Command) {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	return w.cwd, w.live.skills
 }
 
 func (w *Writer) Snapshot() (Live, <-chan struct{}) {
@@ -134,7 +200,12 @@ func (w *Writer) Snapshot() (Live, <-chan struct{}) {
 	if w.client != nil {
 		permissions = w.PendingPermissions()
 	}
-	return Live{Permissions: permissions, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version, Phase: l.phase, ID: l.id, Text: l.reply.String(), Options: l.options, Activity: append([]Activity(nil), l.activity...), LatestActivityID: l.latestActivityID}, l.changed
+	return Live{
+		Permissions: permissions, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
+		Phase: l.phase, ID: l.id, Text: l.reply.String(), Options: l.options,
+		Activity: append([]Activity(nil), l.activity...), LatestActivityID: l.latestActivityID,
+		PlanMode: l.planMode, CanSetGoal: l.canSetGoal, CanListPlugins: w.cwd != "",
+	}, l.changed
 }
 
 // Keep only the tool's public presentation fields for the current turn.

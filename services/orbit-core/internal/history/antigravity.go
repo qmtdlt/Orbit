@@ -165,6 +165,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 	copy(rows, w.transcript.messages)
 	for i := range rows {
 		rows[i].Images = append([]string(nil), rows[i].Images...)
+		rows[i].Files = append([]string(nil), rows[i].Files...)
 		rows[i].Append = false
 	}
 	bytes, err := json.Marshal(rows)

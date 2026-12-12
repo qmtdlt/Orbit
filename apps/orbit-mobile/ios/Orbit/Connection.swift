@@ -112,7 +112,7 @@ enum OrbitHTTP {
             req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("1", forHTTPHeaderField: "X-Orbit-Permissions")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            req.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
         }
         let started = ProcessInfo.processInfo.systemUptime
         let route = route(path)
@@ -256,6 +256,7 @@ struct PairedHost: Codable, Equatable {
     private(set) var agents: [ProjectAgent]?
     private(set) var modern = false
     private(set) var multiImage = false
+    private(set) var chatFiles = false
     private(set) var chatDelivery = false
     private(set) var outboxSendNow = false
     private(set) var htmlPreview = false
@@ -294,6 +295,7 @@ struct PairedHost: Codable, Equatable {
         agents = known.isEmpty ? [.codex] : known
         modern = info["mobileProtocol"] == "2"
         multiImage = info["multiImage"] == "1"
+        chatFiles = info["chatFiles"] == "1"
         chatDelivery = info["chatDelivery"] == "1"
         outboxSendNow = info["outboxSendNow"] == "1"
         htmlPreview = info["htmlPreview"] == "1"

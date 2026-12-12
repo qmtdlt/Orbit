@@ -25,6 +25,7 @@ paths:
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
+                  chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
         default: {$ref: '#/components/responses/Error'}
   /v1/usage/{provider}:
@@ -269,7 +270,7 @@ paths:
               properties:
                 lease: {type: string}
                 requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$', description: 每条新提问使用唯一编号。重试沿用原编号和正文。}
-                text: {type: string, description: 最多 32768 个 UTF-8 字节。附图片时可为空。}
+                text: {type: string, description: 最多 32768 个 UTF-8 字节。带附件时可为空。}
                 mode: {enum: [queue, steer], description: chatDelivery 为字符串 1 时可用。queue 等待当前回合结束，steer 可加入当前回合。省略时沿用旧的同步文本发送。}
                 image:
                   $ref: '#/components/schemas/ImageBlock'
@@ -278,6 +279,16 @@ paths:
                   description: multiImage 为字符串 1 时可用。按选择顺序发送，与 image 互斥，合计最多 20 MiB。
                   maxItems: 9
                   items: {$ref: '#/components/schemas/ImageBlock'}
+                files:
+                  type: array
+                  description: 需要 chatFiles 和 mode。文件与图片共用 9 个附件及 20 MiB 的上限。Core 保存原文件，向当前会话提供电脑上的文件引用。
+                  maxItems: 9
+                  items:
+                    type: object
+                    required: [name, data]
+                    properties:
+                      name: {type: string, description: 原始文件名}
+                      data: {type: string, contentEncoding: base64}
       responses:
         '202':
           description: 电脑已保存待发送消息。通过 writer.outbox 查看投递状态。
@@ -407,6 +418,9 @@ paths:
                   epoch: {type: integer}
                   phase: {type: string}
                   activeTurn: {type: integer, minimum: 1, description: 当前可停止的回合编号，空闲时省略}
+                  planMode: {type: boolean, description: 当前是否处于方案模式。适配器未提供切换能力时省略。}
+                  canSetGoal: {type: boolean, description: 当前会话提供 /goal 命令}
+                  canListPlugins: {type: boolean, description: 可查询当前 Codex 项目的已启用插件和会话技能}
                   messageId: {type: string}
                   text: {type: string}
                   append: {type: boolean}
@@ -461,6 +475,49 @@ paths:
             application/json:
               schema: {const: true}
         default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/plugins:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 查询当前 Codex 项目的已安装且启用的插件，以及适配器报告的会话技能。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lease]
+              properties:
+                lease: {type: string}
+      responses:
+        '200':
+          description: 可引用的插件和技能。插件查询失败时仍可返回会话技能。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pluginsUnavailable]
+                properties:
+                  pluginsUnavailable: {type: boolean}
+                  plugins:
+                    type: [array, 'null']
+                    items:
+                      type: object
+                      required: [id, name, title]
+                      properties:
+                        id: {type: string, description: Codex 插件编号，包含所属市场}
+                        name: {type: string}
+                        title: {type: string}
+                        description: {type: string}
+                  skills:
+                    type: [array, 'null']
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: {type: string}
+                        description: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/config:
     parameters:
       - {$ref: '#/components/parameters/session'}
@@ -475,7 +532,7 @@ paths:
               required: [lease, configId, value]
               properties:
                 lease: {type: string}
-                configId: {enum: [model, reasoning_effort, fast-mode, mode]}
+                configId: {enum: [model, reasoning_effort, fast-mode, mode, collaboration_mode]}
                 value: {type: string}
       responses:
         '200':
@@ -522,6 +579,14 @@ components:
         mode: {enum: [queue, steer]}
         image: {type: string, description: 单张图片编号}
         images: {type: array, items: {type: string}, description: 多张图片按选择顺序排列的编号}
+        files:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: {type: string, pattern: '^[a-f0-9]{64}$'}
+              name: {type: string}
         failed: {type: boolean, description: 投递未确认，可以用原编号重试或移除}
         sendNow: {type: boolean, description: 已请求优先投递，无需等待当前回复结束}
     PendingPermissions:

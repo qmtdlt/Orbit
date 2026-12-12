@@ -25,6 +25,7 @@ const MaxBytes = 8 << 20
 
 type Block struct {
 	Type string `json:"type"`
+	Name string `json:"name,omitempty"`
 	Text string `json:"text,omitempty"`
 	MIME string `json:"mimeType,omitempty"`
 	Data string `json:"data,omitempty"`

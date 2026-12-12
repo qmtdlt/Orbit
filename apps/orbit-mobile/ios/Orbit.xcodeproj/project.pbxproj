@@ -15,6 +15,7 @@
 		355625C5290682D41BE1F963 /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972FD2D2EFAA9556198DF982 /* Connection.swift */; };
 		3A225FAB0F64D6448B638801 /* silence.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 7D222E24C75738A15EBE73AE /* silence.mp3 */; };
 		3C1966F6FD30FFB17B924D6C /* Chat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A17DE78E955A8861D45B386 /* Chat.swift */; };
+		D03DDC554DDA58CC429A5298 /* ChatAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE06F8C8AC3850D81FA55A4F /* ChatAttachments.swift */; };
 		413FC6EE97061466A1A237F6 /* AnswerText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22EB8F05B5028081B6FC1CBE /* AnswerText.swift */; };
 		592D8EC83E4DF6DD1C08AA38 /* ReplyReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F12DF88B256EA96144964554 /* ReplyReader.swift */; };
 		68CC18CE9AB6353DBD7D7431 /* MicrosoftSpeechTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45598C0E83128B89326663B /* MicrosoftSpeechTests.swift */; };
@@ -24,6 +25,7 @@
 		C7513C7B6FA84E99B73C3BB9 /* UsageSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5838BC281C84B81A13D3756 /* UsageSettingsView.swift */; };
 		81FB9A8AAA5A4BC43503F489 /* Devices.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38BA8B3A5C682F3D8CE6DB3 /* Devices.swift */; };
 		96C00425795E94A845FC98A9 /* ChatImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEA27CE82A7E0CA3ABD7DD99 /* ChatImages.swift */; };
+		23503473F7296AFCC6199AA5 /* ChatPlugins.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74707CDE243302D7BAB1992 /* ChatPlugins.swift */; };
 		FE90BB1F1A074F4890000010 /* OfflineCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE90BB1F1A074F4890000011 /* OfflineCache.swift */; };
 		BF714B11752957BD758BE803 /* RecentHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F1D8AD58210D86433247B3E /* RecentHistory.swift */; };
 		D3C9E9A19D9831BC69000591 /* MicrosoftSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 065A50FAD5547C9D3336FB62 /* MicrosoftSpeech.swift */; };
@@ -62,6 +64,7 @@
 		32A784DA33982FF4B2555275 /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		BAE1B98D2DA24976AE26F42B /* ProjectFolderPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectFolderPicker.swift; sourceTree = "<group>"; };
 		3A17DE78E955A8861D45B386 /* Chat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chat.swift; sourceTree = "<group>"; };
+		EE06F8C8AC3850D81FA55A4F /* ChatAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachments.swift; sourceTree = "<group>"; };
 		444AC380C2C310CC0A50365C /* HTMLPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLPreview.swift; sourceTree = "<group>"; };
 		45BD3BA3016A8B9A13CDDA3C /* ChatFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatFlowTests.swift; sourceTree = "<group>"; };
 		FE90BB1F1A074F4890000011 /* OfflineCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineCache.swift; sourceTree = "<group>"; };
@@ -78,6 +81,7 @@
 		ACADFBB322671BB69A938C61 /* Conversations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Conversations.swift; sourceTree = "<group>"; };
 		B74C6BC763E00FD91024D63A /* OrbitUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OrbitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BEA27CE82A7E0CA3ABD7DD99 /* ChatImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatImages.swift; sourceTree = "<group>"; };
+		C74707CDE243302D7BAB1992 /* ChatPlugins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPlugins.swift; sourceTree = "<group>"; };
 		C38BA8B3A5C682F3D8CE6DB3 /* Devices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Devices.swift; sourceTree = "<group>"; };
 		E45598C0E83128B89326663B /* MicrosoftSpeechTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrosoftSpeechTests.swift; sourceTree = "<group>"; };
 		F12DF88B256EA96144964554 /* ReplyReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyReader.swift; sourceTree = "<group>"; };
@@ -90,7 +94,9 @@
 				22EB8F05B5028081B6FC1CBE /* AnswerText.swift */,
 				20936134E6681D18358932B7 /* Assets.xcassets */,
 				3A17DE78E955A8861D45B386 /* Chat.swift */,
+				EE06F8C8AC3850D81FA55A4F /* ChatAttachments.swift */,
 				BEA27CE82A7E0CA3ABD7DD99 /* ChatImages.swift */,
+				C74707CDE243302D7BAB1992 /* ChatPlugins.swift */,
 				8749EDDC61CCE2C19ADA3C2E /* CompletionNotifications.swift */,
 				972FD2D2EFAA9556198DF982 /* Connection.swift */,
 				ACADFBB322671BB69A938C61 /* Conversations.swift */,
@@ -270,7 +276,9 @@
 			files = (
 				413FC6EE97061466A1A237F6 /* AnswerText.swift in Sources */,
 				3C1966F6FD30FFB17B924D6C /* Chat.swift in Sources */,
+				D03DDC554DDA58CC429A5298 /* ChatAttachments.swift in Sources */,
 				96C00425795E94A845FC98A9 /* ChatImages.swift in Sources */,
+				23503473F7296AFCC6199AA5 /* ChatPlugins.swift in Sources */,
 				73FACAD4C5A85DCA5709958A /* CompletionNotifications.swift in Sources */,
 				355625C5290682D41BE1F963 /* Connection.swift in Sources */,
 				3447A3B681A36436E8CC5D77 /* Conversations.swift in Sources */,
@@ -332,10 +340,10 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑管理页上的 Orbit 配对二维码。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑管理页上的 Orbit 配对二维码。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按住聊天输入框时，用麦克风将你说的话转成草稿。";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "将语音转成可编辑的文字。优先在设备上识别，必要时由 Apple 在线处理。";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中点加号时，显示最近两分钟内的截图，方便你将它添加到消息中。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中查找最近两分钟的截图，方便你将它添加到消息中。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -418,10 +426,10 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑管理页上的 Orbit 配对二维码。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑管理页上的 Orbit 配对二维码。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按住聊天输入框时，用麦克风将你说的话转成草稿。";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "将语音转成可编辑的文字。优先在设备上识别，必要时由 Apple 在线处理。";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中点加号时，显示最近两分钟内的截图，方便你将它添加到消息中。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中查找最近两分钟的截图，方便你将它添加到消息中。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
