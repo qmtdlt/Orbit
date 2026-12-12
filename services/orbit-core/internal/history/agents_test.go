@@ -281,3 +281,18 @@ func TestAntigravityRetryAndStop(t *testing.T) {
 		t.Fatal("retry or cancellation lost the single user row")
 	}
 }
+
+func TestAntigravityModeOptions(t *testing.T) {
+	w := agySession{id: "s", client: &acp.Client{}, transcript: transcript{positions: map[string]int{}}}
+	w.live.Wake()
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"}]},{"id":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"auto","name":"Auto"}]}]}}`))
+	snap, _ := w.Snapshot()
+	if len(snap.Options) != 2 || snap.Options[1].ID != "mode" || snap.Options[1].Current != "default" {
+		t.Fatalf("unexpected mode options: %+v", snap.Options)
+	}
+	w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}`))
+	updated, _ := w.Snapshot()
+	if updated.Options[1].Current != "auto" || snap.Options[1].Current != "default" {
+		t.Fatalf("current_mode_update did not clone and update mode: before=%+v after=%+v", snap.Options[1], updated.Options[1])
+	}
+}

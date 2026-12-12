@@ -69,11 +69,13 @@ struct Option: Decodable, Identifiable {
     func display(_ c: Choice) -> String {
         if id == "mode" {
             return ["read-only": "只读", "workspace-write": "请求批准", "agent": "替我批准",
-                    "agent-full-access": "完全访问"][c.value] ?? c.name
+                    "agent-full-access": "完全访问",
+                    "default": "默认", "accept-edits": "自动允许编辑",
+                    "auto": "自动批准", "plan": "方案模式"][c.value] ?? c.name
         }
         if id == "fast-mode" { return c.value == "on" ? "快速" : "普通" }
         if id == "reasoning_effort" {
-            return ["low": "低", "medium": "中", "high": "高", "xhigh": "极高"][c.value] ?? c.name
+            return ["none": "无", "low": "低", "medium": "中", "high": "高", "xhigh": "极高", "max": "最高"][c.value] ?? c.name
         }
         return c.name
     }
@@ -947,7 +949,6 @@ struct ChatView: View {
     @State private var transcriptGeneration = 0
     @State private var taking = false
     @State private var showApprovalSettings = false
-    @State private var showPermissions = false
     @State private var showOptions = false
     @State private var replacement: QueuedMessage?
     @State private var editTask: Task<Void, Never>?
@@ -1119,35 +1120,9 @@ struct ChatView: View {
                 .navigationTitle(projectID.hasPrefix("agy-") ? "Antigravity 操作批准" : "Codex 操作批准")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { showApprovalSettings = false } }
-            }.presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showPermissions) {
-            NavigationStack {
-                List {
-                    if let note = chat.notice { Text(note).foregroundStyle(.secondary) }
-                    ForEach(chat.permissions) { request in
-                        Section {
-                            if let detail = request.detail {
-                                Text(verbatim: detail).font(.footnote.monospaced()).textSelection(.enabled)
-                            }
-                            ForEach(request.options, id: \.optionId) { choice in
-                                Button {
-                                    Task { await chat.respond(to: request, option: choice.optionId) }
-                                } label: {
-                                    Label(choice.name, systemImage: choice.kind.hasPrefix("reject") ? "xmark" : "hand.raised")
-                                }
-                            }
-                            if !request.options.contains(where: { $0.kind.hasPrefix("reject") }) {
-                                Button("取消这项操作") { Task { await chat.respond(to: request, option: "") } }
-                            }
-                        } header: { Text(verbatim: request.title) }
-                    }
-                    if chat.permissions.isEmpty { Text("没有待批准的操作") }
-                }
-                .disabled(chat.responding)
-                .navigationTitle("待批准操作").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成") { showPermissions = false } }
-            }.presentationDetents([.medium, .large])
+            }
+            .tint(chatAccent)
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showOptions) {
             NavigationStack {
@@ -1172,37 +1147,66 @@ struct ChatView: View {
                 }
                 .navigationTitle("会话设置").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("完成") { showOptions = false } }
-            }.presentationDetents([.medium, .large])
+            }
+            .tint(chatAccent)
+            .presentationDetents([.medium, .large])
         }
     }
     @ViewBuilder private var permissionSettings: some View {
-        Section("操作批准") {
-            if let mode = chat.live?.options?.first(where: { $0.id == "mode" }) {
+        let isAntigravity = projectID.hasPrefix("agy-")
+        let mode = chat.live?.options?.first(where: { $0.id == "mode" })
+        Section {
+            if let mode {
                 ForEach(mode.options, id: \.value) { choice in
                     Button {
                         Task { await chat.perform("config", body: ["configId": mode.id, "value": choice.value]) }
                     } label: {
                         HStack {
-                            VStack(alignment: .leading) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(mode.display(choice))
-                                let hint = ["workspace-write": "写入工作区外的文件或联网前询问",
-                                            "read-only": "修改文件或联网前询问",
-                                            "agent": "由 Codex 审查，可能有风险时询问",
-                                            "agent-full-access": "可访问电脑上的文件和网络，风险较高"][choice.value] ?? choice.description
+                                let hint = [
+                                    "workspace-write": "写入工作区外的文件或联网前询问",
+                                    "read-only": "修改文件或联网前询问",
+                                    "agent": "由 Codex 审查，可能有风险时询问",
+                                    "agent-full-access": "可访问电脑上的文件和网络，风险较高",
+                                    "default": "编辑文件和运行命令前，按电脑上的权限规则询问",
+                                    "accept-edits": "自动批准工作区内的文件修改，运行命令前仍询问",
+                                    "auto": "自动批准文件修改和安全命令，不可逆操作前询问",
+                                    "plan": "执行任务前先制定完整方案",
+                                ][choice.value] ?? choice.description
                                 if let hint { Text(hint).font(.caption).foregroundStyle(.secondary) }
                             }
                             Spacer()
                             if mode.currentValue == choice.value { Image(systemName: "checkmark") }
                         }
-                    }.tint(choice.value == "agent-full-access" ? .orange : .primary)
-                     .disabled(chat.action || chat.writer.state != "ready")
+                    }
+                    .tint(choice.value == "agent-full-access" ? .orange : .primary)
+                    .disabled(chat.action || chat.writer.state != "ready")
                 }
-                Link("了解 Codex 操作批准", destination: URL(string: "https://developers.openai.com/codex/agent-approvals-security")!)
-            } else if projectID.hasPrefix("agy-") {
-                Text("遵循 Antigravity 在电脑上的权限规则。需要你决定时，聊天页会显示待批准操作。")
-                Link("Antigravity 权限说明", destination: URL(string: "https://antigravity.google/docs/ide/extensions/acp/#permissions")!)
+            } else if isAntigravity {
+                Text("当前电脑端未提供可切换的模式，将遵循 Antigravity 在电脑上的权限规则。需要你决定时，聊天页会直接弹出待批准操作。")
+                    .foregroundStyle(.secondary)
             } else {
                 Text("电脑尚未提供可切换的批准模式。").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("操作批准")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                if mode != nil, chat.writer.state != "ready" {
+                    Text("请等当前回复完成后再切换模式。")
+                }
+                if isAntigravity {
+                    Link(destination: URL(string: "https://antigravity.google/docs/ide/extensions/acp/#permissions")!) {
+                        Label("Antigravity 权限说明", systemImage: "arrow.up.right.square")
+                            .font(.footnote)
+                    }
+                } else if mode != nil {
+                    Link(destination: URL(string: "https://developers.openai.com/codex/agent-approvals-security")!) {
+                        Label("了解 Codex 操作批准", systemImage: "arrow.up.right.square")
+                            .font(.footnote)
+                    }
+                }
             }
         }
     }
@@ -1218,11 +1222,16 @@ struct ChatView: View {
                     }
                 }
             }
-            if !chat.permissions.isEmpty {
-                Button { composing = false; showPermissions = true } label: {
-                    Label("等待你的批准（\(chat.permissions.count)）", systemImage: "hand.raised.fill")
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                }.buttonStyle(.borderedProminent)
+            if let request = chat.permissions.first {
+                InlinePermissionCard(
+                    request: request,
+                    totalCount: chat.permissions.count,
+                    responding: chat.responding,
+                    accent: chatAccent
+                ) { optionId in
+                    Task { await chat.respond(to: request, option: optionId) }
+                }
+                .id(request.id)
             }
             switch chat.writer.state {
             case "loading" where chat.sessionUnavailable:
@@ -1466,12 +1475,15 @@ struct ChatView: View {
                     .accessibilityValue(speed.currentName)
                 }
                 if chat.writer.lease != nil {
+                    let modeName = options.first(where: { $0.id == "mode" })?.currentName
                     Button { composing = false; showApprovalSettings = true } label: {
                         Image(systemName: "exclamationmark.shield")
                             .font(.title3.weight(.medium))
                             .foregroundStyle(colorScheme == .dark ? Color(red: 1, green: 0.62, blue: 0.42) : chatAccent)
                             .frame(width: 44, height: 44)
-                    }.accessibilityLabel("操作批准设置")
+                    }
+                    .accessibilityLabel("操作批准设置")
+                    .accessibilityValue(modeName ?? "")
                 }
                 Button {
                     if let stopTurn {
@@ -1515,6 +1527,177 @@ struct ChatView: View {
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         .onChange(of: chat.hasAttachments) { _, hasAttachments in
             if hasAttachments { composing = true }
+        }
+    }
+}
+
+private struct InlinePermissionCard: View {
+    let request: ToolPermission
+    let totalCount: Int
+    let responding: Bool
+    let accent: Color
+    let choose: (String) -> Void
+
+    @State private var expanded = false
+
+    private struct ActionItem: Identifiable {
+        let optionId: String
+        let name: String
+        let kind: String
+        var id: String { optionId.isEmpty ? "__cancel__" : optionId }
+        var isReject: Bool { kind.hasPrefix("reject") || optionId.isEmpty }
+    }
+
+    private var actions: [ActionItem] {
+        var items = request.options.map { ActionItem(optionId: $0.optionId, name: $0.name, kind: $0.kind) }
+        if !items.contains(where: \.isReject) {
+            items.append(ActionItem(optionId: "", name: "取消这项操作", kind: "reject_once"))
+        }
+        return items
+    }
+
+    private var primaryAllowID: String? {
+        actions.first(where: { $0.kind == "allow_once" })?.id
+            ?? actions.first(where: { !$0.isReject })?.id
+    }
+
+    private var detailText: String? {
+        guard let raw = request.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    private var detailIsLong: Bool {
+        guard let detailText else { return false }
+        return detailText.count > 140 || detailText.filter(\.isNewline).count >= 3
+    }
+
+    private var useHorizontalButtons: Bool {
+        actions.count == 2 && actions.allSatisfy { $0.name.count <= 14 }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+                Text(verbatim: request.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if responding {
+                    ProgressView().controlSize(.small)
+                } else if totalCount > 1 {
+                    Text("1/\(totalCount)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        .accessibilityLabel("共 \(totalCount) 项待批准")
+                }
+            }
+
+            if let detailText {
+                VStack(alignment: .leading, spacing: 4) {
+                    Group {
+                        if expanded {
+                            ScrollView {
+                                Text(verbatim: detailText)
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: 180)
+                        } else {
+                            Text(verbatim: detailText)
+                                .font(.footnote.monospaced())
+                                .lineLimit(4)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(8)
+                    .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+
+                    if detailIsLong {
+                        Button(expanded ? "收起详情" : "展开完整内容") {
+                            withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                        }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(accent)
+                    }
+                }
+            }
+
+            if useHorizontalButtons {
+                let ordered = actions.filter(\.isReject) + actions.filter { !$0.isReject }
+                HStack(spacing: 8) {
+                    ForEach(ordered) { item in
+                        decisionButton(item)
+                    }
+                }
+            } else {
+                let ordered = actions.filter { $0.id == primaryAllowID }
+                    + actions.filter { $0.id != primaryAllowID && !$0.isReject }
+                    + actions.filter(\.isReject)
+                VStack(spacing: 6) {
+                    ForEach(ordered) { item in
+                        decisionButton(item)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(accent.opacity(0.35))
+                .allowsHitTesting(false)
+        }
+        .disabled(responding)
+        .accessibilityIdentifier("inline-permission-card")
+    }
+
+    @ViewBuilder
+    private func decisionButton(_ item: ActionItem) -> some View {
+        if item.id == primaryAllowID {
+            Button {
+                choose(item.optionId)
+            } label: {
+                Text(verbatim: item.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+        } else if item.isReject {
+            Button(role: .destructive) {
+                choose(item.optionId)
+            } label: {
+                Text(verbatim: item.name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(.bordered)
+        } else {
+            Button {
+                choose(item.optionId)
+            } label: {
+                Text(verbatim: item.name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+            }
+            .buttonStyle(.bordered)
+            .tint(accent)
         }
     }
 }

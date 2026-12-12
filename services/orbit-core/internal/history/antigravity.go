@@ -32,8 +32,15 @@ type agySession struct {
 	retryKey     string
 	retryID      string
 	onCompletion func(acp.Completion)
-	pendingID    string
-	options      []acp.Option
+	pendingID      string
+	options        []acp.Option
+	modeViaSetMode bool
+}
+
+type agyMode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, error) {
@@ -52,6 +59,10 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 	var result struct {
 		SessionID     string
 		ConfigOptions []agyConfigOption
+		Modes         *struct {
+			CurrentModeID  string    `json:"currentModeId"`
+			AvailableModes []agyMode `json:"availableModes"`
+		} `json:"modes"`
 	}
 	if err = c.Call(method, params, &result, w.observe); err != nil {
 		c.Close()
@@ -70,6 +81,20 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 	}
 	if result.ConfigOptions != nil {
 		w.replaceOptions(result.ConfigOptions)
+	}
+	if !slices.ContainsFunc(w.options, func(o acp.Option) bool { return o.ID == "mode" }) &&
+		result.Modes != nil && len(result.Modes.AvailableModes) > 0 {
+		choices := make([]acp.Choice, 0, len(result.Modes.AvailableModes))
+		for _, m := range result.Modes.AvailableModes {
+			if m.ID != "" && m.Name != "" {
+				choices = append(choices, acp.Choice{Value: m.ID, Name: m.Name, Description: m.Description})
+			}
+		}
+		if len(choices) > 0 {
+			w.options = append(w.options, acp.Option{ID: "mode", Type: "select", Current: result.Modes.CurrentModeID, Choices: choices})
+			w.modeViaSetMode = true
+			w.live.Wake()
+		}
 	}
 	return w, nil
 }
@@ -102,26 +127,48 @@ type agyConfigOption struct {
 
 // The caller owns the session mutex once the writer has been published.
 func (w *agySession) replaceOptions(options []agyConfigOption) {
-	mobile := make([]acp.Option, 0, 2)
+	mobile := make([]acp.Option, 0, 3)
+	hasMode := false
 	for _, option := range options {
 		id := option.ID
 		switch id {
-		case "model":
+		case "model", "mode":
 		case "thought_level":
 			id = "reasoning_effort"
 		default:
 			continue
 		}
 		if option.Type == "select" && len(option.Choices) > 0 {
+			if id == "mode" {
+				hasMode = true
+				w.modeViaSetMode = false
+			}
 			mobile = append(mobile, acp.Option{ID: id, Type: "select", Current: option.Current, Choices: option.Choices})
+		}
+	}
+	if !hasMode && w.modeViaSetMode {
+		if idx := slices.IndexFunc(w.options, func(o acp.Option) bool { return o.ID == "mode" }); idx >= 0 {
+			mobile = append(mobile, w.options[idx])
 		}
 	}
 	w.options = mobile
 	w.live.Wake()
 }
 
+func (w *agySession) setCurrentMode(modeID string) {
+	idx := slices.IndexFunc(w.options, func(o acp.Option) bool { return o.ID == "mode" })
+	if idx < 0 || w.options[idx].Current == modeID {
+		return
+	}
+	next := slices.Clone(w.options)
+	next[idx].Current = modeID
+	w.options = next
+	w.live.Wake()
+}
+
 type agyUpdate struct {
 	ConfigOptions []agyConfigOption `json:"configOptions,omitempty"`
+	CurrentModeID string            `json:"currentModeId,omitempty"`
 	Kind          string            `json:"sessionUpdate"`
 	ToolCallID    string            `json:"toolCallId,omitempty"`
 	ToolKind      string            `json:"kind,omitempty"`
@@ -152,6 +199,10 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 	case "config_option_update":
 		if n.Update.ConfigOptions != nil {
 			w.replaceOptions(n.Update.ConfigOptions)
+		}
+	case "current_mode_update":
+		if n.Update.CurrentModeID != "" {
+			w.setCurrentMode(n.Update.CurrentModeID)
 		}
 	case "user_message_chunk", "user_message":
 		if w.busy {
@@ -272,11 +323,25 @@ func (w *agySession) call(method string, params, result any, sent func()) error 
 func (w *agySession) Configure(id, value string) error {
 	wireID := id
 	switch id {
-	case "model":
+	case "model", "mode":
 	case "reasoning_effort":
 		wireID = "thought_level"
 	default:
 		return errors.New("unsupported Antigravity option")
+	}
+	w.mu.Lock()
+	useSetMode := id == "mode" && w.modeViaSetMode
+	w.mu.Unlock()
+	if useSetMode {
+		var result struct{}
+		params := map[string]string{"sessionId": w.id, "modeId": value}
+		if err := w.call("session/set_mode", params, &result, nil); err != nil {
+			return err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.setCurrentMode(value)
+		return nil
 	}
 	var result struct{ ConfigOptions []agyConfigOption }
 	params := map[string]string{"sessionId": w.id, "configId": wireID, "value": value}
