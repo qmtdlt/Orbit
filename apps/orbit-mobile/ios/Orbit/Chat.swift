@@ -1445,7 +1445,10 @@ struct ChatView: View {
                 }
                 if chat.writer.lease != nil {
                     Button { composing = false; showApprovalSettings = true } label: {
-                        Image(systemName: "gearshape").frame(width: 44, height: 44)
+                        Image(systemName: "exclamationmark.shield")
+                            .font(.title3.weight(.medium))
+                            .foregroundStyle(colorScheme == .dark ? Color(red: 1, green: 0.62, blue: 0.42) : chatAccent)
+                            .frame(width: 44, height: 44)
                     }.accessibilityLabel("操作批准设置")
                 }
                 Button {
@@ -1523,6 +1526,11 @@ private struct BottomEdge: PreferenceKey {
     enum Location: Equatable { case visible, near, away }
     static let defaultValue = Location.away
     static func reduce(value: inout Location, nextValue: () -> Location) { value = nextValue() }
+
+    static func location(remaining: CGFloat) -> Location {
+        // Space below the last row isn't unread content, even in a paged chat.
+        remaining <= 12 ? .visible : (remaining < 80 ? .near : .away)
+    }
 }
 
 // Keep the scroll destination distinct from message IDs and inline image paths.
@@ -1542,7 +1550,7 @@ private struct LatestMessageButton: View {
 private struct FollowChatEdge: ViewModifier {
     let showingTools: Bool
     let proxy: ScrollViewProxy
-    @State private var atBottom = true
+    @State private var edge = BottomEdge.Location.visible
     @State private var following = true
     @State private var userScrolling = false
     @State private var idle = true
@@ -1550,7 +1558,7 @@ private struct FollowChatEdge: ViewModifier {
 
     private var pinBottom: Bool { following && !userScrolling && !showingTools }
     private var needsRealignment: Bool {
-        pinBottom && idle && (!atBottom || outsideBounds)
+        pinBottom && idle && (edge != .visible || outsideBounds)
     }
 
     private func jumpToEnd() {
@@ -1567,7 +1575,7 @@ private struct FollowChatEdge: ViewModifier {
             // the resize itself, without retaining a lazy row as the position.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(pinBottom ? .bottom : nil, for: .sizeChanges)
-            .onPreferenceChange(BottomEdge.self) { atBottom = $0 == .visible }
+            .onPreferenceChange(BottomEdge.self) { edge = $0 }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 let insets = geometry.contentInsets
                 let bottom = max(-insets.top, geometry.contentSize.height + insets.bottom - geometry.containerSize.height)
@@ -1584,7 +1592,7 @@ private struct FollowChatEdge: ViewModifier {
                 // may briefly move the last page outside the reported visible rect.
                 let geometry = context.geometry
                 following = geometry.contentSize.height <= geometry.containerSize.height ||
-                    abs(geometry.contentSize.height - geometry.visibleRect.maxY) < 80
+                    BottomEdge.location(remaining: geometry.contentSize.height - geometry.visibleRect.maxY) != .away
             }
             .task(id: needsRealignment) {
                 // Coalesce visibility and geometry updates for one layout pass.
@@ -1595,7 +1603,7 @@ private struct FollowChatEdge: ViewModifier {
                 jumpToEnd()
             }
             .overlay(alignment: .bottom) {
-                if !atBottom && !userScrolling {
+                if edge == .away && !userScrolling {
                     LatestMessageButton {
                         // Entering follow mode already schedules the jump above.
                         // Only issue it directly when that transition won't happen.
@@ -1766,11 +1774,9 @@ private struct Transcript: View {
                         .padding(.bottom, 35)
                         .background {
                             GeometryReader { tail in
-                                let bounds = tail.frame(in: .named("chat"))
-                                let fits = pages.historyCount == 0 && bounds.minY >= 0 && bounds.maxY <= size.size.height
-                                let gap = fits ? 0 : abs(bounds.maxY - size.size.height)
+                                let remaining = tail.frame(in: .named("chat")).maxY - size.size.height
                                 Color.clear.preference(key: BottomEdge.self,
-                                    value: gap <= 12 ? .visible : (gap < 80 ? .near : .away))
+                                    value: BottomEdge.location(remaining: remaining))
                             }
                         }
                         .id(TranscriptTarget.end)

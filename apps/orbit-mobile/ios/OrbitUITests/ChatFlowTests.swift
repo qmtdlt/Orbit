@@ -235,6 +235,7 @@ final class ChatFlowTests: XCTestCase {
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
         XCTAssertTrue(stoppedReply.isHittable)
+        XCTAssertFalse(app.buttons["回到最新消息"].exists)
         app.buttons["更多操作"].tap()
         app.buttons["重新显示消息"].tap()
         XCTAssertTrue(stoppedReply.waitForExistence(timeout: 5))
@@ -499,6 +500,7 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(previews.count, 2)
         XCTAssertTrue(answer.label.hasSuffix("历史已同步"))
         XCTAssertEqual(answers.count, 1)
+        XCTAssertFalse(app.buttons["回到最新消息"].exists)
         let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !visible() }, object: nil)
         lost.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for: [lost], timeout: 1.5), .completed)
