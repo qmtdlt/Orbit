@@ -10,11 +10,91 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
+
+func TestOutboxFile(t *testing.T) {
+	const origin = "https://orbit.example"
+	s, err := New(nil, filepath.Join(t.TempDir(), "devices.json"), origin, "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := func() (string, string) {
+		t.Helper()
+		token, device, ok := s.p.claim(s.p.inviteNew(), "phone")
+		if !ok || s.p.decide(device.ID, true) != nil || s.p.allowPrompt(device.ID, true) != nil {
+			t.Fatal("pairing failed")
+		}
+		return token, device.ID
+	}
+	token, owner := pair()
+	other, _ := pair()
+	data := []byte{0, 1, 255}
+	files := []media.FileRef{{ID: media.ID([]byte("original")), Name: "one.txt"}, {ID: media.ID(data), Name: "two.bin"}}
+	if err := s.media.PutFile("chat", files[0], []byte("modified")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.media.PutFile("chat", files[1], data); err != nil {
+		t.Fatal(err)
+	}
+	item := queuedMessage{ID: "queued-file-0001", Files: files}
+	v := &writeSession{box: outbox{Items: []queuedMessage{item}}, owner: owner, lease: "lease", client: &stubWriter{}}
+	s.writers["chat"] = v
+	handler := s.Public()
+	check := func(credential, body string, status int) {
+		t.Helper()
+		r := httptest.NewRequest("POST", origin+"/v1/sessions/chat/outbox/file", strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.AddCookie(&http.Cookie{Name: cookieName, Value: credential})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s: got %d, want %d", body, w.Code, status)
+		}
+		if status == 200 && (w.Header().Get("Content-Type") != "application/octet-stream" || !bytes.Equal(w.Body.Bytes(), data)) {
+			t.Fatal("file mismatch")
+		}
+	}
+	const request = `{"lease":"lease","id":"queued-file-0001","index":1}`
+	check(token, request, 200)
+	check(token, request, 200) // Reading leaves the queue intact.
+	check(other, request, 409)
+	check(token, `{"lease":"old","id":"queued-file-0001","index":1}`, 409)
+	check(token, `{"lease":"lease","id":"queued-file-0001"}`, 400)
+	check(token, `{"lease":"lease","id":"queued-file-0001","index":-1}`, 400)
+	check(token, `{"lease":"lease","id":"queued-file-0001","index":2}`, 409)
+	check(token, `{"lease":"lease","id":"queued-file-0001","index":0}`, 404)
+	v.delivering = item.ID
+	check(token, request, 409)
+	v.delivering = ""
+	v.box.Items = nil
+	check(token, request, 409)
+	if err := s.p.allowPrompt(owner, false); err != nil {
+		t.Fatal(err)
+	}
+	check(token, request, 403)
+}
+
+func TestCommandsWaitWithoutReservingBusyWriter(t *testing.T) {
+	client := &stubWriter{}
+	client.busy.Store(true)
+	v := &writeSession{client: client, until: time.Now().Add(time.Hour)}
+	s := &Server{writers: map[string]*writeSession{"chat": v}}
+	for _, command := range []string{"/goal ship", " /review", "/compact", "/review-branch main"} {
+		v.box.Items = []queuedMessage{{ID: "cmd", Text: command, Mode: "steer", SendNow: true}}
+		s.dispatch("chat", v)
+		if v.operating || v.delivering != "" {
+			t.Fatalf("%q reserved a busy writer", command)
+		}
+	}
+	if (queuedMessage{Text: "/Users/alice/notes"}).waitsForIdle() {
+		t.Fatal("a file path is not a slash command")
+	}
+}
 
 func TestQueueAndSteer(t *testing.T) {
 	const origin = "https://orbit.example"

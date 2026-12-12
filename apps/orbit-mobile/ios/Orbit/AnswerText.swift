@@ -3,37 +3,25 @@ import SwiftUI
 // Keep fenced code literal (including indentation) while an incomplete fence
 // is still arriving. Inline Markdown preserves prose line breaks.
 struct AnswerText: View {
-    let text: String
+    private let source: AnswerSource
     let core: Connection
     let sessionBase: String
     @State private var copied: Int?
-    private struct Part { let language: String?; var lines: [String] }
-    private var parts: [Part] {
-        var result: [Part] = []
-        var part = Part(language: nil, lines: [])
-        var fence = ""
-        for line in text.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let marker = String(trimmed.prefix(while: { $0 == "`" }))
-            if marker.count >= 3, fence.isEmpty || (marker.count >= fence.count && trimmed == marker) {
-                if !part.lines.isEmpty { result.append(part) }
-                if fence.isEmpty {
-                    fence = marker
-                    part = Part(language: String(trimmed.dropFirst(marker.count)), lines: [])
-                } else {
-                    fence = ""
-                    part = Part(language: nil, lines: [])
-                }
-            } else { part.lines.append(line) }
-        }
-        if !part.lines.isEmpty { result.append(part) }
-        return result
+    @StateObject private var rendered: RenderedAnswer
+
+    init(text: String, core: Connection, sessionBase: String, isStreaming: Bool = false) {
+        let source = AnswerSource(text: text, streaming: isStreaming)
+        self.source = source
+        self.core = core
+        self.sessionBase = sessionBase
+        _rendered = StateObject(wrappedValue: RenderedAnswer(source))
     }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                let value = part.lines.joined(separator: "\n")
-                if let language = part.language {
+            ForEach(Array(rendered.parts.enumerated()), id: \.offset) { index, part in
+                switch part {
+                case .code(let language, let value):
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
                             Text(language.isEmpty ? "代码" : language).font(.caption.monospaced())
@@ -47,8 +35,8 @@ struct AnswerText: View {
                         }
                         ScrollView(.horizontal) { Text(verbatim: value).font(.callout.monospaced()).textSelection(.enabled).padding(.bottom, 10) }
                     }.padding(.horizontal, 12).background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-                } else {
-                    ForEach(Array(Self.prose(value).enumerated()), id: \.offset) { _, piece in
+                case .prose(let pieces):
+                    ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
                         switch piece {
                         case .text(let text):
                             Text(text).textSelection(.enabled)
@@ -59,33 +47,141 @@ struct AnswerText: View {
                     }
                 }
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: source) { await rendered.update(source) }
     }
+}
 
+private struct AnswerSource: Equatable, Sendable {
+    let text: String
+    let streaming: Bool
+}
 
-    private enum Piece {
+private enum AnswerPart: Sendable {
+    case code(String, String)
+    case prose([Piece])
+
+    enum Piece: Sendable {
         case text(AttributedString)
         case image(String)
     }
+}
 
-    private static func prose(_ value: String) -> [Piece] {
-        guard let content = try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-            return [.text(AttributedString(value))]
+// Keep small replies ready on first layout. Parse large history entries and
+// streaming updates off the main actor, serialized per reply.
+@MainActor private final class RenderedAnswer: ObservableObject {
+    @Published private(set) var parts: [AnswerPart]
+    private var source: AnswerSource?
+    private let renderer: AnswerRenderer
+
+    init(_ source: AnswerSource) {
+        var parser = AnswerParser()
+        if source.text.utf8.count > 4096 {
+            parts = [.prose([.text(AttributedString(source.text))])]
+        } else {
+            self.source = source
+            parts = parser.render(source)
         }
-        var pieces: [Piece] = []
+        renderer = AnswerRenderer(parser)
+    }
+
+    func update(_ next: AnswerSource) async {
+        guard source != next, let result = await renderer.render(next), !Task.isCancelled else { return }
+        source = next
+        parts = result
+    }
+}
+
+private actor AnswerRenderer {
+    private var parser: AnswerParser
+    init(_ parser: AnswerParser) { self.parser = parser }
+
+    func render(_ source: AnswerSource) -> [AnswerPart]? {
+        guard !Task.isCancelled else { return nil }
+        return parser.render(source)
+    }
+}
+
+private struct AnswerParser: Sendable {
+    private var previous = ""
+    private var partialLine = ""
+    private var parts: [AnswerPart] = []
+    private var fence = ""
+    private var language = ""
+    private var buffer: String?
+    private var prose: [AnswerPart.Piece] = []
+
+    mutating func render(_ source: AnswerSource) -> [AnswerPart] {
+        // A snapshot can replace text rather than extend it. At the end of a
+        // stream parse each prose block as a whole for cross-paragraph Markdown.
+        if !source.streaming || !source.text.utf8.starts(with: previous.utf8) { self = AnswerParser() }
+        let tail = source.text.utf8.dropFirst(previous.utf8.count)
+        let lines = (partialLine + String(decoding: tail, as: UTF8.self)).components(separatedBy: "\n")
+        for line in lines.dropLast() { consume(line, streaming: source.streaming) }
+        partialLine = lines.last ?? ""
+        previous = source.text
+
+        // The last line might still become a fence or change its language.
+        // Only commit it to the displayed copy, not the incremental parser.
+        var display = self
+        display.consume(partialLine, streaming: false)
+        display.finishPart()
+        if !source.streaming { self = AnswerParser() }
+        return display.parts
+    }
+
+    private mutating func consume(_ line: String, streaming: Bool) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let marker = String(trimmed.prefix(while: { $0 == "`" }))
+        if marker.count >= 3, fence.isEmpty || (marker.count >= fence.count && trimmed == marker) {
+            finishPart()
+            if fence.isEmpty {
+                fence = marker
+                language = String(trimmed.dropFirst(marker.count))
+            } else {
+                fence = ""
+            }
+            return
+        }
+        if buffer == nil { buffer = line } else { buffer?.append("\n" + line) }
+        if streaming, fence.isEmpty, line.isEmpty, let buffer, !buffer.isEmpty {
+            appendProse(buffer)
+            self.buffer = "" // Keep the newline before the next paragraph.
+        }
+    }
+
+    private mutating func finishPart() {
+        guard let buffer else { return }
+        if fence.isEmpty {
+            appendProse(buffer)
+            parts.append(.prose(prose))
+            prose = []
+        } else {
+            parts.append(.code(language, buffer))
+        }
+        self.buffer = nil
+    }
+
+    private mutating func appendProse(_ value: String) {
+        guard !value.isEmpty else { return }
+        let content = (try? AttributedString(markdown: value, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(value)
         var paragraph = AttributedString()
+        if case .text(let text) = prose.last {
+            paragraph = text
+            prose.removeLast()
+        }
         for run in content.runs {
             if let path = (run.imageURL ?? run.link)?.localReplyPath,
                ["png", "jpg", "jpeg", "gif"].contains((path as NSString).pathExtension.lowercased()) {
-                if !paragraph.characters.isEmpty { pieces.append(.text(paragraph)); paragraph = AttributedString() }
-                pieces.append(.image(path))
+                if !paragraph.characters.isEmpty { prose.append(.text(paragraph)); paragraph = AttributedString() }
+                prose.append(.image(path))
             } else {
                 var span = AttributedString(content[run.range])
                 if let url = run.link, let file = ProjectHTML(link: url) { span.link = file.previewURL }
                 paragraph.append(span)
             }
         }
-        if !paragraph.characters.isEmpty { pieces.append(.text(paragraph)) }
-        return pieces
+        if !paragraph.characters.isEmpty { prose.append(.text(paragraph)) }
     }
 }

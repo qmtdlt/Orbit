@@ -3,6 +3,7 @@ package media
 import (
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path"
@@ -34,7 +35,7 @@ func (f FileUpload) Reference() (FileRef, error) {
 
 // Only a content hash and a simple extension enter the host path. The original
 // display name may contain characters reserved by a different operating system.
-func (s Store) filePath(session string, ref FileRef) (string, error) {
+func relativeFilePath(ref FileRef) (string, error) {
 	if len(ref.ID) != 64 {
 		return "", os.ErrInvalid
 	}
@@ -47,7 +48,15 @@ func (s Store) filePath(session string, ref FileRef) (string, error) {
 	}) >= 0 || ext == "." {
 		ext = ""
 	}
-	return filepath.Abs(filepath.Join(s.dir(session), "files", ref.ID, "attachment"+ext))
+	return filepath.Join("files", ref.ID, "attachment"+ext), nil
+}
+
+func (s Store) filePath(session string, ref FileRef) (string, error) {
+	name, err := relativeFilePath(ref)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(filepath.Join(s.dir(session), name))
 }
 
 func (s Store) PutFile(session string, ref FileRef, data []byte) error {
@@ -59,6 +68,37 @@ func (s Store) PutFile(session string, ref FileRef, data []byte) error {
 		return AtomicWrite(path, data)
 	}
 	return err
+}
+
+// ReadFile rejects local attachments that have changed since they were queued.
+func (s Store) ReadFile(session string, ref FileRef) ([]byte, error) {
+	name, err := relativeFilePath(ref)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(s.dir(session))
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxAttachmentBytes {
+		return nil, os.ErrInvalid
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, os.ErrInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(file, MaxAttachmentBytes+1))
+	if err != nil || len(data) > MaxAttachmentBytes || ID(data) != ref.ID {
+		return nil, os.ErrInvalid
+	}
+	return data, nil
 }
 
 func (s Store) FileBlock(session string, ref FileRef) (Block, error) {

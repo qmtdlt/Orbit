@@ -294,6 +294,7 @@ struct PairedHost: Codable, Equatable {
         return record.credentials.origin.host ?? "电脑"
     }
     let cache: OfflineCache
+    let chatImages = ChatImageStore()
     var cachedLibrary: HostLibrary?
     @ObservationIgnored var libraryRequest: Task<HostLibrary, Error>?
     @ObservationIgnored var libraryUpdated: Date?
@@ -302,10 +303,16 @@ struct PairedHost: Codable, Equatable {
     private(set) var hostInfo: [String: String] = [:]
     @ObservationIgnored private var hostUpdated: Date?
     @ObservationIgnored private var hostRequest: Task<[String: String], Error>?
+    // Reopening a chat must not reconcile an edit before the remove completes.
+    @ObservationIgnored var queueEditsInFlight = Set<String>()
+    @ObservationIgnored var pendingRequestIDs = [String: String]()
     // Keep polling separate from uploads and commands. A bad connection to one
     // computer must not interrupt a send, or the connection to another computer.
     @ObservationIgnored private var network = HostSessions()
     @ObservationIgnored private var lastReset: TimeInterval?
+    // A replaced read connection invalidates the last live status even while
+    // fetch is transparently retrying the request on the new connection.
+    private(set) var readGeneration = 0
     private(set) var refreshGeneration = 0
     private(set) var agents: [ProjectAgent]?
     private(set) var modern = false
@@ -322,6 +329,9 @@ struct PairedHost: Codable, Equatable {
     }
 
     func discardCache() {
+        chatImages.invalidate()
+        queueEditsInFlight.removeAll()
+        pendingRequestIDs.removeAll()
         libraryRequest?.cancel()
         hostRequest?.cancel()
         network.cancelReads()
@@ -343,6 +353,7 @@ struct PairedHost: Codable, Equatable {
     }
 
     private func replaceSessions() {
+        readGeneration += 1
         lastReset = ProcessInfo.processInfo.systemUptime
         hostUpdated = nil
         libraryUpdated = nil
@@ -388,6 +399,16 @@ struct PairedHost: Codable, Equatable {
         hostInfo = info
         hostUpdated = Date()
         return info
+    }
+
+    func newSessionFields(id: String = UUID().uuidString) -> [String: String] {
+        var fields = ["requestId": id]
+        if hostInfo["sessionDefaults"] == "1" {
+            for key in ["model", "reasoning_effort"] {
+                fields[key] = UserDefaults.standard.string(forKey: "orbit.last." + key)
+            }
+        }
+        return fields
     }
 
     func registerPush(_ token: String) async throws {

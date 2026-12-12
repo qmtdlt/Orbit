@@ -31,6 +31,114 @@ func TestStopTargetsActiveTurn(t *testing.T) {
 	}
 }
 
+func TestTurnStatusAcrossReplayAndFastTurns(t *testing.T) {
+	var w Writer
+	state := func(s string) { w.live.event("state_update", s, "", nil) }
+	w.live.event("user_message", "", "old", nil)
+	state("running")
+	state("idle")
+	w.live.finishReplay()
+	if restored, _ := w.Snapshot(); restored.TurnID != 0 || restored.Outcome != "" || restored.ElapsedMS != nil || restored.PromptMessageID != "" {
+		t.Fatalf("replayed a completed turn: %+v", restored)
+	}
+
+	w.live.event("user_message_chunk", "", "first", nil)
+	state("running")
+	w.live.event("user_message", "", "steer", nil)
+	state("running")
+	running, _ := w.Snapshot()
+	if running.TurnID != 1 || running.ActiveTurn != running.TurnID || running.PromptMessageID != "first" || running.ElapsedMS != nil || running.Outcome != "" {
+		t.Fatalf("invalid running turn: %+v", running)
+	}
+	w.live.tool("done", "List", "completed", "read")
+	w.live.tool("unfinished", "Run", "in_progress", "execute")
+	state("idle")
+	done, _ := w.Snapshot()
+	if done.ActiveTurn != 0 || done.TurnID != running.TurnID || done.Outcome != "completed" || done.ElapsedMS == nil || *done.ElapsedMS < 0 {
+		t.Fatalf("completion lost: %+v", done)
+	}
+	if len(done.Activity) != 1 || done.Activity[0].ID != "done" || done.LatestActivityID == "unfinished" {
+		t.Fatalf("stale tool: %+v", done)
+	}
+	state("idle")
+	if repeated, _ := w.Snapshot(); repeated.TurnStatus != done.TurnStatus {
+		t.Fatal("duplicate idle reset the completion")
+	}
+	w.live.event("agent_message", "", "final", json.RawMessage(`[{"type":"text","text":"final"}]`))
+	if late, _ := w.Snapshot(); late.Phase != "idle" || late.Text != "final" || late.TurnStatus != done.TurnStatus {
+		t.Fatal("a late final answer restarted the turn")
+	}
+	state("running")
+	if next, _ := w.Snapshot(); next.TurnID != 2 || next.Outcome != "" || next.ElapsedMS != nil || next.PromptMessageID != "" {
+		t.Fatalf("stale metadata on next turn: %+v", next)
+	}
+	w.live.event("user_message", "", "second", nil)
+	state("idle")
+	if next, _ := w.Snapshot(); next.PromptMessageID != "second" || next.TurnID != 2 || next.Outcome != "completed" {
+		t.Fatalf("lost completed turn between polls: %+v", next)
+	}
+	w.live.event("user_message", "", "third", nil)
+	if pending, _ := w.Snapshot(); pending.TurnID != 0 || pending.Outcome != "" || pending.PromptMessageID != "third" {
+		t.Fatalf("new prompt reported the old completion: %+v", pending)
+	}
+}
+
+func TestResumedActiveTurnOmitsUnknownDuration(t *testing.T) {
+	var w Writer
+	w.live.event("state_update", "running", "", nil)
+	w.live.finishReplay()
+	if active, _ := w.Snapshot(); active.ActiveTurn == 0 || active.TurnID != active.ActiveTurn {
+		t.Fatal("resumed turn cannot be cancelled")
+	}
+	w.live.event("state_update", "idle", "", nil)
+	if done, _ := w.Snapshot(); done.Outcome != "completed" || done.ElapsedMS != nil {
+		t.Fatal("reported the duration of history replay")
+	}
+}
+
+// Simulate an idle notification racing the return from the cancel write.
+type instantCancel struct{ writer *Writer }
+
+func (a instantCancel) Write(p []byte) (int, error) {
+	a.writer.live.event("state_update", "idle", "", nil)
+	return len(p), nil
+}
+
+func TestWireStopReasonWinsOverLocalCancellation(t *testing.T) {
+	for reason, want := range map[string]string{
+		"cancelled": "stopped", "end_turn": "completed", "error": "failed",
+		"refusal": "failed", "max_tokens": "failed", "max_turn_requests": "failed",
+	} {
+		w := Writer{session: "s"}
+		w.live.event("state_update", "running", "", nil)
+		w.live.stopping = reason != "cancelled"
+		data, _ := json.Marshal(map[string]any{"sessionId": "s", "update": map[string]string{
+			"sessionUpdate": "state_update", "state": "idle", "stopReason": reason,
+		}})
+		w.observe("session/update", data)
+		if got, _ := w.Snapshot(); got.Outcome != want || got.ActiveTurn != 0 {
+			t.Errorf("%s: got %+v, want %s", reason, got, want)
+		}
+	}
+}
+
+func TestCancelledTurnOutcome(t *testing.T) {
+	var w Writer
+	w.client = &Client{writer: json.NewEncoder(instantCancel{&w})}
+	w.live.event("state_update", "running", "", nil)
+	if err := w.CancelTurn(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if stopped, _ := w.Snapshot(); stopped.Outcome != "stopped" || stopped.ActiveTurn != 0 || stopped.ElapsedMS == nil {
+		t.Fatalf("missing stop confirmation: %+v", stopped)
+	}
+	w.live.event("state_update", "running", "", nil)
+	w.live.event("state_update", "idle", "", nil)
+	if done, _ := w.Snapshot(); done.TurnID != 2 || done.Outcome != "completed" {
+		t.Fatal("stop affected the next turn")
+	}
+}
+
 func TestLiveSnapshot(t *testing.T) {
 	w := Writer{session: "one"}
 	event := func(session, kind, id string, data any) {
@@ -78,6 +186,35 @@ func TestLiveSnapshot(t *testing.T) {
 	f, _ := w.Snapshot()
 	if len(f.Text) != 256<<10 {
 		t.Fatal("preview limit not respected")
+	}
+}
+
+func TestActivityFollowsReplyBoundaries(t *testing.T) {
+	var w Writer
+	chunk := func(id string) {
+		w.live.event("agent_message_chunk", "", id, json.RawMessage(`{"type":"text","text":"part"}`))
+	}
+	w.live.event("state_update", "running", "", nil)
+	chunk("intro")
+	title := "git diff -- " + strings.Repeat("path/", 50) + "Chat.swift"
+	w.live.tool("one", title, "completed", "execute")
+	w.live.tool("two", "Other", "in_progress", "read")
+	before, _ := w.Snapshot()
+	chunk("answer")
+	after, _ := w.Snapshot()
+	if after.ActivityVersion <= before.ActivityVersion || len(after.Activity) != 2 ||
+		after.Activity[0].Title != title || after.Activity[0].BeforeMessageID != "answer" || after.Activity[1].BeforeMessageID != "" {
+		t.Fatalf("incorrect placement: %+v", after.Activity)
+	}
+	chunk("answer")
+	if next, _ := w.Snapshot(); next.ActivityVersion != after.ActivityVersion {
+		t.Fatal("unchanged tool records would be resent for each text chunk")
+	}
+	w.live.tool("two", "", "completed", "")
+	chunk("final")
+	last, _ := w.Snapshot()
+	if last.Activity[0].BeforeMessageID != "answer" || last.Activity[1].BeforeMessageID != "final" {
+		t.Fatal("earlier tools moved to a later reply")
 	}
 }
 

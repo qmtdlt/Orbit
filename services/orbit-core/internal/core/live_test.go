@@ -24,7 +24,9 @@ type previewWriter struct {
 
 func (v *previewWriter) Snapshot() (acp.Live, <-chan struct{}) {
 	v.once.Do(func() { close(v.read) })
-	return acp.Live{Epoch: 2, Version: 7, ID: "a", Text: "你好", Options: []acp.Option{{ID: "fast-mode", Choices: []acp.Choice{{Value: "on"}}}}}, nil
+	return acp.Live{Epoch: 2, Version: 7, ID: "a", Text: "你好",
+		ActivityVersion: 3, Activity: []acp.Activity{{ID: "read", Status: "completed"}},
+		Options: []acp.Option{{ID: "fast-mode", Choices: []acp.Choice{{Value: "on"}}}}}, nil
 }
 func (v *previewWriter) Configure(id, value string) error {
 	v.configured = id + "=" + value
@@ -88,6 +90,20 @@ func TestConfigAndLiveLease(t *testing.T) {
 	}
 	if device.stopped != 3 {
 		t.Fatal("stop did not target the selected turn")
+	}
+	for _, tc := range []struct {
+		body  string
+		count int
+	}{
+		{`{"lease":"current"}`, 1},
+		{`{"lease":"current","activityVersion":2}`, 1},
+		{`{"lease":"current","activityVersion":3}`, 0},
+	} {
+		var result acp.Live
+		w := post(live, token, tc.body)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ActivityVersion != 3 || len(result.Activity) != tc.count {
+			t.Fatal("incorrect activity snapshot", w.Body.String())
+		}
 	}
 	for _, tc := range []struct {
 		body, expected string

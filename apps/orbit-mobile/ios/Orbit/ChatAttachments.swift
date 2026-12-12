@@ -339,9 +339,9 @@ struct ChatAttachmentPicker: View {
     }
 
     private func append(_ attachment: PickedAttachment) throws {
-        var total = limit == 1 ? 0 : images.reduce(0) { $0 + $1.jpeg.count } + files.reduce(0) { $0 + $1.data.count }
+        var total = limit == 1 ? 0 : images.reduce(0) { $0 + $1.data.count } + files.reduce(0) { $0 + $1.data.count }
         switch attachment {
-        case .image(let image): total += image.jpeg.count
+        case .image(let image): total += image.data.count
         case .file(let file): total += file.data.count
         }
         guard total <= PickedAttachment.byteLimit else { throw OrbitFailure(message: "附件合计最多 20 MiB。") }

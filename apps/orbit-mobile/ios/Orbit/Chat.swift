@@ -10,6 +10,17 @@ enum ChatSendMode: String, CaseIterable {
 
     var title: String { self == .immediate ? "立刻发送" : "排队发送" }
     var alternate: Self { self == .immediate ? .queued : .immediate }
+
+    // Mirror Core's queuedMessage.waitsForIdle for the send hint and queue controls.
+    static func requiresIdle(_ text: String) -> Bool {
+        guard let command = text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
+              command.first == "/" else { return false }
+        switch command.lowercased() {
+        case "/plan", "/status", "/rename", "/logout", "/skills", "/mcp", "/compact",
+             "/review", "/review-branch", "/review-commit", "/goal": return true
+        default: return false
+        }
+    }
 }
 
 struct Message: Identifiable, Codable, Equatable { let id, role: String; var text: String; var append: Bool?; var images: [String]?; var files: [String]? }
@@ -17,16 +28,6 @@ private extension Message {
     var canReadAloud: Bool { role == "assistant" && !id.hasPrefix("tool-image/") && !text.isEmpty }
 }
 
-struct QueuedMessage: Identifiable, Decodable {
-    struct FileRef: Decodable { let name: String }
-    let id, mode, text: String
-    let image: String?
-    var images: [String]?
-    var files: [FileRef]?
-    var imageIDs: [String] { images ?? image.map { [$0] } ?? [] }
-    let failed: Bool?
-    var sendNow: Bool?
-}
 struct ReplySuggestion: Decodable {
     let replyId, text: String
 }
@@ -84,6 +85,7 @@ struct Live: Decodable {
     struct Activity: Decodable, Identifiable, Equatable {
         let id, title, status: String
         let kind: String?
+        var beforeMessageId: String?
 
         var icon: String {
             switch kind {
@@ -96,9 +98,17 @@ struct Live: Decodable {
             }
         }
 
-        var caption: String {
-            let verb = switch status {
-            case "in_progress": kind == "execute" ? "正在运行" : "进行中"
+        var verb: String {
+            switch status {
+            case "in_progress":
+                switch kind {
+                case "execute": "正在运行"
+                case "read": "正在读取"
+                case "edit": "正在编辑"
+                case "search": "正在搜索"
+                case "fetch": "正在获取"
+                default: "正在执行"
+                }
             case "completed": kind == "execute" ? "已运行" : "已完成"
             case "failed": "失败"
             case "pending": "等待"
@@ -106,14 +116,18 @@ struct Live: Decodable {
             case "cancelled": "已取消"
             default: ""
             }
-            let name = title.split(whereSeparator: \.isNewline).joined(separator: " ")
-            return verb.isEmpty ? name : verb + " " + name
         }
+
+        var caption: String { verb.isEmpty ? title : verb + " " + title }
     }
-    let activity: [Activity]?
-    var latestActivityId: String?
+    var activity: [Activity]?
+    var activityVersion: UInt64?
     let version: UInt64
     let activeTurn: UInt64?
+    let turnId: UInt64?
+    let elapsedMs: Int?
+    let outcome: String?
+    let promptMessageId: String?
     let phase: String
     let messageId: String?
     var text: String?
@@ -121,26 +135,28 @@ struct Live: Decodable {
     let epoch: UInt64?
     let options: [Option]?
     let planMode, canSetGoal, canListPlugins: Bool?
-
-    func overlayReply(on rows: inout [Message]) {
-        // An interrupted stream can end without ever producing a history row.
-        // Once idle, the persisted transcript alone determines what was kept.
-        guard phase != "idle", let id = messageId, let text, !text.isEmpty else { return }
-        if let index = rows.firstIndex(where: { $0.id == id }) {
-            let saved = rows[index].text
-            if text.hasPrefix(saved) && text.utf8.count > saved.utf8.count { rows[index].text = text }
-        } else {
-            rows.append(Message(id: id, role: "assistant", text: text))
-        }
-    }
 }
-private struct Pending: Codable {
+private struct Pending: Codable, Sendable {
     let requestId, text: String
     var mode: String?
     var image: DraftImage? // Pending sends saved by older clients.
     var images: [DraftImage]?
     var files: [DraftFile]?
     var pictures: [DraftImage] { images ?? image.map { [$0] } ?? [] }
+
+    static func read(_ url: URL) async -> Self? {
+        await Task.detached(priority: .userInitiated) { () -> Pending? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return try? JSONDecoder().decode(Pending.self, from: data)
+        }.value
+    }
+
+    func save(to url: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+        }.value
+    }
 }
 
 private struct OutgoingMessage {
@@ -162,16 +178,65 @@ private struct OutgoingMessage {
     var images: [DraftImage] = []
     var files: [DraftFile] = []
     var loadingAttachment = false
+    private(set) var editingQueueID: String?
+    var recoveredEdit: Pending?
+    private var editFile: URL { pendingFile.appendingPathExtension("edit") }
+    private var firstFile: URL { pendingFile.appendingPathExtension("first") }
+    @ObservationIgnored private var checkEdit = true
+    @ObservationIgnored private var queuedEditID: String?
+    var sessionUnavailable = false
+    var visibleQueue: [QueuedMessage] {
+        let items = writer.waitingItems
+        guard let request = writer.delivering, let message = writer.deliveringMessageId,
+              history.contains(where: { $0.id == message && $0.role == "user" }) else { return items }
+        return items.filter { $0.id != request || $0.failed == true }
+    }
+    @ObservationIgnored private let queueCache = NSCache<NSString, QueuedAttachments>()
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
+    var queueOnly: Bool { writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
     var hasDraft: Bool { hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canSend: Bool { hasDraft && !action && !loadingAttachment && writer.lease != nil && (writer.state == "ready" || (core.chatDelivery && writer.state == "busy")) }
-    struct Timing { let duration: Int; let finished: Date }
-    var timings: [String: Timing] = [:]
-    private var turnStart: Date?
+    var finishedAt: [String: Date] = [:]
+    private var turn = TurnStatus()
+    private var previews = ReplyBuffer()
+    private var confirmedNetwork: Int?
+    private var awaitingStart: String?
+    @ObservationIgnored private var historyPass = 0
+    @ObservationIgnored private var historyRequested = false
+    @ObservationIgnored private var historyWait: Task<Void, Never>?
     var history: [Message] = []
     var writer = Writer(state: "loading")
     var live: Live?
     var pending: Pending?
+    private var liveConfirmed: Bool {
+        confirmedNetwork == core.readGeneration && streamError == nil
+    }
+    var stoppableTurn: UInt64? {
+        guard liveConfirmed, live?.running == true, turn.stopping == nil else { return nil }
+        return live?.activeTurn
+    }
+    var progress: ChatProgress? {
+        guard writer.lease != nil, syncError == nil, streamError == nil,
+              permissions.isEmpty, pending == nil else { return nil }
+        if core.modern && !liveConfirmed {
+            return ChatProgress(title: live == nil ? "正在同步状态…" : "正在重新连接…", icon: "arrow.triangle.2.circlepath")
+        }
+        if turn.stopping != nil { return ChatProgress(title: "正在停止…", icon: "stop.circle") }
+        if let live, live.running { return ChatProgress.running(live) }
+        if awaitingStart != nil {
+            return ChatProgress(title: "正在投递…", icon: "paperplane")
+        }
+        if !core.modern && writer.state == "busy" && writer.waitingItems.isEmpty {
+            return ChatProgress(title: "等待电脑回复…", icon: "clock")
+        }
+        return turn.completion
+    }
+
+    func transcriptProgress(for messages: [Message]) -> TranscriptProgress {
+        let showTools = liveConfirmed && syncError == nil && writer.lease != nil
+            && permissions.isEmpty && awaitingStart == nil && turn.stopping == nil && pending == nil
+        return TranscriptProgress(status: progress, live: showTools ? live : nil, messages: messages)
+    }
     private var currentReplySuggestion: String? {
         guard !hasAttachments, !loadingAttachment, pending == nil, !action,
               writer.state == "ready", writer.lease != nil, live?.phase == "idle",
@@ -214,12 +279,14 @@ private struct OutgoingMessage {
         let scope = core.record.credentials.ticket + "/" + id
         pendingKey = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
         pendingFile = URL.applicationSupportDirectory.appending(path: "Unconfirmed", directoryHint: .isDirectory).appending(path: pendingKey)
-        if let data = try? Data(contentsOf: pendingFile) { pending = try? JSONDecoder().decode(Pending.self, from: data) }
-        if pending == nil { pending = Vault.load(pendingKey) }
+        queueCache.totalCostLimit = 32 << 20
+        queueCache.countLimit = 24
     }
     var messages: [Message] {
         var result = history
-        live?.overlayReply(on: &result)
+        previews.overlay(on: &result) { id in
+            outgoing.contains { $0.messageID == id }
+        }
         for item in outgoing where !result.contains(where: { $0.id == item.id }) {
             let anchor = item.afterID.flatMap { id in result.lastIndex { $0.id == id } }
                 ?? item.historyAnchor.flatMap { id in result.lastIndex { $0.id == id } }
@@ -248,17 +315,34 @@ private struct OutgoingMessage {
         }
     }
 
-    private func clearPending() {
+    private func clearPending(accepted: Bool = false) {
+        defer { pending = nil }
+        // A late response from a dismissed view must not erase a newer send.
+        if let current = core.pendingRequestIDs[sessionID], current != pending?.requestId { return }
+        core.pendingRequestIDs[sessionID] = nil
+        // A 202 only means Core queued the first prompt. Keep a draft until
+        // the adapter actually publishes a user row, even across Core restarts.
+        if accepted, history.isEmpty, !sessionID.hasPrefix("agy-") {
+            try? FileManager.default.moveItem(at: pendingFile, to: firstFile)
+        }
         try? FileManager.default.removeItem(at: pendingFile)
         Vault.remove(pendingKey)
-        pending = nil
     }
+    // Wake the single cursor reader rather than starting competing reads.
+    private func requestHistory() {
+        historyRequested = true
+        historyWait?.cancel()
+    }
+
     func follow() async {
         var firstSync = true
+        var unlistedCount = 0
         if !restoredHistory {
+            let savedPending = await Pending.read(pendingFile)
             let saved = await core.cache.transcript(sessionID)
             guard !Task.isCancelled, core.isPaired else { return }
             restoredHistory = true
+            pending = savedPending ?? Vault.load(pendingKey)
             if let saved {
                 history = saved.messages
                 replyUpdates.send((true, saved.messages))
@@ -268,6 +352,10 @@ private struct OutgoingMessage {
         }
         while !Task.isCancelled {
             let generation = writeGeneration
+            let canRecoverEdit = (checkEdit || queuedEditID != nil) && !core.queueEditsInFlight.contains(sessionID)
+            historyRequested = false
+            historyPass += 1
+            let pass = historyPass
             do {
                 let batch: Batch = try await core.request(base + "updates", ["cursor": cursor])
                 guard !Task.isCancelled else { return }
@@ -296,6 +384,12 @@ private struct OutgoingMessage {
                     revision += 1
                 }
                 firstSync = false
+                unlistedCount = 0
+                sessionUnavailable = false
+                if batch.changes.contains(where: { $0.role == "user" }) {
+                    try? FileManager.default.removeItem(at: firstFile)
+                }
+                previews.reconcile(with: history, generation: pass)
                 for item in outgoing {
                     let inFlight = batch.writer.delivering == item.requestID ? batch.writer.deliveringMessageId : nil
                     if let id = batch.writer.receipts?[item.requestID] ?? inFlight ?? item.messageID {
@@ -311,8 +405,9 @@ private struct OutgoingMessage {
                 }
                 cursor = batch.cursor
                 if generation == writeGeneration { setWriter(batch.writer) }
-                if !action, let item = pending, batch.writer.receipts?[item.requestId] != nil {
-                    clearPending()
+                if !action, let item = pending,
+                   batch.writer.receipts?[item.requestId] != nil || batch.writer.outbox?.contains(where: { $0.id == item.requestId }) == true {
+                    clearPending(accepted: true)
                     draft = ""
                     images = []
                     files = []
@@ -322,18 +417,51 @@ private struct OutgoingMessage {
                 syncDisconnected = false
                 core.refreshHostAfterSync()
                 if saveHistory { await core.cache.save(history, cursor: cursor, for: sessionID) }
+                if canRecoverEdit, generation == writeGeneration, batch.writer.lease != nil,
+                   let receipts = batch.writer.receipts,
+                   queuedEditID == nil || batch.writer.outbox?.contains(where: { $0.id == queuedEditID }) != true {
+                    let edit = await Pending.read(editFile)
+                    guard !Task.isCancelled, core.isPaired else { return }
+                    if generation == writeGeneration && !core.queueEditsInFlight.contains(sessionID) {
+                        checkEdit = false
+                        queuedEditID = nil
+                        if let edit {
+                            let id = edit.requestId
+                            if receipts[id] != nil || batch.writer.delivering == id {
+                                discardEdit()
+                            } else if batch.writer.outbox?.contains(where: { $0.id == id }) == true {
+                                // A cancelled remove may still be in transit. Check again
+                                // once the row disappears without decoding attachments per poll.
+                                queuedEditID = id
+                            } else {
+                                recoveredEdit = edit
+                            }
+                        }
+                    }
+                }
             } catch {
                 guard !Task.isCancelled, core.isPaired else { return }
                 syncDisconnected = error is URLError
                 if let failure = error as? OrbitFailure {
                     syncError = failure.code == "core_busy" ? "电脑正忙，稍后自动重试。" : failure.message
                     if failure.status == 404 || failure.status == 401 {
-                        history = []
-                        cursor = ""
+                        guard generation == writeGeneration else { continue }
+                        writeGeneration += 1
                         setWriter(Writer(state: "loading"))
-                        revision += 1
-                        await core.cache.forgetTranscript(sessionID)
-                        if failure.code == "session_missing" || failure.status == 401 { return }
+                        if failure.code == "session_missing" || failure.status == 401 {
+                            sessionUnavailable = failure.status == 404
+                            history = []
+                            cursor = ""
+                            revision += 1
+                            await core.cache.forgetTranscript(sessionID)
+                            return
+                        }
+                        // A catalog miss is ambiguous, especially just after a restart.
+                        // Preserve the cursor, the visible history and any unsent text.
+                        unlistedCount += 1
+                        sessionUnavailable = true
+                        syncError = "电脑暂时找不到这个会话。"
+                        if unlistedCount >= 3 { return }
                     }
                 } else if let network = error as? URLError {
                     syncError = OrbitHTTP.connectionMessage(network) + "正在重连。"
@@ -341,51 +469,72 @@ private struct OutgoingMessage {
                     syncError = "无法读取同步结果。\(error.localizedDescription)"
                 }
             }
-            try? await Task.sleep(for: .seconds(syncDisconnected ? 2 : (syncError == nil ? 3 : 5)))
+            guard !Task.isCancelled else { return }
+            if historyRequested && syncError == nil { continue }
+            // The host can reuse its catalog for 30 seconds. Make the last
+            // automatic retry after that snapshot expires.
+            let delay: Duration = syncError != nil ? .seconds(syncDisconnected ? 2 : (unlistedCount == 2 ? 26 : 5))
+                : (previews.awaitingHistory ? .milliseconds(450) : .seconds(3))
+            let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
+            historyWait = wait
+            await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
         }
     }
     func stream(lease: String) async {
         // Keep the visible fragment and byte offset across reconnects. setWriter
         // clears both when a different lease takes over.
+        confirmedNetwork = nil
         var version: UInt64 = 0
         while !Task.isCancelled && writer.lease == lease {
             do {
                 let previous = live
-                var event: Live = try await core.request(base + "live", ["lease": lease, "after": version,
-                    "epoch": previous?.epoch ?? 0, "offset": previous?.text?.utf8.count ?? 0])
+                var fields: [String: Any] = ["lease": lease, "after": version,
+                    "epoch": previous?.epoch ?? 0, "offset": previous?.text?.utf8.count ?? 0]
+                // Only send the optional revision to hosts that advertised it.
+                if let revision = previous?.activityVersion { fields["activityVersion"] = revision }
+                var event: Live = try await core.request(base + "live", fields)
                 guard !Task.isCancelled, writer.lease == lease else { return }
-                if version != event.version {
-                    if event.latestActivityId == nil, let steps = event.activity {
-                        let changed = steps.last { step in
-                            previous?.activity?.contains(step) != true
-                        }
-                        event.latestActivityId = changed?.id ?? previous?.latestActivityId
-                    }
+                if previous?.version != event.version {
                     if event.append == true { event.text = (previous?.text ?? "") + (event.text ?? "") }
+                    if let revision = event.activityVersion, revision == previous?.activityVersion, event.activity == nil {
+                        event.activity = previous?.activity
+                    }
+                    let now = Date()
+                    let changed = event.startsNewTurn(after: previous)
+                    let ending = event.phase == "idle" && (previous?.running == true || changed)
+                    let interrupted = event.outcome == nil && turn.stopping != nil && !changed
+                    if event.running || ending { awaitingStart = nil }
+                    previews.receive(event, after: previous, generation: historyPass + 1, stopping: interrupted)
+                    turn.receive(event, after: previous, now: now)
                     live = event
-                    if event.phase != "idle", let id = event.messageId, let text = event.text, !text.isEmpty,
+                    if event.running, let id = event.messageId, let text = event.text, !text.isEmpty,
                        previous?.messageId != id || previous?.text != text {
                         replyUpdates.send((false, [Message(id: id, role: "assistant", text: text)]))
                     }
-                    if event.phase == "idle" {
-                        if let began = turnStart, let id = event.messageId {
-                            let now = Date()
-                            timings[id] = Timing(duration: max(0, Int(now.timeIntervalSince(began))), finished: now)
-                        }
-                        turnStart = nil
-                    } else if previous?.phase == "idle" {
-                        turnStart = Date()
-                    } else if let old = previous?.activeTurn, let current = event.activeTurn, old != current {
-                        turnStart = Date()
+                    if ending, let id = event.messageId, !interrupted, event.outcome != "stopped", event.outcome != "failed" {
+                        finishedAt[id] = now
+                    }
+                    if changed || ending || event.messageId != previous?.messageId || event.promptMessageId != previous?.promptMessageId
+                        || (event.phase == "idle" && event.text != previous?.text) {
+                        requestHistory()
                     }
                     revision += 1
                 }
                 version = event.version
-                streamError = nil
-                streamDisconnected = false
+                // Long polls also return unchanged snapshots while a tool is running.
+                if confirmedNetwork != core.readGeneration { confirmedNetwork = core.readGeneration }
+                if streamError != nil { streamError = nil; streamDisconnected = false }
                 try await Task.sleep(for: .milliseconds(90))
             } catch {
                 guard !Task.isCancelled, core.isPaired, writer.lease == lease else { return }
+                if let failure = error as? OrbitFailure, [403, 409].contains(failure.status) {
+                    // A rejected lease cannot recover by repeating the same live poll.
+                    writeGeneration += 1
+                    setWriter(Writer(state: "loading"))
+                    requestHistory()
+                    return
+                }
+                confirmedNetwork = nil
                 streamDisconnected = error is URLError
                 if let network = error as? URLError {
                     streamError = OrbitHTTP.connectionMessage(network) + "正在恢复实时回复。"
@@ -399,11 +548,22 @@ private struct OutgoingMessage {
         }
     }
     private func setWriter(_ next: Writer) {
+        for item in writer.outbox ?? [] where next.receipts?[item.id] != nil {
+            queueCache.removeObject(forKey: item.id as NSString)
+        }
         if writer.lease != next.lease {
+            queueCache.removeAllObjects()
             live = nil
             streamError = nil
             streamDisconnected = false
-            turnStart = nil
+            turn = TurnStatus()
+            previews = ReplyBuffer()
+            confirmedNetwork = nil
+            awaitingStart = nil
+        } else if let id = awaitingStart, !action {
+            if next.state == "ready" || next.outbox?.contains(where: { $0.id == id && $0.failed == true }) == true {
+                awaitingStart = nil
+            }
         }
         writer = next
     }
@@ -430,7 +590,7 @@ private struct OutgoingMessage {
     }
     var permissions: [ToolPermission] {
         guard writer.lease != nil else { return [] }
-        if let live { return live.permissions ?? [] }
+        if liveConfirmed, let live { return live.permissions ?? [] }
         return writer.permissions ?? []
     }
     var responding = false
@@ -449,8 +609,127 @@ private struct OutgoingMessage {
         } catch { notice = error.localizedDescription }
     }
 
+    func queuedPreview(_ item: QueuedMessage) -> Data? {
+        queueCache.object(forKey: item.id as NSString)?.images.first?.data
+    }
+
+    func discardEdit() {
+        try? FileManager.default.removeItem(at: editFile)
+        queuedEditID = nil
+        recoveredEdit = nil
+    }
+
+    func restore(_ edit: Pending) {
+        draft = edit.text
+        images = edit.pictures
+        files = edit.files ?? []
+        discardEdit()
+        notice = nil
+    }
+
+    func copyDraft(to next: Chat) async {
+        if let item = pending {
+            next.draft = item.text
+            next.images = item.pictures
+            next.files = item.files ?? []
+        } else if !hasDraft, let item = await Pending.read(firstFile) {
+            next.draft = item.text
+            next.images = item.pictures
+            next.files = item.files ?? []
+        } else {
+            next.draft = draft
+            next.images = images
+            next.files = files
+        }
+    }
+
+    // Editing takes a message out of Core's queue. Never remove it until all
+    // attachments are available, or populate the composer before Core agrees.
+    func updateQueue(_ operation: QueueAction, id: String) async -> Bool {
+        guard !action, pending == nil, !loadingAttachment, let lease = writer.lease else { return false }
+        guard let item = writer.waitingItems.first(where: { $0.id == id }), writer.delivering != id else {
+            notice = "消息已开始投递或已移出队列。"
+            requestHistory()
+            return false
+        }
+        action = true
+        var edit: Pending?
+        defer {
+            if edit != nil { core.queueEditsInFlight.remove(sessionID) }
+            action = false
+            editingQueueID = nil
+            requestHistory()
+        }
+        do {
+            if operation == .edit {
+                editingQueueID = id
+                let restored: QueuedAttachments
+                if let cached = queueCache.object(forKey: id as NSString) {
+                    restored = cached
+                } else {
+                    restored = try await QueuedAttachments.load(item, core: core, base: base, lease: lease)
+                }
+                try Task.checkCancellation()
+                guard writer.lease == lease, writer.delivering != id,
+                      writer.outbox?.contains(where: { $0.id == id }) == true else {
+                    throw OrbitFailure(message: "消息状态已更新，无法取回。")
+                }
+                guard core.queueEditsInFlight.insert(sessionID).inserted else {
+                    throw OrbitFailure(message: "上一次编辑正在确认，请稍后重试。")
+                }
+                let backup = Pending(requestId: id, text: item.text, images: restored.images, files: restored.files)
+                edit = backup
+                queuedEditID = nil
+                try await backup.save(to: editFile)
+                try Task.checkCancellation()
+                guard writer.lease == lease else { throw OrbitFailure(message: "连接已更新，请重新确认队列。") }
+            }
+            let accepted: Bool = try await core.request(base + "outbox", ["lease": lease, "id": id, "action": operation.command])
+            guard accepted else { throw OrbitFailure(message: "电脑未确认队列操作。") }
+            writeGeneration += 1
+            switch operation {
+            case .edit, .remove:
+                writer.outbox?.removeAll { $0.id == id }
+                queueCache.removeObject(forKey: id as NSString)
+                resolveOutgoing(id, as: nil)
+                if queuedEditID == id { discardEdit() }
+                if history.isEmpty, let first = await Pending.read(firstFile), first.requestId == id {
+                    try? FileManager.default.removeItem(at: firstFile)
+                }
+                if let edit {
+                    if Task.isCancelled { checkEdit = true }
+                    else { restore(edit) }
+                }
+            case .sendNow:
+                if let index = writer.outbox?.firstIndex(where: { $0.id == id }) {
+                    var promoted = item
+                    promoted.sendNow = true
+                    writer.outbox?.remove(at: index)
+                    writer.outbox?.insert(promoted, at: 0)
+                }
+            case .retry:
+                if let index = writer.outbox?.firstIndex(where: { $0.id == id }) {
+                    writer.outbox?[index].failed = false
+                }
+            }
+            notice = nil
+            return true
+        } catch {
+            if edit != nil {
+                checkEdit = true
+                writeGeneration += 1
+            }
+            if !Task.isCancelled { notice = error.localizedDescription }
+            return false
+        }
+    }
+
     func perform(_ path: String, body: [String: Any] = [:]) async {
         guard !action, let lease = writer.lease else { return }
+        if path == "stop" {
+            guard let id = body["turn"] as? UInt64, id == stoppableTurn else { return }
+            turn.stopping = id
+        }
         action = true
         defer { action = false }
         var fields = body
@@ -469,21 +748,26 @@ private struct OutgoingMessage {
                     }
                 }
                 let requestedMode = body["mode"] as? String ?? ChatSendMode.immediate.rawValue
-                let mode = writer.serialDelivery == true ? ChatSendMode.queued.rawValue : requestedMode
+                let mode = queueOnly ? ChatSendMode.queued.rawValue : requestedMode
                 let item = pending ?? Pending(requestId: UUID().uuidString, text: text,
                                               mode: core.chatDelivery ? mode : nil, images: images, files: files)
                 try FileManager.default.createDirectory(at: pendingFile.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(item).write(to: pendingFile, options: [.atomic, .completeFileProtection])
+                core.pendingRequestIDs[sessionID] = item.requestId
                 pending = item
-                let showInTranscript = item.mode != "queue" || writer.state == "ready"
+                let showInTranscript = item.mode != "queue" || (writer.state == "ready" && live?.running != true)
                 if showInTranscript {
-                    let imageIDs = item.pictures.map { SHA256.hash(data: $0.jpeg).map { String(format: "%02x", $0) }.joined() }
+                    if live?.running != true {
+                        awaitingStart = item.requestId
+                        turn = TurnStatus()
+                    }
+                    let imageIDs = item.pictures.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() }
                     showOutgoing(item.requestId, text: item.text, images: imageIDs, files: item.files?.map(\.name) ?? [])
                 }
                 fields["text"] = item.text
                 fields["requestId"] = item.requestId
                 fields["mode"] = item.mode
-                let blocks = item.pictures.map { ["type": "image", "mimeType": "image/jpeg", "data": $0.jpeg.base64EncodedString()] }
+                let blocks = item.pictures.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }
                 if blocks.count == 1 { fields["image"] = blocks[0] }
                 if blocks.count > 1 { fields["images"] = blocks }
                 if let files = item.files, !files.isEmpty {
@@ -491,35 +775,37 @@ private struct OutgoingMessage {
                 }
                 struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
                 let ack: Receipt = try await core.request(base + path, fields)
+                guard writer.lease == lease else { requestHistory(); return }
                 if let id = ack.messageId { resolveOutgoing(item.requestId, as: id) }
-                if !showInTranscript, item.mode == "queue", let id = ack.id, writer.receipts?[id] == nil,
-                   !(writer.outbox ?? []).contains(where: { $0.id == id }) {
-                    writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: item.mode ?? "steer", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false)]
+                if !showInTranscript, item.mode == "queue", let id = ack.id, writer.receipts?[id] == nil {
+                    if !item.pictures.isEmpty || item.files?.isEmpty == false {
+                        let attachments = QueuedAttachments(images: item.pictures, files: item.files ?? [])
+                        queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
+                    }
+                    if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
+                        writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false)]
+                    }
                 }
-                clearPending()
+                clearPending(accepted: true)
                 images = []
                 files = []
                 revision += 1
                 draft = ""
                 writeGeneration += 1
                 writer.state = "busy"
+                requestHistory()
             } else {
                 let _: Bool = try await core.request(base + path, fields)
+                if path == "stop" { requestHistory() }
                 if path == "config", let key = body["configId"] as? String, ["model", "reasoning_effort"].contains(key), let value = body["value"] as? String {
                     UserDefaults.standard.set(value, forKey: "orbit.last." + key)
                 }
-                if path == "release" { writeGeneration += 1; setWriter(Writer(state: "available")) }
-                if path == "outbox", body["action"] as? String == "remove", let id = body["id"] as? String {
-                    resolveOutgoing(id, as: nil)
-                }
-                if path == "outbox", body["action"] as? String == "sendNow",
-                   let id = body["id"] as? String, let index = writer.outbox?.firstIndex(where: { $0.id == id }) {
-                    writer.outbox?[index].sendNow = true
-                    writeGeneration += 1
-                }
+                if path == "release", writer.lease == lease { writeGeneration += 1; setWriter(Writer(state: "available")) }
             }
             notice = nil
         } catch {
+            if path == "stop", writer.lease == lease { turn.stopping = nil }
+            if path == "prompts" { awaitingStart = nil }
             if let failure = error as? OrbitFailure, [400, 413, 429, 507].contains(failure.status), path == "prompts", let item = pending {
                 resolveOutgoing(item.requestId, as: nil)
                 draft = item.text; images = item.pictures; files = item.files ?? []
@@ -540,7 +826,10 @@ struct ChatView: View {
     let conversation: Conversation
     let context: String
     let projectID: String
-    let creationFields: [String: String]?
+    private let initialCreation: [String: String]?
+    @State private var recoveryCreation: [String: String]?
+    private var creationFields: [String: String]? { recoveryCreation ?? initialCreation }
+    @State private var confirmRecovery = false
     let created: (Conversation) -> Void
     @State private var openedFromCreate: Bool
     @State private var createAttempt = 0
@@ -548,11 +837,13 @@ struct ChatView: View {
     @Environment(RecentHistory.self) private var recentHistory
     @State private var preview: ProjectHTML?
     @State private var chat: Chat
+    @State private var transcriptGeneration = 0
     @State private var taking = false
     @State private var showApprovalSettings = false
     @State private var showPermissions = false
     @State private var showOptions = false
-    @State private var showQueue = false
+    @State private var replacement: QueuedMessage?
+    @State private var editTask: Task<Void, Never>?
     @State private var showAttachments = false
     @State private var showPlugins = false
     @State private var reader = ReplyReader()
@@ -561,7 +852,7 @@ struct ChatView: View {
     @Environment(\.scenePhase) private var phase
     init(core: Connection, conversation: Conversation, project: Project, host: String, creationFields: [String: String]? = nil, created: @escaping (Conversation) -> Void = { _ in }) {
         _openedFromCreate = State(initialValue: creationFields != nil)
-        self.creationFields = creationFields
+        self.initialCreation = creationFields
         self.created = created
         self.context = host + " · " + project.name
         self.projectID = project.id
@@ -571,6 +862,7 @@ struct ChatView: View {
     var body: some View {
         VStack(spacing: 0) {
             Transcript(chat: chat, reader: reader, dictating: dictation.phase != .idle)
+                .id("\(chat.base)#\(transcriptGeneration)")
                 .contentShape(Rectangle())
                 .onTapGesture { composing = false }
                 .environment(\.openURL, OpenURLAction { url in
@@ -581,7 +873,7 @@ struct ChatView: View {
             controls.padding(.horizontal, 11).padding(.vertical, 6)
         }
         .overlayPreferenceValue(ComposerBounds.self) { anchor in
-            if let anchor {
+            if let anchor, chat.pending == nil {
                 GeometryReader { geometry in
                     let bounds = geometry[anchor]
                     QuickPromptWheel(availableHeight: bounds.minY) { prompt in
@@ -589,6 +881,7 @@ struct ChatView: View {
                         chat.draft += prompt.text
                         composing = true
                     }
+                    .disabled(chat.editingQueueID != nil)
                     .accessibilityHidden(showAttachments)
                     if chat.core.chatDelivery && creationFields == nil {
                         attachments(bounds: bounds, size: geometry.size)
@@ -597,6 +890,7 @@ struct ChatView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
+        .onDisappear { editTask?.cancel() }
         .onChange(of: phase) { _, phase in
             if phase == .background || (phase == .inactive && dictation.phase != .authorizing) {
                 dictation.cancel()
@@ -629,11 +923,19 @@ struct ChatView: View {
                 }.accessibilityElement(children: .combine)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if chat.writer.lease != nil {
+                if chat.writer.lease != nil || !chat.history.isEmpty {
                     Menu {
-                        Button("会话设置", systemImage: "slider.horizontal.3") { showOptions = true }
-                        Button("交还电脑", systemImage: "desktopcomputer") { Task { await chat.perform("release") } }
-                            .disabled(chat.action || chat.writer.state != "ready")
+                        if chat.writer.lease != nil {
+                            Button("会话设置", systemImage: "slider.horizontal.3") { showOptions = true }
+                        }
+                        Button("重新显示消息", systemImage: "arrow.clockwise") {
+                            composing = false
+                            transcriptGeneration += 1
+                        }
+                        if chat.writer.lease != nil {
+                            Button("交还电脑", systemImage: "desktopcomputer") { Task { await chat.perform("release") } }
+                                .disabled(chat.action || chat.writer.state != "ready")
+                        }
                     } label: { Image(systemName: "ellipsis").frame(minWidth: 32) }
                     .accessibilityLabel("更多操作")
                 }
@@ -647,7 +949,14 @@ struct ChatView: View {
                     let row: Conversation = try await chat.core.request("v1/projects/\(projectID)/sessions", creationFields)
                     try Task.checkCancellation()
                     let connected = Chat(core: chat.core, id: row.id)
-                    connected.draft = chat.draft
+                    if recoveryCreation != nil {
+                        await chat.copyDraft(to: connected)
+                        try Task.checkCancellation()
+                        openedFromCreate = true
+                        recoveryCreation = nil
+                    } else {
+                        connected.draft = chat.draft
+                    }
                     chat = connected
                     created(row)
                 } catch {
@@ -658,46 +967,35 @@ struct ChatView: View {
         }
         // Replacing the connection restarts only reads. Creating a session is
         // a separate operation, with its own request ID and retry action.
-        .task(id: "\(phase == .active)-\(creationFields == nil)-\(chat.core.refreshGeneration)") {
+        .task(id: "\(chat.base)-\(phase == .active)-\(creationFields == nil)-\(chat.core.refreshGeneration)") {
             if phase == .active, creationFields == nil { await chat.follow() }
         }
         .task(id: taking) { if taking { await chat.takeover(); taking = false } }
         .task(id: "\(chat.writer.lease ?? "")-\(phase == .active)-\(chat.core.modern)-\(chat.core.refreshGeneration)") {
             if phase == .active, chat.core.modern, let lease = chat.writer.lease { await chat.stream(lease: lease) }
         }
-        .sheet(isPresented: $showQueue) {
-            NavigationStack {
-                List(chat.writer.waitingItems) { item in
-                    VStack(alignment: .leading, spacing: 5) {
-                        if !item.text.isEmpty { Text(item.text).lineLimit(3) }
-                        ForEach(Array((item.files ?? []).enumerated()), id: \.offset) { _, file in
-                            Label(file.name, systemImage: "paperclip")
-                        }
-                        ForEach(Array(item.imageIDs.enumerated()), id: \.offset) { _, image in
-                            ConversationImage(core: chat.core, path: chat.base + "images/" + image)
-                        }
-                        HStack {
-                            Text(item.failed == true ? "投递未确认" : chat.writer.delivering == item.id ? "正在投递" : item.mode == "steer" || item.sendNow == true ? "等待插队" : "排队中")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            if item.failed == true {
-                                Button("重试") { Task { await chat.perform("outbox", body: ["id": item.id, "action": "retry"]) } }
-                            } else if chat.core.outboxSendNow, chat.writer.serialDelivery != true, item.mode == "queue", item.sendNow != true, chat.writer.delivering != item.id {
-                                Button("立刻发送") { Task { await chat.perform("outbox", body: ["id": item.id, "action": "sendNow"]) } }
-                                    .disabled(chat.action)
-                            }
-                            Button("移除") { Task { await chat.perform("outbox", body: ["id": item.id, "action": "remove"]) } }
-                                .disabled(chat.writer.delivering == item.id)
-                        }.buttonStyle(.borderless)
-                    }
-                }
-                .navigationTitle("待发送消息").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成") { showQueue = false } }
-                .safeAreaInset(edge: .bottom) { if let notice = chat.notice { Text(notice).font(.footnote) } }
-                .task {
-                    if !chat.core.outboxSendNow { _ = try? await chat.core.refreshHost() }
-                }
-            }.presentationDetents([.medium, .large])
+        .alert("在当前项目新建会话？", isPresented: $confirmRecovery) {
+            Button("新建会话") {
+                recoveryCreation = chat.core.newSessionFields()
+                createAttempt += 1
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会带上本机草稿或尚未确认的首条消息，不会自动发送。请先确认原任务是否已在电脑执行。")
+        }
+        .alert("替换当前草稿？", isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
+               presenting: replacement) { item in
+            Button("替换草稿", role: .destructive) { applyQueueAction(.edit, item) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("取回排队消息后，输入框中原有的文字和附件会被替换。")
+        }
+        .alert("已找回排队消息", isPresented: Binding(get: { chat.recoveredEdit != nil }, set: { if !$0 { chat.recoveredEdit = nil } }),
+               presenting: chat.recoveredEdit) { edit in
+            Button(chat.hasDraft ? "替换草稿" : "放入输入框") { chat.restore(edit); composing = true }
+            Button("放弃这条消息", role: .destructive) { chat.discardEdit() }
+        } message: { _ in
+            Text("上次编辑中断，这条消息已移出队列。")
         }
         .sheet(isPresented: $showApprovalSettings) {
             NavigationStack {
@@ -797,7 +1095,7 @@ struct ChatView: View {
     }
     @ViewBuilder private var controls: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let note = chat.notice ?? chat.syncError ?? chat.streamError {
+            if let note = chat.streamError ?? chat.syncError ?? chat.notice {
                 HStack {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                     if chat.syncDisconnected || chat.streamDisconnected {
@@ -809,11 +1107,24 @@ struct ChatView: View {
             }
             if !chat.permissions.isEmpty {
                 Button { composing = false; showPermissions = true } label: {
-                    Label("待批准操作（\(chat.permissions.count)）", systemImage: "hand.raised.fill")
+                    Label("等待你的批准（\(chat.permissions.count)）", systemImage: "hand.raised.fill")
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }.buttonStyle(.borderedProminent)
             }
             switch chat.writer.state {
+            case "loading" where chat.sessionUnavailable:
+                if let creationError {
+                    Button(creationError + " · 重试新建") { createAttempt += 1 }
+                    Button("返回原会话") { recoveryCreation = nil; self.creationError = nil }
+                } else if recoveryCreation != nil {
+                    ProgressView("正在创建会话")
+                } else {
+                    HStack(spacing: 24) {
+                        Button("重新同步") { chat.core.reconnect() }
+                        Button("新建会话") { confirmRecovery = true }
+                            .disabled(chat.action || chat.loadingAttachment || chat.core.hostInfo["mode"] != "prompt")
+                    }.frame(minHeight: 44)
+                }
             case "available":
                 Button { taking.toggle() } label: {
                     Label(taking ? (chat.waiting ? "等待电脑释放 · 取消" : "正在接手 · 取消") : "接着问", systemImage: taking ? "clock" : "arrow.turn.down.right")
@@ -827,25 +1138,63 @@ struct ChatView: View {
                 } else if chat.writer.lease == nil && openedFromCreate {
                     Text(creationFields == nil ? "正在同步会话" : "正在创建会话").font(.footnote).foregroundStyle(.secondary)
                 }
-                let queue = chat.writer.waitingItems
-                if !queue.isEmpty {
-                    Button { showQueue = true } label: {
-                        Label(queue.contains(where: { $0.failed == true }) ? "投递未确认 · 查看待发送消息" : "待发送（\(queue.count)）", systemImage: "list.bullet")
-                    }.font(.footnote)
+                VStack(alignment: .leading, spacing: 0) {
+                    let queue = chat.visibleQueue
+                    if !queue.isEmpty { queueView(queue) }
+                    if let pending = chat.pending {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if chat.action {
+                                ProgressView("正在发送")
+                            } else {
+                                Text(pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text).lineLimit(2)
+                                Button("重试同一条") { Task { await chat.perform("prompts") } }
+                                    .disabled(!chat.core.chatDelivery && chat.writer.state != "ready")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(Color(uiColor: .systemBackground))
+                    } else {
+                        composer.disabled(chat.editingQueueID != nil)
+                    }
                 }
-                if chat.pending != nil && chat.action {
-                    ProgressView("正在发送")
-                } else if let pending = chat.pending {
-                    Text(pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text).lineLimit(2)
-                    Button("重试同一条") { Task { await chat.perform("prompts") } }
-                        .disabled(chat.action || (!chat.core.chatDelivery && chat.writer.state != "ready"))
-                } else {
-                    composer
-                }
+                .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
             case "readOnly": Label("只读 · 可在电脑管理页开启「允许提问」", systemImage: "eye").font(.footnote)
             case "occupied": Text("其他设备正在提问，仍可跟读").font(.footnote)
             default: ProgressView(chat.writer.state == "loading" ? "正在同步会话" : "正在连接会话")
             }
+        }
+    }
+
+    private func queueView(_ items: [QueuedMessage]) -> some View {
+        let compact = verticalSizeClass == .compact || (composing && chat.hasAttachments)
+        return ChatQueueView(items: items, delivering: chat.writer.delivering, editing: chat.editingQueueID,
+                      canGuide: chat.core.outboxSendNow && chat.writer.serialDelivery != true,
+                      rowLimit: compact ? 1 : (composing || chat.hasAttachments ? 2 : 4),
+                      thumbnail: { item, id in
+            ConversationImage(core: chat.core, path: chat.base + "images/" + id,
+                              localData: chat.queuedPreview(item), compact: true)
+        }, select: { operation, item in
+            if operation == .edit && chat.hasDraft {
+                replacement = item
+            } else {
+                applyQueueAction(operation, item)
+            }
+        })
+        .disabled(chat.action || chat.pending != nil || chat.loadingAttachment || dictation.phase != .idle)
+        .task {
+            if !chat.core.outboxSendNow { _ = try? await chat.core.refreshHost() }
+        }
+    }
+
+    private func applyQueueAction(_ operation: QueueAction, _ item: QueuedMessage) {
+        if operation == .edit {
+            guard editTask == nil else { return }
+            editTask = Task {
+                defer { editTask = nil }
+                if await chat.updateQueue(.edit, id: item.id), !Task.isCancelled { composing = true }
+            }
+        } else {
+            Task { _ = await chat.updateQueue(operation, id: item.id) }
         }
     }
 
@@ -874,15 +1223,21 @@ struct ChatView: View {
         Task { await chat.perform("config", body: ["configId": "collaboration_mode", "value": enabled ? "default" : "plan"]) }
     }
 
+    private var sendHint: String? {
+        guard chat.hasDraft, chat.core.chatDelivery, chat.live?.running == true else { return nil }
+        return chat.queueOnly || sendMode == .queued ? "排队发送" : "补充当前任务"
+    }
+
     private var composer: some View {
         @Bindable var chat = chat
         let options = chat.live?.options ?? []
         let model = options.first { $0.id == "model" }?.currentName
         let effort = options.first { $0.id == "reasoning_effort" }?.currentName
-        let stopTurn = !chat.hasDraft && !chat.action && !chat.loadingAttachment ? chat.live?.activeTurn : nil
+        let stopTurn = !chat.hasDraft && !chat.action && !chat.loadingAttachment ? chat.stoppableTurn : nil
         let listening = dictation.phase != .idle
         let voiceInput = !composing && chat.draft.isEmpty
         let enabled = !listening && (chat.canSend || stopTurn != nil)
+        let compactDraft = verticalSizeClass == .compact || (composing && !chat.visibleQueue.isEmpty)
 
         return VStack(alignment: .leading, spacing: 0) {
             if chat.live?.planMode == true {
@@ -899,7 +1254,7 @@ struct ChatView: View {
                     .font(.footnote)
                     .padding(10)
             } else if chat.hasAttachments {
-                DraftAttachmentsView(images: $chat.images, files: $chat.files, side: verticalSizeClass == .compact ? 64 : 110)
+                DraftAttachmentsView(images: $chat.images, files: $chat.files, side: compactDraft ? 64 : 110)
             }
 
             let suggestion = chat.suggestionText
@@ -929,7 +1284,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("compose")
                     .accessibilityLabel("消息")
                     .accessibilityHint(suggestion.map { "建议：\($0)。按空格接受。" } ?? "")
-                    .lineLimit(1...6)
+                    .lineLimit(1...(compactDraft ? 3 : 6))
                     .opacity(listening ? 0 : 1)
             }
             .padding(.vertical, 8)
@@ -979,6 +1334,15 @@ struct ChatView: View {
 
                 Spacer(minLength: 0)
 
+                if let sendHint {
+                    Text(verbatim: sendHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .padding(.horizontal, 4)
+                        .layoutPriority(1)
+                }
                 if let speed = options.first(where: { $0.id == "fast-mode" }) {
                     Button { showOptions = true } label: {
                         Image(systemName: speed.currentValue == "on" ? "bolt.fill" : "bolt")
@@ -1009,8 +1373,9 @@ struct ChatView: View {
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(stopTurn == nil ? "发送" : "停止回复")
+                .accessibilityHint(sendHint ?? "")
                 .contextMenu {
-                    if chat.core.chatDelivery && chat.writer.serialDelivery != true && chat.canSend {
+                    if chat.core.chatDelivery && !chat.queueOnly && chat.canSend {
                         let alternate = sendMode.alternate
                         Button(alternate.title, systemImage: alternate == .immediate ? "arrow.up" : "list.bullet") {
                             composing = false
@@ -1025,7 +1390,7 @@ struct ChatView: View {
             .padding(.horizontal, 2)
         }
         .padding(.vertical, 2)
-        .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         .onChange(of: chat.hasAttachments) { _, hasAttachments in
             if hasAttachments { composing = true }
@@ -1044,43 +1409,42 @@ private struct BottomEdge: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
-// Keep the physical bottom edge anchored as an image replaces its loader.
-// An edge position also works when the last message is outside a lazy stack's viewport.
+// Let ScrollView anchor a resize once. Scrolling in response to every offset
+// change can repeatedly invalidate lazy row estimates and fight a user's drag.
 @available(iOS 18.0, *)
 private struct FollowChatEdge: ViewModifier {
     @Binding var follow: Bool
-    @State private var position = ScrollPosition(edge: .bottom)
+    let showingTools: Bool
     @State private var userScrolling = false
 
     func body(content: Content) -> some View {
-        content.scrollPosition($position)
+        content
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(follow && !userScrolling && !showingTools ? .bottom : nil, for: .sizeChanges)
             .onScrollPhaseChange { _, phase, context in
                 if phase == .interacting { userScrolling = true }
                 if phase == .idle && userScrolling {
                     follow = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 80
                     userScrolling = false
-                    if follow { position.scrollTo(edge: .bottom) }
                 }
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.contentSize.height - geo.visibleRect.maxY
-            } action: { _, distance in
-                if userScrolling { follow = distance < 80 }
-                else if follow && distance > 2 { position.scrollTo(edge: .bottom) }
-            }
-            .onChange(of: follow) { _, enabled in
-                if enabled && !userScrolling { position.scrollTo(edge: .bottom) }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentSize.height - geo.visibleRect.maxY < 80
+            } action: { _, nearBottom in
+                if !userScrolling && (showingTools || nearBottom) { follow = nearBottom }
             }
     }
 }
 
 private extension View {
-    @ViewBuilder func followChatEdge(_ follow: Binding<Bool>, proxy: ScrollViewProxy, height: CGFloat, revision: Int) -> some View {
-        if #available(iOS 18.0, *) { modifier(FollowChatEdge(follow: follow)) }
-        else {
-            onPreferenceChange(BottomEdge.self) { follow.wrappedValue = $0 < height + 100 }
+    @ViewBuilder func followChatEdge(_ follow: Binding<Bool>, showingTools: Bool, proxy: ScrollViewProxy, height: CGFloat, revision: Int) -> some View {
+        if #available(iOS 18.0, *) {
+            modifier(FollowChatEdge(follow: follow, showingTools: showingTools))
+        } else {
+            defaultScrollAnchor(.bottom)
+                .onPreferenceChange(BottomEdge.self) { follow.wrappedValue = $0 < height + 100 }
                 .onChange(of: revision) { _, _ in
-                    if follow.wrappedValue { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if follow.wrappedValue && !showingTools { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
         }
     }
@@ -1118,6 +1482,7 @@ private struct Transcript: View {
     let reader: ReplyReader
     let dictating: Bool
     @State private var follow = true
+    @State private var expandedTool: String?
     @AppStorage("orbit.autoRead") private var autoRead = false
     @Environment(\.scenePhase) private var phase
     @State private var narration = ReplyNarration()
@@ -1128,71 +1493,105 @@ private struct Transcript: View {
         narration = ReplyNarration()
         narration.observe(chat.messages, baseline: true)
     }
+
+    private func progressRow(_ progress: ChatProgress) -> some View {
+        let group = progress.steps.first?.id
+        return ChatProgressView(progress: progress, expanded: Binding(
+            get: { group != nil && expandedTool == group },
+            set: { expandedTool = $0 ? group : nil }
+        ))
+    }
     @ViewBuilder private func messageImages(_ m: Message) -> some View {
         ForEach(Array((m.images ?? []).enumerated()), id: \.offset) { index, image in
             ConversationImage(core: chat.core, path: chat.base + "images/" + image,
                               thumbnailBounds: m.role == "user" ? CGSize(width: 220, height: 176) : CGSize(width: 260, height: 200),
-                              localJPEG: chat.pending.flatMap { m.id == "sending/" + $0.requestId && $0.pictures.indices.contains(index) ? $0.pictures[index].jpeg : nil })
+                              localData: chat.pending.flatMap { m.id == "sending/" + $0.requestId && $0.pictures.indices.contains(index) ? $0.pictures[index].data : nil })
         }
     }
+    private func rows(_ messages: ArraySlice<Message>, progress: TranscriptProgress, width: CGFloat) -> some View {
+        ForEach(messages) { m in
+            VStack(alignment: .leading, spacing: 0) {
+                if m.role == "user" {
+                    HStack {
+                        Spacer(minLength: max(28, width * 0.12))
+                        VStack(alignment: .trailing, spacing: 6) {
+                            messageImages(m)
+                            ForEach(Array((m.files ?? []).enumerated()), id: \.offset) { _, name in
+                                Label(name, systemImage: "paperclip").font(.subheadline)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                            }
+                            if !m.text.isEmpty {
+                                Text(verbatim: m.text)
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 15).padding(.vertical, 10)
+                                    .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 22))
+                                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22))
+                                    .contextMenu {
+                                        Button("复制", systemImage: "doc.on.doc") {
+                                            UIPasteboard.general.string = m.text
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let steps = progress.beforeReply[m.id] {
+                            progressRow(steps)
+                        }
+                        messageImages(m)
+                        if !m.text.isEmpty {
+                            AnswerText(text: m.text, core: chat.core, sessionBase: chat.base,
+                                       isStreaming: chat.live?.messageId == m.id && chat.live?.running == true)
+                                .lineSpacing(4)
+                        }
+                        if m.canReadAloud {
+                            ReplyActions(message: m, finished: chat.finishedAt[m.id], reader: reader, dictating: dictating)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     var body: some View {
         GeometryReader { size in
             ScrollViewReader { proxy in
+                let messages = chat.messages
+                let progress = chat.transcriptProgress(for: messages)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        ForEach(chat.messages) { m in
-                            if m.role == "user" {
-                                HStack {
-                                    Spacer(minLength: max(28, size.size.width * 0.12))
-                                    VStack(alignment: .trailing, spacing: 6) {
-                                        messageImages(m)
-                                        ForEach(Array((m.files ?? []).enumerated()), id: \.offset) { _, name in
-                                            Label(name, systemImage: "paperclip").font(.subheadline)
-                                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
-                                        }
-                                        if !m.text.isEmpty {
-                                            Text(verbatim: m.text)
-                                                .foregroundStyle(.primary)
-                                                .padding(.horizontal, 15).padding(.vertical, 10)
-                                                .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 22))
-                                                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22))
-                                                .contextMenu {
-                                                    Button("复制", systemImage: "doc.on.doc") {
-                                                        UIPasteboard.general.string = m.text
-                                                    }
-                                                }
-                                        }
-                                    }
-                                }
-                            } else {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    if let timing = chat.timings[m.id] {
-                                        Text("用时 \(timing.duration) 秒").font(.subheadline).foregroundStyle(.secondary)
-                                    }
-                                    messageImages(m)
-                                    if !m.text.isEmpty { AnswerText(text: m.text, core: chat.core, sessionBase: chat.base).lineSpacing(4) }
-                                    if m.canReadAloud {
-                                        ReplyActions(message: m, finished: chat.timings[m.id]?.finished, reader: reader, dictating: dictating)
-                                    }
-                                }
+                    // Measure the current page and the bottom marker unconditionally.
+                    // Keep older history lazy and move it in batches, not per token.
+                    let split = max(0, (messages.count / 12 - 1) * 12)
+                    VStack(alignment: .leading, spacing: 22) {
+                        if split > 0 {
+                            LazyVStack(alignment: .leading, spacing: 22) {
+                                rows(messages[..<split], progress: progress, width: size.size.width)
                             }
                         }
-                        if let live = chat.live, let steps = live.activity,
-                           let latest = steps.first(where: { $0.id == live.latestActivityId }) ?? steps.last {
-                            ToolActivityView(steps: steps, latest: latest)
+                        rows(messages[split...], progress: progress, width: size.size.width)
+                        if let current = progress.trailing {
+                            progressRow(current)
                         }
                         Color.clear.frame(height: 1).id("bottom")
-                    }.padding(.horizontal, 21).padding(.vertical, 12)
-                    .background(GeometryReader { content in Color.clear.preference(key: BottomEdge.self, value: content.frame(in: .named("chat")).maxY) })
+                    }
+                    .padding(.horizontal, 21).padding(.vertical, 12)
+                    .background {
+                        if #unavailable(iOS 18.0) {
+                            GeometryReader { content in
+                                Color.clear.preference(key: BottomEdge.self, value: content.frame(in: .named("chat")).maxY)
+                            }
+                        }
+                    }
                 }
                 .coordinateSpace(name: "chat").scrollDismissesKeyboard(.interactively)
-                .followChatEdge($follow, proxy: proxy, height: size.size.height, revision: chat.revision)
+                .followChatEdge($follow, showingTools: expandedTool != nil, proxy: proxy, height: size.size.height, revision: chat.revision)
                 .overlay(alignment: .bottom) {
                     if !follow {
                         Button {
                             follow = true
-                            if #unavailable(iOS 18.0) { proxy.scrollTo("bottom", anchor: .bottom) }
+                            proxy.scrollTo("bottom", anchor: .bottom)
                         } label: {
                             Image(systemName: "arrow.down").frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
                         }.accessibilityLabel("回到最新消息").padding()
@@ -1200,6 +1599,7 @@ private struct Transcript: View {
                 }
             }
         }
+        .onChange(of: chat.live?.turn) { _, _ in expandedTool = nil }
         .onAppear { visible = true; resetSpeech() }
         .onReceive(chat.replyUpdates) { update in
             guard visible, autoRead, phase == .active else { return }
@@ -1221,53 +1621,6 @@ private struct Transcript: View {
         .alert("无法朗读", isPresented: Binding(get: { reader.error != nil }, set: { if !$0 { reader.error = nil } })) {
             Button("好") { reader.error = nil }
         } message: { Text(reader.error ?? "") }
-    }
-}
-
-private struct ToolActivityView: View {
-    let steps: [Live.Activity]
-    let latest: Live.Activity
-    @State private var expanded = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                expanded.toggle()
-            } label: {
-                HStack(spacing: 6) {
-                    activityLine(latest)
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(latest.caption)
-            .accessibilityValue("\(expanded ? "已展开" : "已折叠")，\(steps.count) 条工具活动")
-            .accessibilityIdentifier("tool-activity-summary")
-
-            if expanded {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(steps) { step in
-                        activityLine(step)
-                            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                    }
-                }
-                .padding(.leading, 16)
-                .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
-                .padding(.leading, 8)
-            }
-        }
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-    }
-
-    private func activityLine(_ step: Live.Activity) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: step.icon).frame(width: 16).accessibilityHidden(true)
-            Text(step.caption).lineLimit(1).truncationMode(.tail)
-        }
     }
 }
 

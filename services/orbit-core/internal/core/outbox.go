@@ -68,6 +68,20 @@ func (m queuedMessage) imageIDs() []string {
 	}
 	return m.Images
 }
+
+// Codex handles these commands outside ordinary steering. Sending one to a
+// busy adapter would reserve the writer until the current turn finishes.
+func (m queuedMessage) waitsForIdle() bool {
+	text := strings.TrimSpace(m.Text)
+	if !strings.HasPrefix(text, "/") {
+		return false
+	}
+	switch strings.ToLower(strings.Fields(text)[0]) {
+	case "/plan", "/status", "/rename", "/logout", "/skills", "/mcp", "/compact", "/review", "/review-branch", "/review-commit", "/goal":
+		return true
+	}
+	return false
+}
 func (m queuedMessage) hash() string {
 	// IDs are fixed-length hex. Keep the existing digest for text and single-image receipts.
 	key := m.Mode + "\x00" + strings.Join(m.imageIDs(), ",") + "\x00" + m.Text
@@ -189,6 +203,54 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	send(w, 202, m)
 }
 
+func (s *Server) outboxFile(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Lease, ID string
+		Index     *int
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	if b.Index == nil || *b.Index < 0 {
+		problem(w, 400, "附件序号无效")
+		return
+	}
+	lookup := func() (media.FileRef, bool) {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		v := s.owned(w, r, b.Lease)
+		if v == nil {
+			return media.FileRef{}, false
+		}
+		for _, m := range v.box.Items {
+			if m.ID == b.ID && v.delivering != m.ID && *b.Index < len(m.Files) {
+				return m.Files[*b.Index], true
+			}
+		}
+		problem(w, 409, "待发送消息或附件已更新")
+		return media.FileRef{}, false
+	}
+	ref, ok := lookup()
+	if !ok {
+		return
+	}
+	data, err := s.media.ReadFile(r.PathValue("sid"), ref)
+	if err != nil {
+		problem(w, 404, "附件已更改或无法读取")
+		return
+	}
+	// Recheck ownership and membership after disk I/O, before sending bytes.
+	if current, ok := lookup(); !ok {
+		return
+	} else if current != ref {
+		problem(w, 409, "待发送消息或附件已更新")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Write(data)
+}
+
 func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 	var b struct{ Lease, ID, Action string }
 	if !body(w, r, &b) {
@@ -222,6 +284,10 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 		case "sendNow":
 			if strings.HasPrefix(r.PathValue("sid"), "agy-") {
 				problem(w, 400, "Antigravity 会在当前回复结束后发送")
+				return
+			}
+			if m.waitsForIdle() {
+				problem(w, 409, "这条命令需要等当前回复结束后再执行")
 				return
 			}
 			if m.Failed {
@@ -271,7 +337,7 @@ func (s *Server) dispatch(id string, v *writeSession) {
 		if m.Failed {
 			break
 		}
-		if !busy || m.Mode == "steer" || m.SendNow {
+		if !busy || ((m.Mode == "steer" || m.SendNow) && !m.waitsForIdle()) {
 			index = i
 			break
 		}
@@ -294,6 +360,7 @@ func (s *Server) dispatch(id string, v *writeSession) {
 	m := v.box.Items[index]
 	v.operating = true
 	v.delivering = m.ID
+	v.deliverySince = time.Now()
 	s.writeMu.Unlock()
 
 	go s.deliver(id, v, m)
@@ -345,6 +412,7 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	defer s.writeMu.Unlock()
 	v.operating = false
 	v.delivering = ""
+	v.deliverySince = time.Time{}
 	v.lastSeen = time.Now()
 	if s.writers[id] != v {
 		return

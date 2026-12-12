@@ -1,9 +1,30 @@
 import SwiftUI
 import Photos
 import ImageIO
+import UniformTypeIdentifiers
 
 struct DraftImage: Codable {
-    let jpeg: Data
+    let data: Data
+    private var originalMIME: String?
+    var mimeType: String { originalMIME ?? "image/jpeg" }
+    // Older pending sends use this key and contain only JPEGs.
+    private enum CodingKeys: String, CodingKey { case data = "jpeg", originalMIME }
+
+    // Queued images have already been prepared for delivery. Preserve their
+    // exact bytes (and content IDs), even after several edits.
+    init(queued data: Data) throws {
+        guard data.count <= 8 << 20,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source),
+              let mime = UTType(type as String)?.preferredMIMEType,
+              ["image/jpeg", "image/png", "image/gif"].contains(mime),
+              CGImageSourceGetCount(source) > 0 else {
+            throw OrbitFailure(message: "无法读取排队消息中的图片。")
+        }
+        self.data = data
+        originalMIME = mime
+    }
+
     init(_ data: Data) throws {
         try self.init(source: CGImageSourceCreateWithData(data as CFData, nil))
     }
@@ -39,7 +60,7 @@ struct DraftImage: Codable {
         guard let encoded = preview.jpegData(compressionQuality: 0.84), encoded.count <= 8 << 20 else {
             throw OrbitFailure(message: "无法压缩这张图片，请选择另一张。")
         }
-        jpeg = encoded
+        data = encoded
     }
 }
 
@@ -50,7 +71,7 @@ struct DraftImagePreview: View {
     @State private var expanded = false
 
     var body: some View {
-        if let preview = UIImage(data: image.jpeg) {
+        if let preview = UIImage(data: image.data) {
             ZStack(alignment: .topTrailing) {
                 Button { expanded = true } label: {
                     Image(uiImage: preview)
@@ -171,47 +192,140 @@ struct RecentScreenshotButton: View {
     }
 }
 
+// A row may disappear during a keyboard resize. Keep the download alive across
+// row lifetimes and share it with the queue thumbnail for this pairing.
+@MainActor final class ChatImageStore {
+    final class Asset: Sendable {
+        let data: Data
+        let thumbnail: UIImage
+        let created = Date()
+        init?(_ data: Data) {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceShouldCacheImmediately: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 800
+                  ] as CFDictionary) else { return nil }
+            self.data = data
+            thumbnail = UIImage(cgImage: cgImage)
+        }
+    }
+
+    private let cache = NSCache<NSString, Asset>()
+    private var loading = [String: Task<Asset?, Never>]()
+    private var failures = [String: Date]()
+
+    init() {
+        cache.countLimit = 48
+        cache.totalCostLimit = 40 << 20
+    }
+
+    func invalidate() {
+        for task in loading.values { task.cancel() }
+        loading.removeAll()
+        failures.removeAll()
+        cache.removeAllObjects()
+    }
+
+    func load(core: Connection, path: String, reference: String?, local: Data?, retry: Bool) async -> Asset? {
+        let key = path + "\n" + (reference ?? "")
+        // Attachment paths include their content hash. Project files can change.
+        if let asset = cache.object(forKey: key as NSString),
+           reference == nil || Date().timeIntervalSince(asset.created) < 10 { return asset }
+        if let task = loading[key] { return await task.value }
+        if !retry, local == nil, let until = failures[key], until > Date() { return nil }
+        let task = Task<Asset?, Never> {
+            let data: Data
+            if let local { data = local }
+            else {
+                do { data = try await core.fetch(path, reference.map { ["path": $0] }).0 }
+                catch { return nil }
+            }
+            guard !Task.isCancelled else { return nil }
+            return await Task.detached(priority: .userInitiated) { Asset(data) }.value
+        }
+        loading[key] = task
+        let asset = await task.value
+        loading[key] = nil
+        guard !task.isCancelled, core.isPaired else { return nil }
+        if let asset, let pixels = asset.thumbnail.cgImage {
+            failures[key] = nil
+            cache.setObject(asset, forKey: key as NSString, cost: asset.data.count + pixels.bytesPerRow * pixels.height)
+        } else {
+            failures = failures.filter { $0.value > Date() }
+            failures[key] = Date().addingTimeInterval(10)
+        }
+        return asset
+    }
+}
+
 struct ConversationImage: View {
     let core: Connection
     let path: String
     var reference: String? = nil
     var thumbnailBounds = CGSize(width: 260, height: 200)
-    var localJPEG: Data?
-    @State private var image: UIImage?
+    var localData: Data?
+    var compact = false
+    @State private var asset: ChatImageStore.Asset?
     @State private var failed = false
     @State private var reload = 0
     @State private var expanded = false
+    @State private var visible = false
+
     var body: some View {
-        Group {
-            if let image {
+        if #available(iOS 18.0, *), !compact {
+            thumbnail.onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        } else {
+            thumbnail
+        }
+    }
+
+    private var thumbnail: some View {
+        ZStack {
+            if let image = asset?.thumbnail {
                 let width = min(thumbnailBounds.width, thumbnailBounds.height * image.size.width / image.size.height)
                 Button { expanded = true } label: {
-                    Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: width)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    if compact {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: 32, height: 32)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    } else {
+                        Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: width)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
                 }.accessibilityLabel("查看聊天图片")
             } else if failed {
                 Button { reload += 1 } label: {
-                    Label(reference.map { "重新载入 " + ($0 as NSString).lastPathComponent } ?? "重新载入图片",
-                          systemImage: "arrow.clockwise")
+                    if compact { Image(systemName: "arrow.clockwise").accessibilityLabel("重新载入图片") }
+                    else {
+                        Label(reference.map { "重新载入 " + ($0 as NSString).lastPathComponent } ?? "重新载入图片",
+                              systemImage: "arrow.clockwise")
+                    }
                 }
-            } else { ProgressView("正在载入图片") }
+            } else if compact { ProgressView().controlSize(.small) }
+            else { ProgressView("正在载入图片") }
         }
-        .task(id: reload) {
-            guard image == nil else { return }
-            if let localJPEG, let preview = UIImage(data: localJPEG) {
-                image = preview
+        // The loader, failure button and final thumbnail occupy the same row height.
+        .frame(width: compact ? 32 : thumbnailBounds.width, height: compact ? 32 : thumbnailBounds.height,
+               alignment: reference == nil ? .trailing : .leading)
+        .task(id: "\(path)\n\(reference ?? "")\n\(reload)\n\(visible)") {
+            if #available(iOS 18.0, *), !compact, !visible {
+                if !expanded { asset = nil }
                 return
             }
+            asset = nil
             failed = false
-            do {
-                let data = try await core.fetch(path, reference.map { ["path": $0] }).0
-                try Task.checkCancellation()
-                image = UIImage(data: data)
-                failed = image == nil
-            } catch { failed = !Task.isCancelled }
+            guard !Task.isCancelled else { return }
+            let loaded = await core.chatImages.load(core: core, path: path, reference: reference,
+                                                    local: localData, retry: reload > 0)
+            guard !Task.isCancelled, core.isPaired else { return }
+            asset = loaded
+            failed = loaded == nil
         }
         .sheet(isPresented: $expanded) {
-            if let image { ChatImageSheet(image: image) }
+            if let asset { ChatImageSheet(image: UIImage(data: asset.data) ?? asset.thumbnail) }
         }
     }
 }

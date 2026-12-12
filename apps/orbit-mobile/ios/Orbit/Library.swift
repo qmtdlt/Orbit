@@ -215,15 +215,9 @@ struct ProjectsView: View {
             return
         }
         let id = UUID().uuidString
-        var fields = ["requestId": id]
-        if core.hostInfo["sessionDefaults"] == "1" {
-            for key in ["model", "reasoning_effort"] {
-                fields[key] = UserDefaults.standard.string(forKey: "orbit.last." + key)
-            }
-        }
         let draft = Conversation(id: id, title: "新会话", updatedAt: "", projectId: project.id)
         var link = ConversationLink(core: core, project: project, conversation: draft)
-        link.creationFields = fields
+        link.creationFields = core.newSessionFields(id: id)
         openConversation(link)
     }
 

@@ -63,10 +63,11 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request) {
 // every wait, before returning any buffered text to the open connection.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Lease  string
-		After  uint64
-		Epoch  uint64
-		Offset int
+		Lease           string
+		After           uint64
+		Epoch           uint64
+		Offset          int
+		ActivityVersion uint64
 	}
 	if !body(w, r, &b) {
 		return
@@ -90,6 +91,9 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		data, changed := client.Snapshot()
 		s.writeMu.Unlock()
 		if data.Version != b.After || !wait {
+			if b.ActivityVersion != 0 && b.ActivityVersion == data.ActivityVersion {
+				data.Activity = nil
+			}
 			if b.Epoch != 0 && b.Epoch == data.Epoch && b.Offset >= 0 && b.Offset <= len(data.Text) && (b.Offset == len(data.Text) || utf8.RuneStart(data.Text[b.Offset])) {
 				data.Append = true
 				data.Text = data.Text[b.Offset:]
@@ -252,6 +256,9 @@ func (s *Server) permissionDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply, err := client.ClaimPermission(b.ID, *b.OptionID)
+	if err == nil && v.delivering != "" {
+		v.deliverySince = time.Now()
+	}
 	s.writeMu.Unlock()
 	if err == nil {
 		err = reply()

@@ -18,6 +18,8 @@ type requestResult struct {
 	reason string
 }
 
+func (v *requestResult) Unwrap() http.ResponseWriter { return v.ResponseWriter }
+
 func (v *requestResult) WriteHeader(code int) {
 	v.status = code
 	v.ResponseWriter.WriteHeader(code)
@@ -61,7 +63,11 @@ func waitForSlot(ctx context.Context, slots chan struct{}, w http.ResponseWriter
 }
 
 func archiveProblem(w http.ResponseWriter, ctx context.Context, stage string, err error, message string) {
-	if errors.Is(err, acp.ErrSessionUnavailable) || errors.Is(err, history.ErrMissingSession) {
+	if errors.Is(err, history.ErrMissingSession) {
+		sessionUnlisted(w)
+		return
+	}
+	if errors.Is(err, acp.ErrSessionUnavailable) {
 		send(w, http.StatusNotFound, map[string]string{"code": "session_missing", "error": "该会话已移除或归档"})
 		return
 	}
@@ -84,4 +90,8 @@ func archiveProblem(w http.ResponseWriter, ctx context.Context, stage string, er
 		}
 	}
 	send(w, http.StatusBadGateway, map[string]string{"code": stage, "error": message})
+}
+
+func sessionUnlisted(w http.ResponseWriter) {
+	send(w, http.StatusNotFound, map[string]string{"code": "session_unlisted", "error": "电脑的会话列表中暂时找不到该会话"})
 }

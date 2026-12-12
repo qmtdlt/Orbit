@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -44,12 +45,37 @@ type Option struct {
 	Choices     []Choice `json:"options"`
 }
 type Activity struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
-	Kind   string `json:"kind,omitempty"`
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	Kind            string `json:"kind,omitempty"`
+	BeforeMessageID string `json:"beforeMessageId,omitempty"`
 }
+
+// TurnStatus stays on the writer after idle, even if a phone missed the whole
+// turn between polls. The writer lock protects transitions. ElapsedMS points
+// to an immutable value so a snapshot can outlive the next turn.
+type TurnStatus struct {
+	TurnID    uint64 `json:"turnId,omitempty"`
+	ElapsedMS *int64 `json:"elapsedMs,omitempty"`
+	Outcome   string `json:"outcome,omitempty"`
+	started   time.Time
+}
+
+func (t *TurnStatus) Start() {
+	*t = TurnStatus{TurnID: t.TurnID + 1, started: time.Now()}
+}
+
+func (t *TurnStatus) Finish(outcome string) {
+	t.Outcome = outcome
+	if !t.started.IsZero() {
+		elapsed := time.Since(t.started).Milliseconds()
+		t.ElapsedMS = &elapsed
+	}
+}
+
 type Live struct {
+	TurnStatus
 	PlanMode         *bool        `json:"planMode,omitempty"`
 	CanSetGoal       bool         `json:"canSetGoal,omitempty"`
 	CanListPlugins   bool         `json:"canListPlugins,omitempty"`
@@ -59,8 +85,10 @@ type Live struct {
 	Epoch            uint64       `json:"epoch"`
 	Append           bool         `json:"append,omitempty"`
 	Activity         []Activity   `json:"activity,omitempty"`
+	ActivityVersion  uint64       `json:"activityVersion,omitempty"`
 	Version          uint64       `json:"version"`
 	Phase            string       `json:"phase"`
+	PromptMessageID  string       `json:"promptMessageId,omitempty"`
 	ID               string       `json:"messageId,omitempty"`
 	Text             string       `json:"text,omitempty"`
 	Options          []Option     `json:"options"`
@@ -78,14 +106,18 @@ type liveFeed struct {
 	suggestion       *PromptSuggestion
 	onCompletion     func()
 	mu               sync.Mutex
-	turn             uint64
+	turn             TurnStatus
 	running          bool
+	stopping         bool
+	inferredStop     bool
 	epoch            uint64
 	version          uint64
 	phase, id        string
+	promptMessageID  string
 	reply            bytes.Buffer
 	overflow         bool
 	activity         []Activity
+	activityVersion  uint64
 	latestActivityID string
 	options          []Option
 	changed          chan struct{}
@@ -193,19 +225,49 @@ func (w *Writer) Snapshot() (Live, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var activeTurn uint64
+	turn := l.turn
 	if l.running {
-		activeTurn = l.turn
+		activeTurn = turn.TurnID
+	} else if turn.Outcome == "" {
+		// The next user message can precede the running notification.
+		turn = TurnStatus{}
+	}
+	activity := slices.Clone(l.activity)
+	latest := l.latestActivityID
+	if l.phase == "idle" {
+		// A cancelled tool may have no terminal update. Do not invent a result.
+		activity = slices.DeleteFunc(activity, func(step Activity) bool {
+			return step.Status == "in_progress" || step.Status == "pending" || step.Status == "paused"
+		})
+		if !slices.ContainsFunc(activity, func(step Activity) bool { return step.ID == latest }) {
+			latest = ""
+		}
 	}
 	var permissions []Permission
 	if w.client != nil {
 		permissions = w.PendingPermissions()
 	}
 	return Live{
-		Permissions: permissions, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
-		Phase: l.phase, ID: l.id, Text: l.reply.String(), Options: l.options,
-		Activity: append([]Activity(nil), l.activity...), LatestActivityID: l.latestActivityID,
+		TurnStatus: turn, Permissions: permissions, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
+		Phase: l.phase, PromptMessageID: l.promptMessageID, ID: l.id, Text: l.reply.String(), Options: l.options,
+		Activity: activity, ActivityVersion: l.activityVersion, LatestActivityID: latest,
 		PlanMode: l.planMode, CanSetGoal: l.canSetGoal, CanListPlugins: w.cwd != "",
 	}, l.changed
+}
+
+// Called before the listener starts. A resume can replay many historic
+// running/idle pairs. Only preserve a still-running turn, with unknown start.
+func (l *liveFeed) finishReplay() {
+	l.turn = TurnStatus{}
+	if l.running {
+		l.turn.TurnID = 1
+	} else {
+		l.phase = "idle"
+		l.promptMessageID = ""
+		l.activity = nil
+		l.activityVersion = 0
+		l.latestActivityID = ""
+	}
 }
 
 // Keep only the tool's public presentation fields for the current turn.
@@ -218,7 +280,7 @@ func (l *liveFeed) tool(id, title, status, kind string) {
 	for i := range l.activity {
 		if l.activity[i].ID == id {
 			if title != "" {
-				l.activity[i].Title = shortTitle(title)
+				l.activity[i].Title = activityTitle(title)
 			}
 			if status != "" {
 				l.activity[i].Status = status
@@ -227,6 +289,7 @@ func (l *liveFeed) tool(id, title, status, kind string) {
 				l.activity[i].Kind = kind
 			}
 			l.latestActivityID = id
+			l.activityVersion = l.version + 1
 			l.signal()
 			return
 		}
@@ -237,59 +300,103 @@ func (l *liveFeed) tool(id, title, status, kind string) {
 	if len(l.activity) >= 128 {
 		l.activity = l.activity[1:]
 	}
-	l.activity = append(l.activity, Activity{ID: id, Title: shortTitle(title), Status: status, Kind: kind})
+	l.activity = append(l.activity, Activity{ID: id, Title: activityTitle(title), Status: status, Kind: kind})
 	l.latestActivityID = id
+	l.activityVersion = l.version + 1
 	l.signal()
 }
 
-func shortTitle(s string) string {
+// Keep public tool titles readable in the expanded log, including multi-line
+// commands. Never substitute the tool's raw input or output.
+func activityTitle(s string) string {
+	const limit = 4096
+	if len(s) <= limit {
+		return s
+	}
 	r := []rune(s)
-	if len(r) > 160 {
-		return string(r[:160]) + "…"
+	if len(r) > limit {
+		return string(r[:limit]) + "…"
 	}
 	return s
 }
 
+func (l *liveFeed) resetPreview(promptID string) {
+	// Retain just the counter until running confirms the new turn.
+	l.turn = TurnStatus{TurnID: l.turn.TurnID}
+	l.promptMessageID = promptID
+	l.epoch++
+	l.activity = nil
+	l.activityVersion = 0
+	l.latestActivityID = ""
+	l.id, l.phase, l.overflow = "", "working", false
+	l.reply.Reset()
+}
+
 func (l *liveFeed) event(kind, state, id string, content json.RawMessage) {
+	l.applyEvent(kind, state, id, content, "")
+}
+
+func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, stopReason string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	switch kind {
 	case "user_message", "user_message_chunk":
 		l.suggestion = nil
 		if l.phase != "" && l.phase != "idle" {
-			return
-		}
-		l.epoch++
-		l.activity = nil
-		l.latestActivityID = ""
-		l.id, l.phase, l.overflow = "", "working", false
-		l.reply.Reset()
-	case "state_update":
-		wasRunning := l.running
-		l.running = state != "idle"
-		if l.running && !wasRunning {
-			l.suggestion = nil
-			l.turn++
-		}
-		if state == "idle" {
-			l.phase = "idle"
-			if wasRunning && l.onCompletion != nil {
-				go l.onCompletion()
+			// Some adapters send running first. A later steer must not
+			// change which prompt started the turn.
+			if l.promptMessageID == "" && id != "" {
+				l.promptMessageID = id
+				l.signal()
 			}
-		} else if l.phase == "" || l.phase == "idle" {
-			l.epoch++
-			l.activity = nil
-			l.latestActivityID = ""
-			l.id, l.overflow = "", false
-			l.reply.Reset()
-			l.phase = "working"
-		} else if wasRunning {
 			return
+		}
+		l.resetPreview(id)
+	case "state_update":
+		if state != "idle" {
+			if l.running {
+				return
+			}
+			if l.phase == "" || l.phase == "idle" {
+				l.resetPreview("")
+			}
+			l.suggestion = nil
+			l.turn.Start()
+			l.running = true
+			l.stopping = false
+			l.inferredStop = false
+		} else {
+			// Idle snapshots filter unfinished tools.
+			if len(l.activity) != 0 && l.phase != "idle" {
+				l.activityVersion = l.version + 1
+			}
+			l.phase = "idle"
+			if l.running {
+				l.running = false
+				outcome := "failed"
+				switch stopReason {
+				case "cancelled":
+					outcome = "stopped"
+				case "end_turn":
+					outcome = "completed"
+				case "":
+					// Older adapters only signal idle.
+					outcome = "completed"
+					if l.stopping {
+						l.inferredStop = true
+						outcome = "stopped"
+					}
+				}
+				l.turn.Finish(outcome)
+				if l.onCompletion != nil {
+					go l.onCompletion()
+				}
+			}
 		}
 	case "agent_thought", "agent_thought_chunk":
 		// ACP merges summary and raw reasoning into this notification. Publish
 		// only activity, never the undifferentiated reasoning payload.
-		if l.phase == "thinking" {
+		if l.phase == "thinking" || l.turn.Outcome != "" {
 			return
 		}
 		l.phase = "thinking"
@@ -307,12 +414,26 @@ func (l *liveFeed) event(kind, state, id string, content json.RawMessage) {
 		} else if json.Unmarshal(content, &blocks) != nil {
 			return
 		}
+		if l.id != id {
+			// A single phone poll can cover several tool calls and the start
+			// of the next reply. Record their order at the event source.
+			for i := range l.activity {
+				step := &l.activity[i]
+				if step.BeforeMessageID == "" && (step.Status == "completed" || step.Status == "failed" || step.Status == "cancelled") {
+					step.BeforeMessageID = id
+					l.activityVersion = l.version + 1
+				}
+			}
+		}
 		if l.id != id || kind == "agent_message" {
 			l.epoch++
 			l.id, l.overflow = id, false
 			l.reply.Reset()
 		}
-		l.phase = "answering"
+		// A late final snapshot can amend the text without restarting the turn.
+		if l.turn.Outcome == "" {
+			l.phase = "answering"
+		}
 		for _, b := range blocks {
 			if b.Type == "text" && !l.overflow {
 				if l.reply.Len()+len(b.Text) > 256<<10 {

@@ -167,14 +167,19 @@ final class ChatFlowTests: XCTestCase {
         send.tap()
         let firstReply = app.scrollViews.staticTexts["实时回复已开始"]
         XCTAssertTrue(firstReply.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["正在回复…"].exists)
         let firstQuestion = app.scrollViews.staticTexts.matching(identifier: "Stop this reply")
         XCTAssertEqual(firstQuestion.count, 1)
         XCTAssertLessThan(firstQuestion.element.frame.midY, firstReply.frame.midY)
-        XCTAssertFalse(app.buttons["待发送（1）"].exists)
+        let queueRows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "queue-row-"))
+        XCTAssertFalse(queueRows.firstMatch.exists)
         let stop = app.buttons["停止回复"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
         stop.tap()
         XCTAssertTrue(app.staticTexts["已停止测试回复"].waitForExistence(timeout: 10))
+        let progress = app.scrollViews.descendants(matching: .any).matching(identifier: "chat-progress").firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(progress.label.hasPrefix("已停止"))
         XCTAssertEqual(firstQuestion.count, 1)
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         XCTAssertFalse(send.isEnabled)
@@ -196,6 +201,22 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertLessThanOrEqual(draftImage.frame.maxY, input.frame.minY)
         XCTAssertEqual(draftImage.frame.maxX, removeImage.frame.maxX, accuracy: 1)
         XCTAssertEqual(draftImage.frame.minY, removeImage.frame.minY, accuracy: 1)
+        // A retained accessibility element alone doesn't prove the transcript
+        // stayed on screen as the keyboard and attachment tray took up space.
+        let stoppedReply = app.scrollViews.staticTexts["已停止测试回复"]
+        XCTAssertTrue(stoppedReply.isHittable)
+        app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        XCTAssertTrue(stoppedReply.isHittable)
+        app.buttons["更多操作"].tap()
+        app.buttons["重新显示消息"].tap()
+        XCTAssertTrue(stoppedReply.waitForExistence(timeout: 5))
+        XCTAssertTrue(stoppedReply.isHittable)
+        XCTAssertTrue(draftImage.exists)
+        input.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(stoppedReply.isHittable)
         let attached = XCTAttachment(screenshot: app.screenshot())
         attached.name = "Orbit Draft Attachment"
         attached.lifetime = .keepAlways
@@ -212,15 +233,14 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "Hello Orbit")
         app.buttons["发送"].tap()
         XCTAssertTrue(app.scrollViews.staticTexts["Hello Orbit"].waitForExistence(timeout: 10))
-        let summary = app.buttons["tool-activity-summary"]
+        let summary = app.scrollViews.buttons["tool-activity-summary"]
         XCTAssertTrue(summary.waitForExistence(timeout: 5))
         XCTAssertFalse(firstReply.exists)
-        XCTAssertEqual(summary.label, "已运行 git status --short --branch")
-        let longAction = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "正在运行 git diff")).firstMatch
-        XCTAssertFalse(longAction.exists)
+        XCTAssertEqual(summary.label, "正在运行 git diff")
+        let finishedStep = app.staticTexts["已运行 git status --short --branch"]
+        XCTAssertFalse(finishedStep.exists)
         summary.tap()
-        XCTAssertTrue(longAction.exists)
-        XCTAssertLessThan(longAction.frame.height, 30)
+        XCTAssertTrue(finishedStep.waitForExistence(timeout: 5))
         let activities = XCTAttachment(screenshot: app.screenshot())
         activities.name = "Orbit Tool Activity"
         activities.lifetime = .keepAlways
@@ -230,30 +250,61 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["发送键将加入队列"].exists)
         input.tap()
         input.typeText("Immediate follow-up")
+        XCTAssertTrue(summary.label.hasPrefix("正在运行 git diff"))
+        XCTAssertTrue(app.staticTexts["补充当前任务"].exists)
         send.tap()
         XCTAssertTrue(app.staticTexts["已收到即时补充"].waitForExistence(timeout: 15))
-        XCTAssertTrue(summary.label.hasPrefix("已运行 git diff"))
+        XCTAssertTrue(summary.label.hasPrefix("正在思考"))
+
+        func queueDraft(_ text: String) -> XCUIElement {
+            send.press(forDuration: 0.8)
+            app.buttons["排队发送"].tap()
+            let row = queueRows.containing(NSPredicate(format: "label == %@", text)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            return row
+        }
         input.tap()
         input.typeText("Next task")
-        send.press(forDuration: 0.8)
-        app.buttons["排队发送"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "待发送")).firstMatch.waitForExistence(timeout: 5))
+        let nextTask = queueDraft("Next task")
+        input.tap()
+        input.typeText("Remove me")
+        let discarded = queueDraft("Remove me")
+        discarded.buttons["删除排队消息"].tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: discarded)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 5), .completed)
+        XCTAssertTrue(nextTask.exists)
+
         selectPhotos(2, in: app)
         input.tap()
         input.typeText("Use screenshot")
-        send.press(forDuration: 0.8)
-        app.buttons["排队发送"].tap()
-        app.buttons["待发送（2）"].tap()
-        let imageRow = app.cells.containing(.staticText, identifier: "Use screenshot").firstMatch
-        let sendNow = imageRow.buttons["立刻发送"]
-        XCTAssertTrue(sendNow.waitForExistence(timeout: 10))
-        sendNow.tap()
-        app.buttons["完成"].tap()
+        let imageRow = queueDraft("Use screenshot")
+        XCTAssertLessThan(nextTask.frame.midY, imageRow.frame.midY)
+        XCTAssertLessThanOrEqual(imageRow.frame.maxY, input.frame.minY)
+        let queued = XCTAttachment(screenshot: app.screenshot())
+        queued.name = "Orbit Queue"
+        queued.lifetime = .keepAlways
+        add(queued)
+        imageRow.buttons["编辑排队消息"].tap()
+        let restored = app.buttons.matching(identifier: "预览待发送图片")
+        XCTAssertTrue(restored.element(boundBy: 1).waitForExistence(timeout: 10))
+        XCTAssertEqual(restored.count, 2)
+        XCTAssertEqual(input.value as? String, "Use screenshot")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertFalse(imageRow.exists)
+        XCTAssertTrue(nextTask.exists)
+
+        let edited = queueDraft("Use screenshot")
+        edited.buttons["引导"].tap()
         XCTAssertTrue(app.staticTexts["来自实时通道的回复"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["队列任务已完成"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Remove me"].exists)
         XCTAssertFalse(firstReply.exists)
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         XCTAssertFalse(stop.exists)
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(progress.label.hasPrefix("已完成"))
+        XCTAssertFalse(summary.exists)
         let thumbnail = app.buttons["查看聊天图片"].firstMatch
         XCTAssertTrue(thumbnail.waitForExistence(timeout: 10))
         let caption = app.scrollViews.staticTexts["Use screenshot"]

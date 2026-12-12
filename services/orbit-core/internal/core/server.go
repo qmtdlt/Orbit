@@ -233,7 +233,7 @@ func (s *Server) Public() http.Handler {
 		if _, ok := s.archive.(*history.Agents); ok {
 			agent = "Codex · Antigravity"
 		}
-		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
+		send(w, 200, map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID})
 	})
 	api.HandleFunc("POST /v1/push", s.registerPush)
 	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)
@@ -250,6 +250,7 @@ func (s *Server) Public() http.Handler {
 	api.HandleFunc("POST /v1/sessions/{sid}/takeover", s.takeover)
 	api.HandleFunc("POST /v1/sessions/{sid}/prompts", s.prompt)
 	api.HandleFunc("POST /v1/sessions/{sid}/outbox", s.editOutbox)
+	api.HandleFunc("POST /v1/sessions/{sid}/outbox/file", s.outboxFile)
 	api.HandleFunc("POST /v1/sessions/{sid}/reply-image", s.replyImage)
 	api.HandleFunc("POST /v1/sessions/{sid}/stop", s.stopTurn)
 	api.HandleFunc("GET /v1/sessions/{sid}/images/{image}", func(w http.ResponseWriter, r *http.Request) {
@@ -297,7 +298,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if !known {
-				problem(w, 404, "找不到该会话")
+				sessionUnlisted(w)
 				return
 			}
 		}

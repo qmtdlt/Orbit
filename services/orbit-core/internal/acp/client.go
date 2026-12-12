@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"sync"
@@ -40,6 +41,7 @@ type Client struct {
 	reader      *bufio.Scanner
 	next        int
 	stopClose   func() bool
+	done        chan struct{}
 }
 
 func Start(ctx context.Context, argv []string) (*Client, error) {
@@ -51,12 +53,17 @@ func Start(ctx context.Context, argv []string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := cmd.StdoutPipe()
+	// Wait may run while the last response is still being read. Own the read
+	// end ourselves so exec.Wait cannot close it before the scanner drains it.
+	out, childOut, err := os.Pipe()
 	if err != nil {
 		in.Close()
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	cmd.Stdout = childOut
+	err = cmd.Start()
+	childOut.Close()
+	if err != nil {
 		in.Close()
 		out.Close()
 		return nil, err
@@ -65,20 +72,22 @@ func Start(ctx context.Context, argv []string) (*Client, error) {
 	reader.Buffer(make([]byte, 64*1024), 32<<20)
 	// Closing the read handle also unblocks a stalled read if a grandchild inherited stdout.
 	stopClose := context.AfterFunc(ctx, func() { out.Close() })
-	return &Client{cmd: cmd, in: in, out: out, writer: json.NewEncoder(in), reader: reader, stopClose: stopClose}, nil
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	return &Client{cmd: cmd, in: in, out: out, writer: json.NewEncoder(in), reader: reader, stopClose: stopClose, done: done}, nil
 }
+
+func (c *Client) Done() <-chan struct{} { return c.done }
 
 func (c *Client) Close() {
 	c.stopClose()
 	c.in.Close()
 	c.out.Close()
-	done := make(chan struct{})
-	go func() { c.cmd.Wait(); close(done) }()
 	select {
-	case <-done:
+	case <-c.done:
 	case <-time.After(3 * time.Second):
 		c.cmd.Process.Kill()
-		<-done
+		<-c.done
 	}
 }
 

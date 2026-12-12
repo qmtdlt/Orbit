@@ -12,6 +12,23 @@ import (
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 )
 
+func TestAntigravityTurnStatus(t *testing.T) {
+	w := agySession{client: &acp.Client{}, phase: "idle", changed: make(chan struct{})}
+	w.turn.Start()
+	w.setPhase("working")
+	if running, _ := w.Snapshot(); running.TurnID != 1 || running.ActiveTurn != 0 || running.ElapsedMS != nil || running.Outcome != "" {
+		t.Fatalf("unexpected Antigravity status: %+v", running)
+	}
+	w.turn.Finish(agyOutcome("end_turn", nil))
+	w.setPhase("idle")
+	if done, _ := w.Snapshot(); done.TurnID != 1 || done.Outcome != "completed" || done.ElapsedMS == nil || done.ActiveTurn != 0 {
+		t.Fatalf("missing completion: %+v", done)
+	}
+	if agyOutcome("cancelled", nil) != "stopped" || agyOutcome("end_turn", errors.New("rpc")) != "failed" || agyOutcome("unknown", nil) != "" {
+		t.Fatal("incorrect Antigravity stop reason")
+	}
+}
+
 func TestAgentsCatalogIsolation(t *testing.T) {
 	root := t.TempDir()
 	cmd := []string{os.Args[0], "-test.run=^TestCatalogAdapter$"}

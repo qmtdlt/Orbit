@@ -1,0 +1,129 @@
+import XCTest
+@testable import Orbit
+
+final class ChatTurnTests: XCTestCase {
+    private func snapshot(_ phase: String, turn: UInt64? = 1, reply: String? = nil, text: String? = nil,
+                          prompt: String? = nil, outcome: String? = nil, elapsed: Int? = nil,
+                          steps: [Live.Activity] = []) -> Live {
+        Live(permissions: nil, activity: steps, version: 1, activeTurn: phase == "idle" ? nil : turn,
+             turnId: turn, elapsedMs: elapsed, outcome: outcome, promptMessageId: prompt, phase: phase,
+             messageId: reply, text: text, append: nil, epoch: nil, options: nil, planMode: nil,
+             canSetGoal: nil, canListPlugins: nil)
+    }
+
+    func testRunningToolsWinOverLatestCompletion() {
+        let running = Live.Activity(id: "a", title: "git diff", status: "in_progress", kind: "execute")
+        let done = Live.Activity(id: "b", title: "git status", status: "completed", kind: "execute")
+        let other = Live.Activity(id: "c", title: "Chat.swift", status: "in_progress", kind: "read")
+        let single = ChatProgress.running(snapshot("thinking", steps: [running, done]))
+        XCTAssertEqual(single?.title, "正在运行 git diff")
+        XCTAssertEqual(single?.animated, true)
+        XCTAssertEqual(ChatProgress.running(snapshot("working", steps: [running, other, done]))?.title, "正在执行 2 项操作")
+        XCTAssertEqual(ChatProgress.running(snapshot("thinking", steps: [done]))?.title, "正在思考…")
+        XCTAssertNil(ChatProgress.running(snapshot("answering", steps: [done])))
+        XCTAssertNil(ChatProgress.running(snapshot("answering", reply: "r", text: "正在输出正文")))
+        XCTAssertEqual(ChatProgress.running(snapshot("answering", steps: [other]))?.title, "正在读取 Chat.swift")
+        XCTAssertNil(ChatProgress.running(snapshot("idle", steps: [running])))
+    }
+
+    func testToolSummaryLeavesArgumentsAndPathsInDetails() {
+        let command = Live.Activity(id: "a", title: "git diff --name-only\n-- apps/Orbit/Chat.swift", status: "in_progress", kind: "execute")
+        XCTAssertEqual(command.summary, "正在运行 git diff")
+        XCTAssertEqual(command.caption, "正在运行 git diff --name-only\n-- apps/Orbit/Chat.swift")
+        let file = Live.Activity(id: "b", title: #"C:\Sources\Chat.swift"#, status: "in_progress", kind: "edit")
+        XCTAssertEqual(file.summary, "正在编辑 Chat.swift")
+    }
+
+    func testToolDetailsFollowTheReplyBoundaryWithoutRepeatingDuringStreaming() {
+        let done = Live.Activity(id: "a", title: "git diff", status: "completed", kind: "execute", beforeMessageId: "reply")
+        let active = Live.Activity(id: "b", title: "Chat.swift", status: "in_progress", kind: "read")
+        let rows = [Message(id: "intro", role: "assistant", text: "先看看代码"),
+                    Message(id: "reply", role: "assistant", text: "找到原因了")]
+        let answer = snapshot("answering", reply: "reply", steps: [done])
+        let text = TranscriptProgress(status: ChatProgress.running(answer), live: answer, messages: rows)
+        XCTAssertEqual(text.beforeReply["reply"]?.steps, [done])
+        XCTAssertNil(text.beforeReply["intro"])
+        XCTAssertNil(text.trailing)
+        let more = snapshot("working", steps: [done, active])
+        let tools = TranscriptProgress(status: ChatProgress.running(more), live: more, messages: rows)
+        XCTAssertEqual(tools.beforeReply["reply"]?.steps, [done])
+        XCTAssertEqual(tools.trailing?.steps, [active])
+        let delayed = TranscriptProgress(status: nil, live: answer, messages: [])
+        XCTAssertTrue(delayed.beforeReply.isEmpty)
+        XCTAssertEqual(delayed.trailing?.steps, [done])
+    }
+
+    func testRapidTurnsAndRepeatedIdle() {
+        var status = TurnStatus()
+        let now = Date()
+        let initial = snapshot("idle", turn: nil)
+        status.receive(initial, after: nil, now: now)
+        XCTAssertNil(status.completion)
+        let done = snapshot("idle", outcome: "completed", elapsed: 720)
+        status.receive(done, after: initial, now: now)
+        XCTAssertEqual(status.completion?.title, "已完成 · 用时不足 1 秒")
+        status.receive(done, after: done, now: now.addingTimeInterval(10))
+        XCTAssertEqual(status.completion?.animated, false)
+        let next = snapshot("idle", turn: 2, outcome: "stopped", elapsed: 32500)
+        status.receive(next, after: done, now: now)
+        XCTAssertEqual(status.completion?.title, "已停止 · 用时 32 秒")
+        status.receive(snapshot("working", turn: 3), after: next, now: now)
+        XCTAssertNil(status.completion)
+    }
+
+    func testUnconfirmedTextSurvivesMessageSwitchAndHistoryLag() {
+        let a = snapshot("answering", reply: "a", text: "进度")
+        let b = snapshot("answering", reply: "b", text: "完整回复")
+        let done = snapshot("idle", reply: "b", text: "完整回复", outcome: "completed")
+        var buffer = ReplyBuffer()
+        buffer.receive(a, after: nil, generation: 1, stopping: false)
+        buffer.receive(b, after: a, generation: 2, stopping: false)
+        var rows: [Message] = []
+        buffer.overlay(on: &rows) { _ in false }
+        XCTAssertEqual(rows.map(\.text), ["进度", "完整回复"])
+        buffer.receive(done, after: b, generation: 3, stopping: false)
+        let saved = [rows[0], Message(id: "b", role: "assistant", text: "完整")]
+        buffer.reconcile(with: saved, generation: 2)
+        buffer.reconcile(with: saved, generation: 3)
+        var visible = saved
+        buffer.overlay(on: &visible) { _ in false }
+        XCTAssertEqual(visible, rows)
+        XCTAssertEqual(saved.last?.text, "完整")
+        buffer.reconcile(with: rows, generation: 4)
+        XCTAssertFalse(buffer.awaitingHistory)
+        buffer.overlay(on: &rows) { _ in false }
+        XCTAssertEqual(rows.map(\.id), ["a", "b"])
+    }
+
+    func testUnpersistedInterruptionAndIdleReplayAreDiscarded() {
+        let part = snapshot("answering", reply: "partial", text: "未保存")
+        let idle = snapshot("idle", reply: "partial", text: "未保存", outcome: "stopped")
+        var buffer = ReplyBuffer()
+        buffer.receive(part, after: nil, generation: 1, stopping: false)
+        buffer.receive(idle, after: part, generation: 2, stopping: true)
+        buffer.receive(idle, after: nil, generation: 3, stopping: false)
+        var rows: [Message] = []
+        buffer.overlay(on: &rows) { _ in false }
+        XCTAssertTrue(rows.isEmpty)
+        buffer.receive(part, after: nil, generation: 4, stopping: false)
+        buffer.receive(snapshot("idle"), after: part, generation: 5, stopping: false)
+        buffer.reconcile(with: [], generation: 5)
+        buffer.reconcile(with: [], generation: 6)
+        buffer.overlay(on: &rows) { _ in false }
+        XCTAssertTrue(rows.isEmpty)
+    }
+
+    func testQueuedReplyWaitsForQuestionUnlessAlreadyShownLocally() {
+        let event = snapshot("answering", reply: "b", text: "回答", prompt: "q")
+        var buffer = ReplyBuffer()
+        buffer.receive(event, after: nil, generation: 1, stopping: false)
+        var rows: [Message] = []
+        buffer.overlay(on: &rows) { _ in false }
+        XCTAssertTrue(rows.isEmpty)
+        buffer.overlay(on: &rows) { $0 == "q" }
+        XCTAssertEqual(rows.map(\.id), ["b"])
+        rows = [Message(id: "q", role: "user", text: "提问")]
+        buffer.overlay(on: &rows) { _ in false }
+        XCTAssertEqual(rows.map(\.id), ["q", "b"])
+    }
+}

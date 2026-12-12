@@ -55,6 +55,7 @@ func (c *Client) setupWriter(method, id, cwd string) (*Writer, string, error) {
 	} else if setup.SessionID != "" && setup.SessionID != id {
 		return nil, "", errors.New("unexpected resumed session")
 	}
+	w.live.finishReplay()
 	w.live.setOptions(setup.ConfigOptions)
 	if setup.AvailableCommands != nil {
 		w.live.setCommands(setup.AvailableCommands)
@@ -75,6 +76,7 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 		SessionID string
 		Update    struct {
 			SessionUpdate, State, MessageID string
+			StopReason                      string
 			ToolCallID, Title, Status, Kind string
 			Content                         json.RawMessage
 			ConfigOptions                   []json.RawMessage
@@ -120,7 +122,7 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 		w.live.tool(u.ToolCallID, u.Title, u.Status, u.Kind)
 		return
 	}
-	w.live.event(u.SessionUpdate, u.State, u.MessageID, u.Content)
+	w.live.applyEvent(u.SessionUpdate, u.State, u.MessageID, u.Content, u.StopReason)
 }
 func (w *Writer) listen() {
 	defer close(w.done)
@@ -138,25 +140,47 @@ func (w *Writer) Close()                { w.client.Close() }
 
 // ACP v2 cancellation is a notification. The idle update confirms completion.
 func (w *Writer) CancelTurn(ctx context.Context, turn uint64) error {
-	current, changed := w.Snapshot()
-	if turn == 0 || current.ActiveTurn != turn {
+	// Mark the target before writing: the adapter may emit idle before
+	// write returns. Never hold the live lock across a blocking pipe write.
+	l := &w.live
+	l.mu.Lock()
+	if turn == 0 || !l.running || l.turn.TurnID != turn {
+		l.mu.Unlock()
 		return nil
 	}
+	l.stopping = true
+	var changed <-chan struct{} = l.changed
+	l.mu.Unlock()
 	err := w.client.write(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]string{"sessionId": w.session}})
+	defer func() {
+		l.mu.Lock()
+		if l.turn.TurnID == turn {
+			l.stopping = false
+			if err != nil && l.inferredStop && l.turn.Outcome == "stopped" {
+				// An unrelated idle raced a failed write.
+				l.turn.Outcome = "completed"
+				l.signal()
+			}
+		}
+		l.mu.Unlock()
+	}()
 	if err != nil {
 		return err
 	}
-	for current.ActiveTurn == turn {
+	for {
 		select {
 		case <-changed:
-			current, changed = w.Snapshot()
+			current, next := w.Snapshot()
+			if current.ActiveTurn != turn {
+				return nil
+			}
+			changed = next
 		case <-w.done:
 			return errors.New("writer disconnected")
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return nil
 }
 
 func (w *Writer) Prompt(text, key string) (string, error) {

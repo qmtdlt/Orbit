@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
@@ -19,7 +20,7 @@ import (
 type agySession struct {
 	client       *acp.Client
 	id           string
-	done         <-chan struct{}
+	lastActivity time.Time
 	release      func()
 	mu           sync.Mutex
 	transcript   transcript
@@ -27,6 +28,7 @@ type agySession struct {
 	sequence     int
 	busy         bool
 	phase        string
+	turn         acp.TurnStatus
 	version      uint64
 	changed      chan struct{}
 	onCompletion func()
@@ -39,7 +41,7 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 	if err != nil {
 		return nil, err
 	}
-	w := &agySession{client: c, id: id, done: ctx.Done(), transcript: transcript{media: a.agy.Media, positions: map[string]int{}}, phase: "idle", version: 1, changed: make(chan struct{})}
+	w := &agySession{client: c, id: id, transcript: transcript{media: a.agy.Media, positions: map[string]int{}}, phase: "idle", version: 1, changed: make(chan struct{})}
 	method := "session/new"
 	params := map[string]any{"cwd": cwd, "mcpServers": []string{}}
 	if id != "" {
@@ -76,7 +78,12 @@ func (w *agySession) Close() {
 	}
 	w.client.Close()
 }
-func (w *agySession) Done() <-chan struct{} { return w.done }
+func (w *agySession) Done() <-chan struct{} { return w.client.Done() }
+func (w *agySession) LastActivity() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastActivity
+}
 func (w *agySession) Busy() bool            { w.mu.Lock(); defer w.mu.Unlock(); return w.busy }
 func (w *agySession) OnCompletion(f func()) { w.mu.Lock(); defer w.mu.Unlock(); w.onCompletion = f }
 
@@ -128,6 +135,7 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.lastActivity = time.Now()
 	switch n.Update.Kind {
 	case "config_option_update":
 		if n.Update.ConfigOptions != nil {
@@ -181,7 +189,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 func (w *agySession) Snapshot() (acp.Live, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return acp.Live{Permissions: w.PendingPermissions(), Phase: w.phase, Version: w.version, Options: w.options}, w.changed
+	return acp.Live{TurnStatus: w.turn, Permissions: w.PendingPermissions(), Phase: w.phase, Version: w.version, Options: w.options}, w.changed
 }
 func (w *agySession) setPhase(phase string) {
 	w.phase = phase
@@ -192,6 +200,16 @@ func (w *agySession) signal() {
 	close(w.changed)
 	w.changed = make(chan struct{})
 }
+func (w *agySession) call(method string, params, result any) error {
+	err := w.client.Call(method, params, result, w.observe)
+	var protocol acp.ProtocolError
+	if errors.As(err, &protocol) {
+		// Framing is no longer trustworthy, even if the child is still alive.
+		w.client.Close()
+	}
+	return err
+}
+
 func (w *agySession) Configure(id, value string) error {
 	wireID := id
 	switch id {
@@ -203,7 +221,7 @@ func (w *agySession) Configure(id, value string) error {
 	}
 	var result struct{ ConfigOptions []agyConfigOption }
 	params := map[string]string{"sessionId": w.id, "configId": wireID, "value": value}
-	if err := w.client.Call("session/set_config_option", params, &result, w.observe); err != nil {
+	if err := w.call("session/set_config_option", params, &result); err != nil {
 		return err
 	}
 	w.mu.Lock()
@@ -235,27 +253,46 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 	}
 	id := w.appendMessage("user", agyUpdate{Kind: "user_message", Content: raw})
 	w.pendingID = id
+	w.turn.Start()
 	w.setPhase("working")
 	w.mu.Unlock()
 	var result struct{ StopReason string }
-	err = w.client.Call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result, w.observe)
+	err = w.call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result)
+	if err == nil && result.StopReason == "" {
+		err = errors.New("missing Antigravity stop reason")
+	}
 	w.mu.Lock()
 	w.busy = false
 	w.pendingID = ""
+	w.turn.Finish(agyOutcome(result.StopReason, err))
 	w.setPhase("idle")
 	callback := w.onCompletion
 	w.mu.Unlock()
 	if err != nil {
 		return "", err
 	}
-	if result.StopReason == "" {
-		return "", errors.New("missing Antigravity stop reason")
-	}
 	if callback != nil {
 		go callback()
 	}
 	return id, nil
 }
+
+func agyOutcome(reason string, err error) string {
+	if err != nil {
+		return "failed"
+	}
+	switch reason {
+	case "end_turn":
+		return "completed"
+	case "cancelled":
+		return "stopped"
+	case "max_tokens", "max_turn_requests", "refusal", "error":
+		return "failed"
+	default:
+		return ""
+	}
+}
+
 func (w *agySession) InFlightMessageID() string { w.mu.Lock(); defer w.mu.Unlock(); return w.pendingID }
 
 func (w *agySession) PendingPermissions() []acp.Permission { return w.client.PendingPermissions() }

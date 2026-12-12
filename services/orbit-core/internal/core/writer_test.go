@@ -30,6 +30,39 @@ func (w *stubWriter) Prompt(text, key string) (string, error) {
 	return "receipt-" + key, nil
 }
 
+type timedTurnWriter struct {
+	stubWriter
+	last        time.Time
+	permissions []acp.Permission
+}
+
+func (w *timedTurnWriter) LastActivity() time.Time                              { return w.last }
+func (w *timedTurnWriter) PendingPermissions() []acp.Permission                 { return w.permissions }
+func (w *timedTurnWriter) ClaimPermission(string, string) (func() error, error) { panic("unused") }
+
+func TestDeliveryExpiryExcludesActiveTurnsAndApprovalWait(t *testing.T) {
+	now := time.Now()
+	v := writeSession{client: &stubWriter{}, delivering: "message", deliverySince: now.Add(-2 * time.Minute)}
+	if !v.deliveryExpired(now) {
+		t.Fatal("missing prompt acknowledgement did not time out")
+	}
+	client := &timedTurnWriter{last: now.Add(-time.Minute)}
+	v.client = client
+	v.deliverySince = now.Add(-time.Hour)
+	if v.deliveryExpired(now) {
+		t.Fatal("long turn with recent activity timed out")
+	}
+	client.last = v.deliverySince
+	client.permissions = []acp.Permission{{ID: "wait"}}
+	if v.deliveryExpired(now) {
+		t.Fatal("pending approval timed out")
+	}
+	client.permissions = nil
+	if v.deliveryExpired(now.Add(time.Minute)) || !v.deliveryExpired(now.Add(16*time.Minute)) {
+		t.Fatal("silence window did not restart after approval")
+	}
+}
+
 type stubArchive struct {
 	Archive
 	open func(context.Context, string) (history.Writer, error)

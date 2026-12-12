@@ -19,6 +19,7 @@ var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 type writeSession struct {
 	box                        outbox
 	delivering                 string
+	deliverySince              time.Time
 	owner, lease               string
 	client                     history.Writer
 	cancel                     context.CancelFunc
@@ -186,7 +187,7 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, acp.ErrActiveWriter):
 			send(w, http.StatusConflict, map[string]string{"code": "thread_active_writer", "error": "电脑仍持有这个会话。CLI 切换对话后，释放写入权可能需要一点时间。"})
 		case errors.Is(err, history.ErrMissingSession):
-			problem(w, 404, "找不到该会话")
+			sessionUnlisted(w)
 		default:
 			problem(w, 502, "接手失败，请检查权限和电脑上的代理程序")
 		}
@@ -199,6 +200,23 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 	go s.watchWriter(id, v)
 	send(w, 200, s.writerState(id, d))
 }
+
+// Called with writeMu held. ACP v2 acknowledges insertion, whereas v1 waits
+// for the whole answer. Never count time spent waiting for the user's approval.
+func (v *writeSession) deliveryExpired(now time.Time) bool {
+	if v.delivering == "" || v.deliverySince.IsZero() {
+		return false
+	}
+	if p, ok := v.client.(permissionWriter); ok && len(p.PendingPermissions()) > 0 {
+		v.deliverySince = now
+		return false
+	}
+	if source, ok := v.client.(interface{ LastActivity() time.Time }); ok {
+		return now.Sub(v.deliverySince) >= 15*time.Minute && now.Sub(source.LastActivity()) >= 15*time.Minute
+	}
+	return now.Sub(v.deliverySince) >= 75*time.Second
+}
+
 func (s *Server) watchWriter(id string, v *writeSession) {
 	dispatchTick := time.NewTicker(250 * time.Millisecond)
 	defer dispatchTick.Stop()
@@ -220,7 +238,23 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 			s.dispatch(id, v)
 		case now := <-ticker.C:
 			s.writeMu.Lock()
-			if now.After(v.until) || (!v.operating && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
+			if s.writers[id] != v {
+				s.writeMu.Unlock()
+				return
+			}
+			if v.deliveryExpired(now) {
+				// Insertion may have succeeded. Require an explicit retry with
+				// the original key before this item can be dispatched again.
+				for i := range v.box.Items {
+					if v.box.Items[i].ID == v.delivering {
+						v.box.Items[i].Failed = true
+						v.box.Items[i].Attempting = false
+						_ = v.box.save()
+						break
+					}
+				}
+				s.stopWriter(id, v)
+			} else if now.After(v.until) || (!v.operating && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
 				s.stopWriter(id, v)
 			}
 			s.writeMu.Unlock()
@@ -265,6 +299,14 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, true)
 }
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
+	// Only grant the longer body deadline to authorized uploads. The regular
+	// 15s server deadline still applies to headers and small requests.
+	if r.ContentLength < 0 || r.ContentLength > 64<<10 {
+		if _, ok := s.authorized(w, r); !ok {
+			return
+		}
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(90 * time.Second))
+	}
 	var b submission
 	if !readBody(w, r, &b, 28<<20) {
 		return
