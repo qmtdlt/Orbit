@@ -113,6 +113,7 @@ struct QuickPromptSettings: View {
 
 struct QuickPromptWheel: View {
     let availableHeight: CGFloat
+    var trailingInset: CGFloat = 0
     let insert: (QuickPrompt) -> Void
     @Environment(QuickPromptStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -148,6 +149,7 @@ struct QuickPromptWheel: View {
                     }
                 }
                 .frame(height: max(0, availableHeight))
+                .padding(.trailing, trailingInset)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .accessibilityAction(.escape) { close() }
@@ -166,6 +168,7 @@ struct QuickPromptWheel: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverEffect(.highlight)
         .accessibilityLabel("快捷提示词")
         .highPriorityGesture(DragGesture(minimumDistance: 12).onEnded { value in
             if value.translation.width < -16 && -value.translation.width > abs(value.translation.height) { open() }
@@ -202,6 +205,7 @@ struct QuickPromptWheel: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .opacity(max(0, min(1, 2 - abs(distance))))
                         .accessibilityHidden(abs(distance) > 1.5)

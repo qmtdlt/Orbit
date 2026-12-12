@@ -34,12 +34,6 @@ struct AnswerText: View {
                             }.accessibilityLabel("复制代码")
                         }
                         ScrollView(.horizontal) { Text(verbatim: value).font(.callout.monospaced()).textSelection(.enabled).padding(.bottom, 10) }
-                            .background {
-                                GeometryReader { geometry in
-                                    Color.clear.preference(key: ChatCodeBounds.self,
-                                                           value: [geometry.frame(in: .named(ChatCodeBounds.space))])
-                                }
-                            }
                     }.padding(.horizontal, 12).background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                 case .prose(let pieces):
                     ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in

@@ -36,6 +36,7 @@ paths:
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
                   pushDetails: {const: '1', description: 支持按设备选择任务通知是否包含对话标题和回复节选}
+                  transcription: {const: '1', description: 已配置 OpenAI 转写且当前设备允许提问}
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
@@ -89,6 +90,25 @@ paths:
                           properties:
                             title: {type: string}
                             expiresAt: {type: integer}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/transcriptions:
+    post:
+      description: 已配对且允许提问的设备上传一段 M4A 录音。仅转写，不创建消息。Core 使用启动时的 OPENAI_API_KEY 请求 OpenAI。客户端不自动重发。
+      requestBody:
+        required: true
+        content:
+          audio/mp4:
+            schema: {type: string, format: binary, maxLength: 20971520, description: 最大 20 MiB}
+      responses:
+        '200':
+          description: 仅返回识别出的文字
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                properties:
+                  text: {type: string, minLength: 1}
         default: {$ref: '#/components/responses/Error'}
   /v1/push:
     post:

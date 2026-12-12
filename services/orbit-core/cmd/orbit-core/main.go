@@ -76,6 +76,15 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Only Core should receive this credential. In particular, neither ACP
+	// adapters nor their shells should inherit it or switch to API billing.
+	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
+		if err := os.Unsetenv("OPENAI_API_KEY"); err != nil {
+			log.Fatal("failed to isolate the transcription credential")
+		}
+		s.EnableTranscription(key)
+		log.Print("Orbit Core: OpenAI transcription configured")
+	}
 	user, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {
 		log.Fatal(err)

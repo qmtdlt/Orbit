@@ -61,8 +61,9 @@ struct DevicesView: View {
                 }
                 .padding(.top, 64)
             } else {
-                let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: typeSize.isAccessibilitySize ? 1 : 2)
-                LazyVGrid(columns: columns, spacing: 14) {
+                let columnCount = (pane.isSidebar || typeSize.isAccessibilitySize) ? 1 : 2
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
+                LazyVGrid(columns: columns, spacing: pane.isSidebar ? 10 : 14) {
                     ForEach(store.devices) { core in
                         deviceCard(core)
                     }
@@ -104,59 +105,26 @@ struct DevicesView: View {
 
     private func deviceCard(_ core: Connection) -> some View {
         let icon = HostPlatform(core.record.os).icon
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        return VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: icon.symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(icon.color)
-                        .accessibilityHidden(true)
-                    Text(core.name).font(.headline).lineLimit(2)
-                        .accessibilityLabel("\(core.name)，\(icon.label)")
-                        .accessibilityIdentifier("device-name")
+        let compactRow = pane.isSidebar && !typeSize.isAccessibilitySize
+        let shape = RoundedRectangle(cornerRadius: compactRow ? 16 : 22, style: .continuous)
+        return Group {
+            if compactRow {
+                HStack(alignment: .center, spacing: 10) {
+                    deviceIdentity(core, icon: icon, nameLines: 1)
+                    Spacer(minLength: 4)
+                    deviceActions(core, compact: true)
                 }
-                let route = core.routeLabel ?? "未连接"
-                Text(route).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityLabel("当前连接，\(route)")
-                    .accessibilityIdentifier("device-route")
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 0) {
-                if let agents = core.agents, !agents.isEmpty {
-                    ForEach(agents, id: \.self) { agent in
-                        Button { openDevice(core.id, agent) } label: {
-                            Image(agent.icon).renderingMode(.original).resizable().scaledToFit()
-                                .frame(maxWidth: 40, maxHeight: 40)
-                                .frame(minWidth: 32, maxWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(core.name)，\(agent.rawValue)")
-                        .accessibilityIdentifier("device-agent-\(agent.rawValue)")
-                        if agent != agents.last { Spacer(minLength: 0).frame(maxWidth: 8) }
-                    }
-                } else if libraries.errors[core.id] != nil {
-                    Button("重试") { Task { await libraries.load(core, force: true) } }
-                        .frame(minHeight: 44)
-                } else {
-                    ProgressView().accessibilityLabel("正在读取可用应用")
-                        .frame(height: 44)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    deviceIdentity(core, icon: icon, nameLines: 2)
+                    Spacer(minLength: 0)
+                    deviceActions(core, compact: false)
                 }
-                Spacer(minLength: 0)
-                Button { terminal = core } label: {
-                    Image(systemName: "terminal.fill")
-                        .font(.system(size: 23))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(core.name)，SSH 终端")
-                .accessibilityIdentifier("device-ssh")
             }
         }
-        .padding(pane.isSidebar ? 12 : 14)
-        .frame(maxWidth: .infinity, minHeight: cardHeight, alignment: .leading)
+        .padding(.horizontal, compactRow ? 14 : (pane.isSidebar ? 12 : 14))
+        .padding(.vertical, compactRow ? 10 : (pane.isSidebar ? 12 : 14))
+        .frame(maxWidth: .infinity, minHeight: compactRow ? 68 : cardHeight, alignment: .leading)
         .background {
             shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
                 .shadow(color: .black.opacity(0.045), radius: 6, y: 2)
@@ -169,6 +137,61 @@ struct DevicesView: View {
                 renaming = core
             }
             Button("断开这台电脑", systemImage: "link.badge.minus", role: .destructive) { removing = core }
+        }
+    }
+
+    private func deviceIdentity(_ core: Connection, icon: (symbol: String, color: Color, label: String), nameLines: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: icon.symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(icon.color)
+                    .accessibilityHidden(true)
+                Text(core.name).font(.headline).lineLimit(nameLines)
+                    .accessibilityLabel("\(core.name)，\(icon.label)")
+                    .accessibilityIdentifier("device-name")
+            }
+            let route = core.routeLabel ?? "未连接"
+            Text(route).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .accessibilityLabel("当前连接，\(route)")
+                .accessibilityIdentifier("device-route")
+        }
+    }
+
+    private func deviceActions(_ core: Connection, compact: Bool) -> some View {
+        HStack(spacing: compact ? 2 : 0) {
+            if let agents = core.agents, !agents.isEmpty {
+                ForEach(agents, id: \.self) { agent in
+                    Button { openDevice(core.id, agent) } label: {
+                        Image(agent.icon).renderingMode(.original).resizable().scaledToFit()
+                            .frame(maxWidth: compact ? 32 : 40, maxHeight: compact ? 32 : 40)
+                            .frame(minWidth: compact ? 38 : 32, maxWidth: compact ? 40 : 44, minHeight: compact ? 40 : 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .accessibilityLabel("\(core.name)，\(agent.rawValue)")
+                    .accessibilityIdentifier("device-agent-\(agent.rawValue)")
+                    if !compact && agent != agents.last { Spacer(minLength: 0).frame(maxWidth: 8) }
+                }
+            } else if libraries.errors[core.id] != nil {
+                Button("重试") { Task { await libraries.load(core, force: true) } }
+                    .frame(minHeight: compact ? 40 : 44)
+            } else {
+                ProgressView().accessibilityLabel("正在读取可用应用")
+                    .frame(height: compact ? 40 : 44)
+            }
+            if !compact { Spacer(minLength: 0) }
+            Button { terminal = core } label: {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: compact ? 19 : 23))
+                    .frame(width: compact ? 40 : 44, height: compact ? 40 : 44)
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .accessibilityLabel("\(core.name)，SSH 终端")
+            .accessibilityIdentifier("device-ssh")
         }
     }
 
@@ -219,7 +242,7 @@ struct DevicesView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20).padding(.vertical, 12)
+        .padding(.horizontal, pane.isSidebar ? 14 : 20).padding(.vertical, 12)
     }
 }
 
@@ -273,16 +296,20 @@ private struct RecentSection: View {
                                     ConversationActivityIndicator(core: core, sessionID: row.id.item)
                                 }
                             }
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 8)
-                            .frame(minHeight: 44).contentShape(Rectangle())
+                            .frame(minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.07))
-                                    .padding(.horizontal, -10)
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
                             }
                         }
+                        .padding(.horizontal, -10)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier(identifier)

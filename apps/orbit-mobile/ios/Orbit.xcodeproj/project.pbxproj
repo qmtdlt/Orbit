@@ -406,8 +406,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑管理页上的 Orbit 配对二维码。";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按住聊天输入框时，用麦克风将你说的话转成草稿。";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "将语音转成可编辑的文字。优先在设备上识别，必要时由 Apple 在线处理。";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "点话筒开始录音。确认转写后，录音可经已配对的电脑交给 OpenAI 转成文字。";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "电脑不可用或选择本机识别时，在此设备上将录音转成文字。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中查找最近两分钟的截图，方便你将它添加到消息中。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -493,8 +493,8 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑管理页上的 Orbit 配对二维码。";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "按住聊天输入框时，用麦克风将你说的话转成草稿。";
-				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "将语音转成可编辑的文字。优先在设备上识别，必要时由 Apple 在线处理。";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "点话筒开始录音。确认转写后，录音可经已配对的电脑交给 OpenAI 转成文字。";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "电脑不可用或选择本机识别时，在此设备上将录音转成文字。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中查找最近两分钟的截图，方便你将它添加到消息中。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

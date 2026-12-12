@@ -212,8 +212,9 @@ private struct OutgoingMessage {
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
     var queueOnly: Bool { writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
     var hasDraft: Bool { hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var canSend: Bool {
-        hasDraft && pending == nil && !action && !loadingAttachment && writer.lease != nil &&
+    var canSend: Bool { hasDraft && canSubmit }
+    var canSubmit: Bool {
+        pending == nil && !action && !loadingAttachment && writer.lease != nil &&
         (writer.state == "ready" || (core.chatDelivery && writer.state == "busy"))
     }
     var finishedAt: [String: Date] = [:]
@@ -830,7 +831,7 @@ private struct OutgoingMessage {
         do {
             try item.write(to: pendingFile)
         } catch {
-            notice = "无法在手机上保存待发送消息，请检查可用空间。"
+            notice = "无法在设备上保存待发送消息，请检查可用空间。"
             return false
         }
         pending = item
@@ -967,7 +968,6 @@ struct ChatView: View {
     @State private var recoveryCreation: [String: String]?
     private var creationFields: [String: String]? { recoveryCreation ?? initialCreation }
     @State private var confirmRecovery = false
-    let showHome: () -> Void
     let created: (Conversation) -> Void
     @State private var openedFromCreate: Bool
     @State private var createAttempt = 0
@@ -977,8 +977,9 @@ struct ChatView: View {
     @State private var chat: Chat
     @State private var transcriptGeneration = 0
     @State private var taking = false
+    private enum OptionsOrigin { case toolbar, model, speed }
     @State private var showApprovalSettings = false
-    @State private var showOptions = false
+    @State private var optionsOrigin: OptionsOrigin?
     @State private var replacement: QueuedMessage?
     @State private var editTask: Task<Void, Never>?
     @State private var showAttachments = false
@@ -988,11 +989,10 @@ struct ChatView: View {
     @FocusState private var composing: Bool
     @Environment(\.scenePhase) private var phase
     init(core: Connection, conversation: Conversation, project: Project, host: String,
-         creationFields: [String: String]? = nil, showHome: @escaping () -> Void,
+         creationFields: [String: String]? = nil,
          created: @escaping (Conversation) -> Void = { _ in }) {
         _openedFromCreate = State(initialValue: creationFields != nil)
         self.initialCreation = creationFields
-        self.showHome = showHome
         self.created = created
         self.context = host + " · " + project.name
         self.projectID = project.id
@@ -1006,7 +1006,6 @@ struct ChatView: View {
                 .id("\(chat.base)#\(transcriptGeneration)")
                 .contentShape(Rectangle())
                 .onTapGesture { composing = false }
-                .modifier(ChatHomeSwipe(showHome: showHome))
                 .environment(\.openURL, OpenURLAction { url in
                     guard let file = ProjectHTML(previewURL: url) else { return .systemAction }
                     preview = file
@@ -1019,7 +1018,8 @@ struct ChatView: View {
             if let anchor {
                 GeometryReader { geometry in
                     let bounds = geometry[anchor]
-                    QuickPromptWheel(availableHeight: bounds.minY) { prompt in
+                    let wheelInset = pane.isSidebar ? max(0, (geometry.size.width - pane.chatColumnWidth) / 2 - 36) : 0
+                    QuickPromptWheel(availableHeight: bounds.minY, trailingInset: wheelInset) { prompt in
                         if !chat.draft.isEmpty && !chat.draft.hasSuffix("\n") { chat.draft += "\n" }
                         chat.draft += prompt.text
                         composing = true
@@ -1033,16 +1033,24 @@ struct ChatView: View {
             }
         }
         .background(Color(uiColor: .systemBackground))
-        .onDisappear { editTask?.cancel() }
+        .onDisappear {
+            editTask?.cancel()
+            dictation.cancel()
+        }
+        .onChange(of: ObjectIdentifier(chat)) { _, _ in dictation.cancel() }
         .onChange(of: pane.coversChat) { _, covered in
             if covered {
                 composing = false
                 showAttachments = false
+                showApprovalSettings = false
+                optionsOrigin = nil
+                dictation.cancel()
             }
         }
         .onChange(of: phase) { _, phase in
-            if phase == .background || (phase == .inactive && dictation.phase != .authorizing) {
-                dictation.cancel()
+            // Permission sheets temporarily make the scene inactive.
+            if phase == .background || (phase == .inactive && dictation.phase == .recording) {
+                dictation.interrupt()
             }
         }
         .task(id: conversation.id) {
@@ -1066,7 +1074,7 @@ struct ChatView: View {
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: pane.isSidebar ? .center : .leading, spacing: 2) {
                     Text(conversation.title).font(.headline).lineLimit(1)
                     Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }.accessibilityElement(children: .combine)
@@ -1075,7 +1083,7 @@ struct ChatView: View {
                 if chat.writer.lease != nil || !chat.history.isEmpty {
                     Menu {
                         if chat.writer.lease != nil {
-                            Button("会话设置", systemImage: "slider.horizontal.3") { showOptions = true }
+                            Button("会话设置", systemImage: "slider.horizontal.3") { optionsOrigin = .toolbar }
                         }
                         Button("重新显示消息", systemImage: "arrow.clockwise") {
                             composing = false
@@ -1086,6 +1094,10 @@ struct ChatView: View {
                                 .disabled(chat.action || chat.writer.state != "ready")
                         }
                     } label: { Image(systemName: "ellipsis").frame(minWidth: 32) }
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: optionsPopover(.toolbar)) {
+                        optionsContent.frame(minWidth: 340, idealWidth: 360, minHeight: 340, idealHeight: 440)
+                    }
                     .accessibilityLabel("更多操作")
                 }
             }
@@ -1148,46 +1160,61 @@ struct ChatView: View {
         } message: { _ in
             Text("上次编辑中断，这条消息已移出队列。")
         }
-        .sheet(isPresented: $showApprovalSettings) {
-            NavigationStack {
-                Form {
-                    permissionSettings
-                    if let notice = chat.notice { Text(notice).font(.footnote) }
-                }
-                .navigationTitle(projectID.hasPrefix("agy-") ? "Antigravity 操作批准" : "Codex 操作批准")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成") { showApprovalSettings = false } }
-            }
-            .tint(chatAccent)
-            .presentationDetents([.medium, .large])
+        .sheet(isPresented: Binding(get: { showApprovalSettings && !pane.isSidebar }, set: { if !$0 { showApprovalSettings = false } })) {
+            approvalSettingsContent
+                .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showOptions) {
-            NavigationStack {
-                Form {
-                    ForEach((chat.live?.options ?? []).filter { $0.id != "mode" }) { option in
-                        Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
-                            Task { await chat.perform("config", body: ["configId": option.id, "value": value]) }
-                        })) {
-                            ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
-                        }.disabled(chat.action || chat.writer.state != "ready")
-                    }
-                    if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
-                        Text("快速模式会增加用量。").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    NavigationLink("操作批准") {
-                        Form {
-                            permissionSettings
-                            if let notice = chat.notice { Text(notice) }
-                        }.navigationTitle("操作批准")
-                    }
-                    if let notice = chat.notice { Text(notice) }
-                }
-                .navigationTitle("会话设置").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("完成") { showOptions = false } }
-            }
-            .tint(chatAccent)
-            .presentationDetents([.medium, .large])
+        .sheet(isPresented: Binding(get: { optionsOrigin != nil && !pane.isSidebar }, set: { if !$0 { optionsOrigin = nil } })) {
+            optionsContent
+                .presentationDetents([.medium, .large])
         }
+    }
+
+    private func optionsPopover(_ origin: OptionsOrigin) -> Binding<Bool> {
+        Binding(
+            get: { pane.isSidebar && optionsOrigin == origin },
+            set: { if !$0 && optionsOrigin == origin { optionsOrigin = nil } }
+        )
+    }
+
+    private var approvalSettingsContent: some View {
+        NavigationStack {
+            Form {
+                permissionSettings
+                if let notice = chat.notice { Text(notice).font(.footnote) }
+            }
+            .navigationTitle(projectID.hasPrefix("agy-") ? "Antigravity 操作批准" : "Codex 操作批准")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { showApprovalSettings = false } }
+        }
+        .tint(chatAccent)
+    }
+
+    private var optionsContent: some View {
+        NavigationStack {
+            Form {
+                ForEach((chat.live?.options ?? []).filter { $0.id != "mode" }) { option in
+                    Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
+                        Task { await chat.perform("config", body: ["configId": option.id, "value": value]) }
+                    })) {
+                        ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
+                    }.disabled(chat.action || chat.writer.state != "ready")
+                }
+                if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
+                    Text("快速模式会增加用量。").font(.footnote).foregroundStyle(.secondary)
+                }
+                NavigationLink("操作批准") {
+                    Form {
+                        permissionSettings
+                        if let notice = chat.notice { Text(notice) }
+                    }.navigationTitle("操作批准")
+                }
+                if let notice = chat.notice { Text(notice) }
+            }
+            .navigationTitle("会话设置").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("完成") { optionsOrigin = nil } }
+        }
+        .tint(chatAccent)
     }
     @ViewBuilder private var permissionSettings: some View {
         let isAntigravity = projectID.hasPrefix("agy-")
@@ -1248,6 +1275,39 @@ struct ChatView: View {
         }
     }
     @ViewBuilder private var controls: some View {
+        if dictation.phase == .idle {
+            chatControls
+        } else {
+            // Keep cancel and retry reachable even if the writer disconnects.
+            ChatDictationBar(dictation: dictation, accent: chatAccent, canSend: chat.canSubmit,
+                             stop: { finishDictation() }, send: { finishDictation(send: true) },
+                             recognizeLocally: { finishDictation(onDevice: true) })
+                .padding(.vertical, 2)
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 24))
+                .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
+        }
+    }
+
+    private func finishDictation(send: Bool = false, onDevice: Bool = false) {
+        let target = chat
+        let original = target.draft
+        let lease = target.writer.lease
+        let mode = sendMode
+        dictation.finish(using: target.core, onDevice: onDevice) { text in
+            guard target === chat else { return }
+            let unchanged = target.draft == original && target.writer.lease == lease
+            if target.draft.last?.isWhitespace == false { target.draft += "\n" }
+            target.draft += text
+            guard send else { return }
+            guard unchanged, phase == .active, target.send(mode) else {
+                if target.notice == nil { target.notice = "文字已放入草稿，请确认后发送。" }
+                return
+            }
+            composing = false
+        }
+    }
+
+    private var chatControls: some View {
         VStack(alignment: .leading, spacing: 4) {
             if let note = chat.streamError ?? chat.syncError ?? chat.notice {
                 HStack {
@@ -1311,7 +1371,7 @@ struct ChatView: View {
                             }
                         }
                         .font(.footnote).frame(minHeight: 44)
-                        .disabled(chat.action || dictation.phase != .idle)
+                        .disabled(chat.action)
                     }
                     composer.disabled(chat.editingQueueID != nil)
                 }
@@ -1338,7 +1398,7 @@ struct ChatView: View {
                 applyQueueAction(operation, item)
             }
         })
-        .disabled(chat.action || chat.pending != nil || chat.loadingAttachment || dictation.phase != .idle)
+        .disabled(chat.action || chat.pending != nil || chat.loadingAttachment)
         .task {
             if !chat.core.outboxSendNow { _ = try? await chat.core.refreshHost() }
         }
@@ -1392,9 +1452,7 @@ struct ChatView: View {
         let model = options.first { $0.id == "model" }?.currentName
         let effort = options.first { $0.id == "reasoning_effort" }?.currentName
         let stopTurn = !chat.hasDraft && !chat.action && !chat.loadingAttachment ? chat.stoppableTurn : nil
-        let listening = dictation.phase != .idle
-        let voiceInput = !composing && chat.draft.isEmpty
-        let enabled = !listening && (chat.canSend || stopTurn != nil)
+        let enabled = chat.canSend || stopTurn != nil
         let compactDraft = verticalSizeClass == .compact || (composing && !chat.visibleQueue.isEmpty)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -1417,23 +1475,14 @@ struct ChatView: View {
 
             let suggestion = chat.suggestionText
             ZStack(alignment: .topLeading) {
-                if listening {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if !dictation.preview.isEmpty {
-                            Text(verbatim: dictation.preview).lineLimit(4)
-                        }
-                        Text(dictation.hint)
-                            .font(.footnote)
-                            .foregroundStyle(dictation.cancelling ? Color.red : .secondary)
-                    }
-                } else if let suggestion {
+                if let suggestion {
                     (Text(verbatim: suggestion) + Text("  按空格接受").font(.caption))
                         .foregroundStyle(.secondary)
                         .lineLimit(6)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                TextField(suggestion == nil ? (voiceInput ? "按住说话，松开转文字" : "在 \(chat.core.name) 上工作") : "",
+                TextField(suggestion == nil ? "在 \(chat.core.name) 上工作" : "",
                           text: $chat.draft, axis: .vertical)
                     .onChange(of: chat.draft) { previous, input in
                         chat.acceptSuggestionOnSpace(previous: previous, input: input)
@@ -1443,48 +1492,37 @@ struct ChatView: View {
                     .accessibilityLabel("消息")
                     .accessibilityHint(suggestion.map { "建议：\($0)。按空格接受。" } ?? "")
                     .lineLimit(1...(compactDraft ? 3 : 6))
-                    .opacity(listening ? 0 : 1)
             }
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .padding(.horizontal, 14)
             .contentShape(Rectangle())
             .onTapGesture { composing = true }
-            .overlay {
-                if voiceInput {
-                    DictationTouchSurface(type: {
-                        if dictation.phase == .idle { composing = true }
-                    }, begin: {
-                        guard phase == .active else { return }
-                        chat.notice = nil
-                        dictation.begin(stopReading: reader.stop, onText: { text in
-                            if self.chat.draft.isEmpty { self.chat.draft = text }
-                        }, onNotice: { self.chat.notice = $0 })
-                    }, drag: { cancel in
-                        if dictation.phase == .recording { dictation.cancelling = cancel }
-                    }, release: { dictation.release(cancelled: $0) })
-                    .accessibilityHidden(true)
-                    .onDisappear { dictation.cancel() }
-                }
-            }
 
             HStack(spacing: 0) {
                 if chat.core.chatDelivery && creationFields == nil {
                     Button { showAttachments.toggle() } label: {
                         Image(systemName: "plus").font(.title2).frame(width: 44, height: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityLabel("添加附件").accessibilityIdentifier("添加图片")
                     .disabled(chat.loadingAttachment || chat.editingQueueID != nil)
                 }
                 if model != nil || effort != nil {
-                    Button { showOptions = true } label: {
+                    Button { optionsOrigin = .model } label: {
                         HStack(spacing: 4) {
                             if let model { Text(model).fontWeight(.medium) }
                             if let effort { Text(effort).foregroundStyle(.secondary) }
                         }
                         .font(.subheadline).lineLimit(1)
+                        .padding(.horizontal, 4)
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: optionsPopover(.model)) {
+                        optionsContent.frame(minWidth: 340, idealWidth: 360, minHeight: 340, idealHeight: 440)
                     }
                     .accessibilityLabel("会话设置")
                     .accessibilityValue([model, effort].compactMap { $0 }.joined(separator: "，"))
@@ -1501,12 +1539,32 @@ struct ChatView: View {
                         .padding(.horizontal, 4)
                         .layoutPriority(1)
                 }
+                Button {
+                    guard phase == .active else { return }
+                    composing = false
+                    showAttachments = false
+                    chat.notice = nil
+                    dictation.begin(stopReading: reader.stop, onNotice: { chat.notice = $0 })
+                } label: {
+                    Image(systemName: "mic").font(.title3)
+                        .frame(width: 44, height: 44)
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .hoverEffect(.highlight)
+                .accessibilityLabel("开始录音")
+                .accessibilityHint("点停止可编辑文字，点箭头转写后发送")
+                .disabled(chat.loadingAttachment || creationFields != nil)
                 if let speed = options.first(where: { $0.id == "fast-mode" }) {
-                    Button { showOptions = true } label: {
+                    Button { optionsOrigin = .speed } label: {
                         Image(systemName: speed.currentValue == "on" ? "bolt.fill" : "bolt")
                             .font(.title3)
                             .scaleEffect(0.9) // Match the visible height of the adjacent shield.
                             .frame(width: 44, height: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: optionsPopover(.speed)) {
+                        optionsContent.frame(minWidth: 340, idealWidth: 360, minHeight: 340, idealHeight: 440)
                     }
                     .accessibilityLabel("调整速度")
                     .accessibilityValue(speed.currentName)
@@ -1518,6 +1576,11 @@ struct ChatView: View {
                             .font(.title3.weight(.medium))
                             .foregroundStyle(colorScheme == .dark ? Color(red: 1, green: 0.62, blue: 0.42) : chatAccent)
                             .frame(width: 44, height: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: Binding(get: { pane.isSidebar && showApprovalSettings }, set: { if !$0 { showApprovalSettings = false } })) {
+                        approvalSettingsContent.frame(minWidth: 340, idealWidth: 360, minHeight: 320, idealHeight: 420)
                     }
                     .accessibilityLabel("操作批准设置")
                     .accessibilityValue(modeName ?? "")
@@ -1542,7 +1605,9 @@ struct ChatView: View {
                     .frame(width: 28, height: 28)
                     .background(enabled ? chatAccent : Color(uiColor: .tertiarySystemFill), in: Circle())
                     .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                 }
+                .hoverEffect(.highlight)
                 .accessibilityLabel(chat.sending ? "正在发送" : (stopTurn == nil ? "发送" : "停止回复"))
                 .accessibilityHint(sendHint ?? "")
                 .contextMenu {
@@ -1556,10 +1621,17 @@ struct ChatView: View {
                 .disabled(!enabled)
             }
             .buttonStyle(.plain)
-            .disabled(listening)
             .padding(.horizontal, 2)
         }
         .padding(.vertical, 2)
+        .background {
+            Button("快捷键发送") {
+                _ = chat.send(sendMode)
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(dictation.phase != .idle || !chat.canSend)
+            .hidden()
+        }
         .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
         .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         .onChange(of: chat.hasAttachments) { _, hasAttachments in
@@ -1792,7 +1864,8 @@ private struct LatestMessageButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "arrow.down").frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
-        }.accessibilityLabel("回到最新消息").padding()
+                .contentShape(Circle())
+        }.hoverEffect(.lift).accessibilityLabel("回到最新消息").padding()
     }
 }
 
@@ -1917,31 +1990,6 @@ struct ReplyNarration {
     }
 }
 
-struct ChatCodeBounds: PreferenceKey {
-    static let space = "chat-home-swipe"
-    static var defaultValue: [CGRect] { [] }
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
-private struct ChatHomeSwipe: ViewModifier {
-    let showHome: () -> Void
-    @State private var codeBounds: [CGRect] = []
-
-    func body(content: Content) -> some View {
-        content
-            .coordinateSpace(name: ChatCodeBounds.space)
-            .onPreferenceChange(ChatCodeBounds.self) { codeBounds = $0 }
-            .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
-                let delta = drag.translation
-                guard delta.width >= 64, delta.width > 2 * abs(delta.height),
-                      !codeBounds.contains(where: { $0.contains(drag.startLocation) }) else { return }
-                showHome()
-            })
-    }
-}
-
 private struct Transcript: View {
     let chat: Chat
     let reader: ReplyReader
@@ -2028,7 +2076,7 @@ private struct Transcript: View {
                 let messages = chat.messages
                 let progress = chat.transcriptProgress(for: messages)
                 let pages = TranscriptPages(count: messages.count)
-                // Constrain the text, keeping scrolling and edge gestures full-width.
+                // Constrain the text while keeping the scroll view full-width.
                 let columnWidth = min(size.size.width, maxColumnWidth)
                 let transcript = ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 22) {
@@ -2110,14 +2158,17 @@ private struct ReplyActions: View {
         HStack(spacing: 0) {
             Button { UIPasteboard.general.string = message.text; copied = true } label: {
                 Image(systemName: copied ? "checkmark" : "square.on.square").frame(width: 34, height: 44)
-            }.accessibilityLabel("复制回复")
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }.hoverEffect(.highlight).accessibilityLabel("复制回复")
             Button { reader.toggle(id: message.id, text: message.text) } label: {
                 Image(systemName: reader.active == message.id ? "stop.fill" : "speaker.wave.2").frame(width: 34, height: 44)
-            }.accessibilityLabel(reader.active == message.id ? "停止朗读" : "朗读回复")
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }.hoverEffect(.highlight).accessibilityLabel(reader.active == message.id ? "停止朗读" : "朗读回复")
                 .disabled(dictating)
             ShareLink(item: message.text) {
                 Image(systemName: "square.and.arrow.up").frame(width: 34, height: 44)
-            }.accessibilityLabel("分享回复")
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }.hoverEffect(.highlight).accessibilityLabel("分享回复")
             if let finished { Text(finished, style: .time).font(.caption).padding(.leading, 4) }
         }
         .font(.subheadline).foregroundStyle(.secondary)

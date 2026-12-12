@@ -145,19 +145,24 @@ enum OrbitHTTP {
 
     static func fetch(_ path: String, _ body: [String: Any]?, at origin: URL, ticket: String?,
                       session: URLSession? = nil, timeout: TimeInterval = 105,
-                      pairedOrigin: URL? = nil) async throws -> (Data, HTTPURLResponse) {
+                      pairedOrigin: URL? = nil, audio: Data? = nil) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         var req = URLRequest(url: origin.appendingPathComponent(path))
         req.timeoutInterval = timeout
         if let ticket {
             req.setValue("__Host-orbit-device=" + ticket, forHTTPHeaderField: "Cookie")
         }
-        if let body {
+        if body != nil || audio != nil {
             req.httpMethod = "POST"
             req.setValue((pairedOrigin ?? origin).absoluteString, forHTTPHeaderField: "Origin")
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("1", forHTTPHeaderField: "X-Orbit-Permissions")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
+            if let audio {
+                req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+                req.httpBody = audio
+            } else if let body {
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try JSONSerialization.data(withJSONObject: body, options: .withoutEscapingSlashes)
+            }
         }
         let started = ProcessInfo.processInfo.systemUptime
         let route = route(path)
@@ -608,6 +613,12 @@ struct PairedHost: Codable, Equatable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    func transcribe(_ audio: Data) async throws -> String {
+        struct Transcript: Decodable { let text: String }
+        let (data, _) = try await fetch("v1/transcriptions", audio: audio)
+        return try JSONDecoder().decode(Transcript.self, from: data).text
+    }
+
     private func monitorRead(_ path: String, on sessions: HostSessions) -> Task<Void, Never>? {
         guard policy == .automatic, lanReady,
               path == "v1/host" || path == "v1/conversations" || path.hasSuffix("/updates"),
@@ -628,8 +639,10 @@ struct PairedHost: Codable, Equatable {
         }
     }
 
-    func fetch(_ path: String, _ body: [String: Any]? = nil) async throws -> (Data, HTTPURLResponse) {
-        let readTimeout = OrbitHTTP.readTimeout(path, body: body)
+    func fetch(_ path: String, _ body: [String: Any]? = nil, audio: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+        // A submitted recording may already have incurred a charge. Use the
+        // normal paired transfer channel, never the automatic read retry.
+        let readTimeout = audio == nil ? OrbitHTTP.readTimeout(path, body: body) : nil
         let channel = HostSessions.Channel(path)
         var timeout = readTimeout ?? 105
         var retry = false
@@ -659,7 +672,7 @@ struct PairedHost: Codable, Equatable {
             do {
                 let result = try await OrbitHTTP.fetch(path, fields, at: current.endpoint.url,
                                                        ticket: record.credentials.ticket, session: session, timeout: timeout,
-                                                       pairedOrigin: record.credentials.origin)
+                                                       pairedOrigin: record.credentials.origin, audio: audio)
                 guard isPaired, !Task.isCancelled else { throw CancellationError() }
                 if readTimeout != nil, generation != router.generation { throw URLError(.cancelled) }
                 router.connected(current)

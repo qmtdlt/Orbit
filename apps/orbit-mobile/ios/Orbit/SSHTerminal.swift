@@ -53,7 +53,7 @@ struct SSHTerminalScreen: View {
                                 guard !Task.isCancelled, core.isPaired else { return }
                                 destinations = routes
                                 if routes.isEmpty {
-                                    ended = "请确认手机与电脑在同一局域网，或在 SSH 配置中填写局域网地址。"
+                                    ended = "请确认这台设备与电脑在同一局域网，或在 SSH 配置中填写局域网地址。"
                                 }
                             }
                     }

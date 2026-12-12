@@ -2,149 +2,207 @@ import AVFoundation
 import Speech
 import SwiftUI
 
+// A clip belongs to one composer. Keep the original for a retry, including
+// when the network drops, but never include it in a draft or chat history.
+private final class DictationClip: Sendable {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("orbit-dictation-" + UUID().uuidString + ".m4a")
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    func audio() async throws -> Data {
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0, size <= 20 << 20 else {
+            throw OrbitFailure(message: "录音为空或超过 20 MiB。")
+        }
+        return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+}
+
 @MainActor @Observable final class ChatDictation {
-    enum Phase { case idle, authorizing, recording, finishing }
+    enum Phase: Equatable {
+        case idle, authorizing, recording, transcribing, recognizing, failed(String)
+    }
+
     private(set) var phase = Phase.idle
-    private(set) var preview = ""
-    var cancelling = false
-
-    var hint: String {
-        switch phase {
-        case .idle: ""
-        case .authorizing: "请允许麦克风和语音识别"
-        case .recording: cancelling ? "松开取消" : "松开转文字，上滑取消"
-        case .finishing: "正在整理文字…"
-        }
-    }
-
-    private var sessionID = UUID()
-    private var engine: AVAudioEngine?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var recognition: SFSpeechRecognitionTask?
-    private var recognizer: SFSpeechRecognizer?
+    private(set) var levels: [CGFloat] = []
+    private var recorder: AVAudioRecorder?
     private var previousAudio: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
-    private var finishTimeout: Task<Void, Never>?
-    private var completedWhileHolding = false
-    private var onText: ((String) -> Void)?
-    private var onNotice: ((String) -> Void)?
+    private var clip: DictationClip?
+    private var work: Task<Void, Never>?
 
-    func begin(stopReading: () -> Void, onText: @escaping (String) -> Void, onNotice: @escaping (String) -> Void) {
+    func begin(stopReading: @escaping () -> Void, onNotice: @escaping (String) -> Void) {
         guard phase == .idle else { return }
-        let id = UUID()
-        sessionID = id
-        self.onText = onText
-        self.onNotice = onNotice
-
-        let microphone = AVAudioApplication.shared.recordPermission
-        let speech = SFSpeechRecognizer.authorizationStatus()
-        guard microphone == .granted, speech == .authorized else {
-            phase = .authorizing
-            Task {
-                let micAllowed = microphone == .undetermined ? await AVAudioApplication.requestRecordPermission() : microphone == .granted
-                guard sessionID == id else { return }
-                var status = speech
-                if micAllowed && status == .notDetermined {
-                    status = await withCheckedContinuation { reply in
-                        SFSpeechRecognizer.requestAuthorization { reply.resume(returning: $0) }
-                    }
-                }
-                guard sessionID == id else { return }
-                fail(micAllowed && status == .authorized ? "权限已开启，请重新按住输入框说话。" : "语音输入需要麦克风和语音识别权限，请在系统设置中为 Orbit 开启。")
+        phase = .authorizing
+        work = Task {
+            let permission = AVAudioApplication.shared.recordPermission
+            let allowed = permission == .undetermined ? await AVAudioApplication.requestRecordPermission() : permission == .granted
+            guard !Task.isCancelled else { return }
+            guard allowed else {
+                cancel()
+                onNotice("请在系统设置中允许 Orbit 使用麦克风。")
+                return
             }
-            return
+            stopReading()
+            do {
+                try startRecording()
+            } catch {
+                cancel()
+                onNotice("录音启动失败，请检查麦克风和可用空间。")
+            }
         }
+    }
 
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")), recognizer.isAvailable else {
-            fail("系统中文语音识别暂不可用，请稍后再试。")
-            return
+    private func startRecording() throws {
+        let audio = AVAudioSession.sharedInstance()
+        previousAudio = (audio.category, audio.mode, audio.categoryOptions)
+        try audio.setCategory(.record, mode: .default, options: [.allowBluetoothHFP])
+        try audio.setActive(true)
+        let file = DictationClip()
+        clip = file
+        let recorder = try AVAudioRecorder(url: file.url, settings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 24_000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 48_000
+        ])
+        self.recorder = recorder
+        recorder.isMeteringEnabled = true
+        guard recorder.prepareToRecord() else { throw OrbitFailure(message: "无法创建录音。") }
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.url.path)
+        guard recorder.record() else { throw OrbitFailure(message: "无法开始录音。") }
+        phase = .recording
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        work = Task { [weak self] in
+            var samples = 0
+            while !Task.isCancelled {
+                guard let self, recorder.isRecording else {
+                    self?.interrupt()
+                    return
+                }
+                recorder.updateMeters()
+                let level = CGFloat((recorder.averagePower(forChannel: 0) + 55) / 48)
+                self.levels.append(min(1, max(0, level)))
+                if self.levels.count > 128 { self.levels.removeFirst() }
+                // Leave room for the M4A index written by stop().
+                samples += 1
+                if samples.isMultiple(of: 32),
+                   let size = try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                   size >= 19 << 20 {
+                    self.stopCapture()
+                    self.phase = .failed("录音已达上传长度上限，已保留录制内容。")
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            }
         }
-        stopReading()
+    }
+
+    // An explicit tap on the arrow is the only way to send automatically.
+    // Retries always return an editable draft.
+    func finish(using core: Connection, onDevice: Bool = false, onText: @escaping (String) -> Void) {
+        guard let clip else { return }
+        let retry: Bool
+        switch phase {
+        case .recording:
+            retry = false
+            guard recorder?.isRecording == true else { interrupt(); return }
+            let duration = recorder?.currentTime ?? 0
+            work?.cancel()
+            stopCapture()
+            guard duration >= 0.25 else {
+                phase = .failed("录音太短，请取消后重新录音。")
+                return
+            }
+        case .failed: retry = true
+        default: return
+        }
+        phase = onDevice ? .recognizing : .transcribing
+        work = Task {
+            do {
+                try Task.checkCancellation()
+                let result = if onDevice {
+                    try await recognize(clip)
+                } else {
+                    try await transcribe(clip, using: core, retry: retry)
+                }
+                try Task.checkCancellation()
+                let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { throw OrbitFailure(message: "没有识别到语音。") }
+                cancel()
+                onText(text)
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .failed((error as? OrbitFailure)?.message ?? "转写失败，录音已保留。")
+            }
+        }
+    }
+
+    private func transcribe(_ clip: DictationClip, using core: Connection, retry: Bool) async throws -> String {
         do {
-            let audio = AVAudioSession.sharedInstance()
-            previousAudio = (audio.category, audio.mode, audio.categoryOptions)
-            try audio.setCategory(.record, mode: .measurement)
-            try audio.setActive(true)
-
-            let engine = AVAudioEngine()
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                throw OrbitFailure(message: "当前麦克风不可用，请检查音频输入。")
+            if core.hostInfo["transcription"] != "1" {
+                _ = try await core.refreshHost(force: retry)
             }
-            let request = SFSpeechAudioBufferRecognitionRequest()
-            request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-            request.shouldReportPartialResults = true
-            request.contextualStrings = ["Orbit", "Codex", "GitHub", "commit", "push"]
-            Self.installMicrophoneTap(input, format: format, request: request)
-            self.engine = engine
-            self.request = request
-            self.recognizer = recognizer
-            recognition = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString
-                let final = result?.isFinal == true
-                Task { @MainActor in
-                    guard let self, self.sessionID == id, !self.completedWhileHolding else { return }
-                    if let text { self.preview = text }
-                    if final {
-                        self.stopCapture()
-                        if self.phase == .finishing { self.commit() }
-                        else { self.completedWhileHolding = true }
-                    } else if error != nil {
-                        self.fail("语音识别中断或未听清，请重新按住说话。")
-                    }
-                }
+            try Task.checkCancellation()
+            if core.hostInfo["transcription"] == "1" {
+                let data = try await clip.audio()
+                try Task.checkCancellation()
+                return try await core.transcribe(data)
             }
-            engine.prepare()
-            try engine.start()
-            phase = .recording
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } catch {
-            fail(error.localizedDescription)
+        } catch is URLError {
+            // Never repeat a paid upload after a transport error.
+            try Task.checkCancellation()
         }
+        return try await recognize(clip)
     }
 
-    // The audio engine invokes the tap on its render thread.
-    private nonisolated static func installMicrophoneTap(_ input: AVAudioInputNode, format: AVAudioFormat,
-                                                         request: SFSpeechAudioBufferRecognitionRequest) {
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            request.append(buffer)
+    // Only ask for speech recognition permission if the phone actually needs
+    // to transcribe the file. Never forward the backup recording to Apple.
+    private func recognize(_ clip: DictationClip) async throws -> String {
+        phase = .recognizing
+        var status = SFSpeechRecognizer.authorizationStatus()
+        if status == .notDetermined {
+            status = await withCheckedContinuation { reply in
+                SFSpeechRecognizer.requestAuthorization { reply.resume(returning: $0) }
+            }
         }
-    }
-
-    func release(cancelled: Bool) {
-        guard phase == .recording else { return }
-        if cancelled { cancel(); return }
-        if completedWhileHolding { commit(); return }
-        phase = .finishing
-        stopCapture()
-        let id = sessionID
-        finishTimeout = Task {
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            if sessionID == id { commit() }
+        try Task.checkCancellation()
+        guard status == .authorized else {
+            throw OrbitFailure(message: "使用本机识别需要在系统设置中允许语音识别。")
         }
-    }
-
-    private func commit() {
-        let text = preview.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { fail("没有识别到文字，请重新按住说话。"); return }
-        let deliver = onText
-        cancel()
-        deliver?(text)
-    }
-
-    private func fail(_ message: String) {
-        let notify = onNotice
-        cancel()
-        notify?(message)
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
+              recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            throw OrbitFailure(message: "本机中文识别不可用，请连接电脑后重试。")
+        }
+        let request = SFSpeechURLRecognitionRequest(url: clip.url)
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = false
+        request.contextualStrings = ["Orbit", "Codex", "Antigravity", "GitHub", "Tailscale", "SwiftUI", "OpenAI", "commit", "push"]
+        let (results, sink) = AsyncThrowingStream<String, Error>.makeStream()
+        let recognition = recognizer.recognitionTask(with: request) { result, error in
+            if let result, result.isFinal {
+                sink.yield(result.bestTranscription.formattedString)
+                sink.finish()
+            } else if error != nil {
+                sink.finish(throwing: OrbitFailure(message: "本机未能识别这段录音。"))
+            }
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(75)) } catch { return }
+            sink.finish(throwing: OrbitFailure(message: "本机识别超时。"))
+        }
+        defer {
+            timeout.cancel()
+            recognition.cancel()
+            withExtendedLifetime(recognizer) {}
+        }
+        var iterator = results.makeAsyncIterator()
+        return try await iterator.next() ?? ""
     }
 
     private func stopCapture() {
-        if let engine {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-            self.engine = nil
-            request?.endAudio()
-        }
+        recorder?.stop()
+        recorder = nil
         if let (category, mode, options) = previousAudio {
             let audio = AVAudioSession.sharedInstance()
             try? audio.setActive(false, options: .notifyOthersOnDeactivation)
@@ -153,59 +211,120 @@ import SwiftUI
         }
     }
 
+    func interrupt() {
+        switch phase {
+        case .idle, .failed: return
+        case .authorizing: cancel()
+        case .recording, .transcribing, .recognizing:
+            work?.cancel()
+            stopCapture()
+            phase = .failed("语音输入已中断，录音已保留。")
+        }
+    }
+
     func cancel() {
-        sessionID = UUID()
-        finishTimeout?.cancel()
-        finishTimeout = nil
+        work?.cancel()
+        work = nil
         stopCapture()
-        recognition?.cancel()
-        recognition = nil
-        request = nil
-        recognizer = nil
-        onText = nil
-        onNotice = nil
-        completedWhileHolding = false
-        cancelling = false
-        preview = ""
+        clip = nil
+        levels = []
         phase = .idle
     }
 }
 
-// The text field stays mounted for keyboard focus. This surface only handles
-// touches while the empty composer is unfocused.
-struct DictationTouchSurface: UIViewRepresentable {
-    let type: () -> Void
-    let begin: () -> Void
-    let drag: (Bool) -> Void
-    let release: (Bool) -> Void
+struct ChatDictationBar: View {
+    let dictation: ChatDictation
+    let accent: Color
+    let canSend: Bool
+    let stop: () -> Void
+    let send: () -> Void
+    let recognizeLocally: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap))
-        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
-        hold.minimumPressDuration = 0.35
-        tap.require(toFail: hold)
-        view.addGestureRecognizer(tap)
-        view.addGestureRecognizer(hold)
-        return view
-    }
-    func updateUIView(_ view: UIView, context: Context) { context.coordinator.surface = self }
-
-    @MainActor final class Coordinator: NSObject {
-        var surface: DictationTouchSurface
-        private var startY: CGFloat = 0
-        init(_ surface: DictationTouchSurface) { self.surface = surface }
-        @objc func tap() { surface.type() }
-        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
-            let y = gesture.location(in: gesture.view?.window).y
-            switch gesture.state {
-            case .began: startY = y; surface.begin()
-            case .changed: surface.drag(y < startY - 48)
-            case .ended: surface.release(y < startY - 48)
-            case .cancelled, .failed: surface.release(true)
-            default: break
+    var body: some View {
+        VStack(spacing: 0) {
+            if case let .failed(message) = dictation.phase {
+                Text(message).font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.top, 6)
             }
+            HStack(spacing: 2) {
+                Button(action: dictation.cancel) {
+                    Image(systemName: "xmark").font(.body.weight(.medium))
+                        .frame(width: 32, height: 32).background(.quaternary, in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("取消语音输入")
+                switch dictation.phase {
+                case .recording:
+                    RecordingWaveform(dictation: dictation)
+                    Button(action: stop) {
+                        Image(systemName: "stop.fill").font(.subheadline)
+                            .frame(width: 32, height: 32).background(.quaternary, in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("停止录音并转成草稿")
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").font(.title3.weight(.semibold))
+                            .foregroundStyle(Color(uiColor: .systemBackground))
+                            .frame(width: 32, height: 32)
+                            .background(canSend ? accent : Color(uiColor: .tertiaryLabel), in: Circle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("转写后发送")
+                    .disabled(!canSend)
+                case .failed:
+                    Spacer(minLength: 0)
+                    Button("本机识别", action: recognizeLocally)
+                        .frame(minHeight: 44).padding(.horizontal, 8)
+                    Button("重试转写", action: stop)
+                        .fontWeight(.semibold).foregroundStyle(accent)
+                        .frame(minHeight: 44).padding(.horizontal, 10)
+                case .authorizing, .transcribing, .recognizing:
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(progressLabel).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity).padding(.trailing, 44)
+                case .idle:
+                    EmptyView()
+                }
+            }
+            .font(.subheadline)
+            .buttonStyle(.plain)
         }
+        .padding(.horizontal, 2)
+    }
+
+    private var progressLabel: String {
+        switch dictation.phase {
+        case .authorizing: "正在开启麦克风…"
+        case .recognizing: "正在本机识别…"
+        default: "正在转文字…"
+        }
+    }
+}
+
+private struct RecordingWaveform: View {
+    let dictation: ChatDictation
+
+    var body: some View {
+        let levels = dictation.levels
+        Canvas { context, size in
+            let count = min(128, max(1, Int(size.width / 5)))
+            let step = size.width / CGFloat(count)
+            var bars = Path()
+            for column in 0..<count {
+                let index = levels.count - count + column
+                let level = index < 0 ? 0 : levels[index]
+                let height = 3 + level * (size.height - 3)
+                let rect = CGRect(x: (CGFloat(column) + 0.5) * step - 1, y: (size.height - height) / 2,
+                                  width: 2, height: height)
+                bars.addRoundedRect(in: rect, cornerSize: CGSize(width: 1, height: 1))
+            }
+            context.fill(bars, with: .foreground)
+        }
+        .frame(maxWidth: .infinity).frame(height: 28)
+        .foregroundStyle(.secondary)
+        .accessibilityLabel("正在录音")
     }
 }

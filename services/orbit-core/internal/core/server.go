@@ -42,6 +42,7 @@ type Server struct {
 	usageSlots   chan struct{}
 	projects     *history.ProjectStore
 	push         *pushProvider
+	transcriber  *transcriptionProvider
 	media        media.Store
 	outboxDir    string
 	archive      Archive
@@ -252,10 +253,14 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
 		info["pushDetails"] = "1"
 		info["archiveCodexSession"] = "1"
+		if s.transcriber != nil && d.CanPrompt {
+			info["transcription"] = "1"
+		}
 		s.addLANInfo(info)
 		send(w, 200, info)
 	})
 	api.HandleFunc("POST /v1/push", s.registerPush)
+	api.HandleFunc("POST /v1/transcriptions", s.transcribe)
 	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)
 	api.HandleFunc("GET /v1/conversations", s.library)
 	api.HandleFunc("POST /v1/folders", s.browseFolders)

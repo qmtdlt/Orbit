@@ -136,7 +136,7 @@ private struct OrbitHome: View {
                 let keyboard = max(0, container.size.height - viewport.size.height)
                 let size = container.size
                 // Compare with the full window, not the area above the keyboard.
-                let docked = usesSidebar && size.width >= 960 && size.width > size.height
+                let docked = usesSidebar && size.width >= 960
                 let barHeight: CGFloat = usesSidebar ? 0 : 44
                 VStack(spacing: 0) {
                     workspace(docked: docked, width: size.width)
@@ -237,9 +237,17 @@ private struct OrbitHome: View {
                 // resizing between a sidebar, a drawer and the compact device tab.
                 devicePane(docked: docked)
                     .frame(width: paneWidth)
+                    .shadow(color: pane.coversChat ? .black.opacity(0.16) : .clear, radius: 18, x: 4)
                     .offset(x: visible ? 0 : -paneWidth)
                     .allowsHitTesting(visible)
                     .accessibilityHidden(!visible)
+            }
+        }
+        .background {
+            if usesSidebar {
+                Button("设置") { settingsPresented = true }
+                    .keyboardShortcut(",", modifiers: .command)
+                    .hidden()
             }
         }
         .environment(\.orbitDevicePane, isPad ? pane : OrbitDevicePaneKey.defaultValue)
@@ -255,16 +263,40 @@ private struct OrbitHome: View {
         VStack(spacing: 0) {
             deviceStack
             if usesSidebar {
-                HStack {
-                    Button { devicePath.removeAll() } label: {
-                        HomeTab.devices.icon(selected: false).frame(maxWidth: .infinity, minHeight: 44)
+                Divider()
+                HStack(spacing: 8) {
+                    if !devicePath.isEmpty {
+                        Button { devicePath.removeAll() } label: {
+                            HStack(spacing: 6) {
+                                HomeTab.devices.icon(selected: false)
+                                Text(HomeTab.devices.rawValue)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .hoverEffect(.highlight)
+                        .accessibilityLabel(HomeTab.devices.rawValue)
                     }
-                    .accessibilityLabel(HomeTab.devices.rawValue)
                     Button { settingsPresented = true } label: {
-                        HomeTab.settings.icon(selected: false).frame(maxWidth: .infinity, minHeight: 44)
+                        HStack(spacing: 8) {
+                            HomeTab.settings.icon(selected: false)
+                            Text(HomeTab.settings.rawValue)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .hoverEffect(.highlight)
                     .accessibilityLabel(HomeTab.settings.rawValue)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
                 .buttonStyle(.plain)
                 .accessibilityAction(.escape) {
                     if docked { sidebarCollapsed = true } else { tab = .conversations }
@@ -318,9 +350,7 @@ private struct OrbitHome: View {
                     if let link = activeConversation,
                        let core = store.devices.first(where: { $0.id == link.deviceID }) {
                         ChatView(core: core, conversation: link.conversation, project: link.project, host: core.name,
-                                 creationFields: link.creationFields, showHome: {
-                            if docked { sidebarCollapsed = false } else { tab = .devices }
-                        }) { row in
+                                 creationFields: link.creationFields) { row in
                             guard activeConversation?.id == link.id else { return }
                             var resolved = ConversationLink(core: core, project: link.project, conversation: row)
                             resolved.routeID = link.navigationID
@@ -328,6 +358,9 @@ private struct OrbitHome: View {
                             Task { await core.rememberCreated(row, project: link.project) }
                         }
                         .id(link.navigationID)
+                    } else if usesSidebar {
+                        emptyConversationPlaceholder(docked: docked)
+                            .navigationBarTitleDisplayMode(.inline)
                     } else {
                         Color.clear.navigationBarTitleDisplayMode(.inline)
                     }
@@ -338,6 +371,8 @@ private struct OrbitHome: View {
                             Button("切换侧边栏", systemImage: "sidebar.left") {
                                 if docked { sidebarCollapsed.toggle() } else { tab = .devices }
                             }
+                            .keyboardShortcut("\\", modifiers: .command)
+                            .hoverEffect(.highlight)
                         }
                         if activeConversation != nil {
                             Button("关闭对话", systemImage: "xmark") {
@@ -345,6 +380,8 @@ private struct OrbitHome: View {
                                 clearConversation()
                                 tab = .devices
                             }
+                            .keyboardShortcut("w", modifiers: .command)
+                            .hoverEffect(.highlight)
                         }
                     }
                 }
@@ -396,6 +433,42 @@ private struct OrbitHome: View {
         .accessibilityAddTraits(.isTabBar)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: tab)
         .frame(maxWidth: .infinity)
+    }
+
+    private func emptyConversationPlaceholder(docked: Bool) -> some View {
+        let sidebarVisible = docked ? !sidebarCollapsed : tab == .devices
+        return VStack(spacing: 14) {
+            Image("OrbitMark")
+                .resizable()
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .opacity(0.88)
+                .accessibilityHidden(true)
+            Text(store.devices.isEmpty ? "欢迎使用 Orbit" : "选择一条对话")
+                .font(.title3.weight(.semibold))
+            Text(store.devices.isEmpty
+                 ? "添加一台电脑后，可以在这里浏览项目并继续对话。"
+                 : (sidebarVisible
+                    ? "在左侧选择最近对话，或进入电脑项目新建会话。"
+                    : "打开侧边栏选择最近对话，或进入电脑项目新建会话。"))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 320)
+            if store.devices.isEmpty {
+                Button("添加设备") { pairing = true }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 4)
+            } else if !sidebarVisible {
+                Button("打开侧边栏") {
+                    if docked { sidebarCollapsed = false } else { tab = .devices }
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 4)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func clearConversation() {
@@ -579,7 +652,10 @@ struct PairView: View {
                     }
                     TextField("粘贴配对链接", text: $link).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("invite")
-                    LabeledContent("这台手机的名称") { TextField("iPhone", text: $name).multilineTextAlignment(.trailing) }
+                    LabeledContent("这台设备的名称") {
+                        TextField(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", text: $name)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
                 Button { Task { await claim() } } label: {
                     Text(sending ? "正在申请…" : "申请配对").font(.headline).frame(maxWidth: .infinity, minHeight: 44)

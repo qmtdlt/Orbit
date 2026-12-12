@@ -167,8 +167,9 @@ struct ProjectsView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            .hoverEffect(.highlight)
             .accessibilityValue(isExpanded ? "已展开" : "已收起")
             .accessibilityHint("\(project.path)，\(project.count) 个对话")
             .accessibilityIdentifier("project-row")
@@ -180,8 +181,11 @@ struct ProjectsView: View {
             }
             if core.hostInfo["createSession"] == "1" {
                 Button { create(in: project) } label: {
-                    Image(systemName: "square.and.pencil").foregroundStyle(.secondary).frame(width: 44, height: 44)
+                    Image(systemName: "square.and.pencil").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .hoverEffect(.highlight)
                 .accessibilityLabel("新增会话")
                 .accessibilityHint(project.folderName)
             }
@@ -273,8 +277,9 @@ struct ProjectsView: View {
                     ConversationActivityIndicator(core: core, sessionID: session.id)
                 }
                 .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            .hoverEffect(.highlight)
             .disabled(archivingID == session.id)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("session-row")
@@ -285,8 +290,10 @@ struct ProjectsView: View {
                 } else {
                     Button { archiveTarget = session } label: {
                         Image(systemName: "archivebox").foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
+                    .hoverEffect(.highlight)
                     .disabled(archivingID != nil || core.activity[session.id] == .running)
                     .accessibilityLabel("归档对话，\(session.title)")
                     .accessibilityIdentifier("archive-session")
@@ -297,8 +304,9 @@ struct ProjectsView: View {
         .listRowBackground(pane.isSidebar ? OrbitDevicePane.background : nil)
         .background {
             if selected {
-                RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.07))
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.08))
                     .padding(.leading, -48)
+                    .padding(.trailing, -4)
             }
         }
     }
