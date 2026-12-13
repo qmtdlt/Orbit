@@ -525,6 +525,8 @@ struct SessionPreferences {
     // Reopening a chat must not reconcile an edit before the remove completes.
     @ObservationIgnored var queueEditsInFlight = Set<String>()
     @ObservationIgnored var pendingRequestIDs = [String: String]()
+    // A quick reopen must not reuse a lease while the previous page is releasing it.
+    @ObservationIgnored var closingChats = [String: Task<Void, Never>]()
     // Keep unsent choices across navigation, scoped to the current writer lease.
     var nextTurnSettings: [String: (lease: String, values: [String: String])] = [:]
     // Keep polling separate from uploads and commands. A bad connection to one

@@ -5,12 +5,11 @@
 <p id="status" role="status">正在检查配对状态…</p>
 <form id="claim" hidden><label for="name">设备名称</label><input id="name" value="我的手机" maxlength="48" required><button>申请配对</button></form>
 <section id="content" aria-live="polite"></section>
-<section id="writer" hidden aria-label="接续会话">
-<button id="take" type="button">接着问</button>
-<form id="compose" hidden><label for="question">接着问 Codex</label><textarea id="question" rows="3" maxlength="32768"></textarea>
+<section id="writer" hidden aria-label="发送消息">
+<form id="compose" hidden><label for="question">消息</label><textarea id="question" rows="3" maxlength="32768" placeholder="输入消息或命令"></textarea>
 <div id="media-controls" hidden><label for="picture">附图</label><input id="picture" type="file" accept="image/jpeg,image/png,image/gif"><img id="preview" alt="待发送图片" hidden><button type="button" id="remove-picture" class="quiet" hidden>移除图片</button></div>
 <div id="tool-permissions"></div>
 <ul id="outbox"></ul>
-<div class="actions"><button type="button" id="steer" class="quiet" hidden>立即插队</button><button id="send">发送</button><button type="button" class="quiet" id="release">交还电脑</button></div></form>
+<div class="actions"><button type="button" id="steer" class="quiet" hidden>立即插队</button><button id="send">发送</button></div></form>
 <p id="write-note" role="status"></p></section>
 <button id="retry" class="quiet" hidden>重新加载</button></main></body></html>

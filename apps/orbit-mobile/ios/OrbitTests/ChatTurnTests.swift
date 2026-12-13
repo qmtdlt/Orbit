@@ -3,6 +3,20 @@ import XCTest
 @testable import Orbit
 
 final class ChatTurnTests: XCTestCase {
+    func testFirstSendCanRequestAccessButCannotOverrideAnotherDevice() {
+        for supportsQueue in [false, true] {
+            XCTAssertTrue(Writer(state: "available").allowsSubmission(chatDelivery: supportsQueue))
+            for state in ["readOnly", "loading", "occupied", "opening", "ready", "busy"] {
+                XCTAssertFalse(Writer(state: state).allowsSubmission(chatDelivery: supportsQueue))
+            }
+            var owned = Writer(state: "ready")
+            owned.lease = "current"
+            XCTAssertTrue(owned.allowsSubmission(chatDelivery: supportsQueue))
+            owned.state = "busy"
+            XCTAssertEqual(owned.allowsSubmission(chatDelivery: supportsQueue), supportsQueue)
+        }
+    }
+
     func testOnlyExplicitSettingsPersistAndApprovalIsPairingSpecific() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

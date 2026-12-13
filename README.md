@@ -6,7 +6,7 @@ Orbit 意为「轨道」。在 Orbit 里，主力电脑保存代码、运行 AI 
 
 ## 架构与文档
 
-Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可以自动跟读 Codex 会话，锁屏或断网后回到页面会补齐新问答。配对时勾选「允许提问和执行任务」，还可以接手电脑已释放的会话，问完再交还电脑。[手机验收与 Windows 启动方法](docs/development/orbit-core-mobile-reader.md)
+Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可以自动跟读 Codex 会话，锁屏或断网后回到页面会补齐新问答。配对时勾选「允许提问和执行任务」即可在已有对话中直接发送消息。查看历史和编辑草稿不会占用对话。关闭对话时，Core 会在当前任务和队列处理完后自动释放写入权。[手机验收与 Windows 启动方法](docs/development/orbit-core-mobile-reader.md)
 
 - [文档索引与工程目录](docs/README.md)列出组件、源码位置和各类文档的归档规则。
 - [OpenAI 语音转写配置](docs/development/orbit-voice-transcription.md)说明如何在电脑上配置 Key，并在 iPhone 或 iPad 上验证转写。

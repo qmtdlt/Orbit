@@ -7,5 +7,5 @@
   "configRequest": {"lease": "example-lease", "configId": "fast-mode", "value": "on"},
   "liveRequest": {"lease": "example-lease", "after": 4, "epoch": 1, "offset": 6},
   "liveResponse": {"version": 5, "epoch": 1, "phase": "answering", "messageId": "reply", "append": true, "text": "新增正文", "options": []},
-  "releaseRequest": {"lease": "example-lease"}
+  "releaseRequest": {"lease": "example-lease", "whenIdle": true}
 }

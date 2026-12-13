@@ -26,6 +26,8 @@ import {
   rememberSettings,
   indicators,
   cacheLibrary,
+  closingChat,
+  releaseClosedChat,
 } from './workspace'
 
 export interface QueueEntry {
@@ -128,6 +130,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const { host, session, project } = tab
   const path = computed(() => 'sessions/' + session.id + '/')
   const preparing = ref(!!tab.creation)
+  const externalBusy = ref(false)
+  const acquiring = ref(false)
+  let pendingWrite: Promise<unknown> | undefined
   const configuring = ref(false)
   const restoringDefaults = computed(() => preparing.value && configuring.value)
   const writer = ref<Writer>({ state: 'loading' })
@@ -147,8 +152,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const unconfirmed = computed(() => outgoing.flatMap((m) => (m.local ? [m.local] : [])))
   const draftLocked = computed(() => !loaded.value || (working.value && !sending.value))
   const reload = ref(0)
+  const editingId = ref<string>()
   let cursor = '',
-    editingId: string | undefined,
     disposed = false
   let cacheTimer = 0
   // A new editor starts empty. A delayed cache read must never replace what was typed.
@@ -161,12 +166,21 @@ export function useSession(tab: Tab, visible: () => boolean) {
     if (draftTimer) void snapshot().catch(notify)
     if (cacheTimer) cacheHistory()
   }
-  beforeClose.add(flushDraft)
+  function close() {
+    flushDraft()
+    if (!writer.value.lease && !sending.value && !preparing.value && writer.value.state !== 'opening') return
+    releaseClosedChat(host, session.id, async () => {
+      // Finish a send already requested by the user, including the first automatic acquisition.
+      await pendingWrite
+      return writer.value.lease
+    })
+  }
+  beforeClose.add(close)
   function snapshot() {
     clearTimeout(draftTimer)
     draftTimer = 0
     if (!loaded.value || !session.id || host.revoked) return Promise.resolve()
-    return saveDraft(tab, draft.value, files.value, nextSettings.value, unconfirmed.value, editingId)
+    return saveDraft(tab, draft.value, files.value, nextSettings.value, unconfirmed.value, editingId.value)
   }
   watch(
     [draft, files, nextSettings],
@@ -192,6 +206,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   async function restore() {
     try {
+      await closingChat(tab.key)
+      if (disposed || host.revoked) return
       const [item, rows] = await Promise.all([
         loadDraft(tab),
         load<Message[]>(host.id, cacheName.value).catch(notify),
@@ -228,9 +244,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
             waiting: local.mode === 'queue',
           })
         }
-        editingId = item.edit
+        editingId.value = item.edit
         if (stored.some((m) => m.uncertain !== false)) indicators[tab.key] = 'pending'
-        if (editingId) notify('上次编辑未确认，请核对队列后再发送')
       }
       loaded.value = true
     } catch (e) {
@@ -247,8 +262,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
   onBeforeUnmount(() => {
     disposed = true
     queuePreviews.clear()
-    beforeClose.delete(flushDraft)
-    flushDraft()
+    beforeClose.delete(close)
+    close()
   })
   const queueOnly = computed(
     () =>
@@ -284,6 +299,35 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   const request = <T>(method: string, body: object) => api<T>(host, path.value + method, body)
   const lease = computed(() => writer.value.lease)
+  async function acquireWriter() {
+    if (lease.value) return lease.value
+    acquiring.value = true
+    externalBusy.value = false
+    try {
+      writer.value = await request<Writer>('takeover', {})
+      if (!writer.value.lease) throw Error('对话正在加载，请稍后重试')
+      return writer.value.lease
+    } finally {
+      acquiring.value = false
+    }
+  }
+  function handleConflict(e: unknown) {
+    if (!(e instanceof CoreError) || e.status !== 409) return false
+    if (e.code === 'thread_active_writer') externalBusy.value = true
+    else if (e.code === 'session_occupied' || e.message.includes('另一台设备正在使用'))
+      writer.value = { state: 'occupied' }
+    else return false
+    return true
+  }
+  function prepareTools() {
+    if (writer.value.state !== 'available' || preparing.value || working.value || error.value) return
+    // The first live snapshot finishes loading settings and enables the controls.
+    preparing.value = true
+    pendingWrite = acquireWriter().catch((e) => {
+      preparing.value = false
+      if (!handleConflict(e) && !disposed) notify(e)
+    })
+  }
   watch(lease, () => {
     stoppingTurn.value = undefined
   })
@@ -399,16 +443,18 @@ export function useSession(tab: Tab, visible: () => boolean) {
     }
     cursor = batch.cursor
     writer.value = batch.writer
+    if (batch.writer.state !== 'available') externalBusy.value = false
     if (!batch.writer.lease && batch.writer.state !== 'opening') preparing.value = false
     reconcile(batch.writer, previous ? history.value.filter((m) => !previous.has(m.id)) : [])
-    if (editingId && !working.value && batch.writer.lease) {
-      if (batch.writer.outbox?.some((m) => m.id === editingId) || batch.writer.receipts?.[editingId]) {
+    const edit = editingId.value
+    if (edit && !working.value && batch.writer.lease) {
+      if (batch.writer.outbox?.some((m) => m.id === edit) || batch.writer.receipts?.[edit]) {
         draft.value = ''
         files.value = []
         nextSettings.value = {}
         notify('原消息仍在队列中或已经发送')
       }
-      editingId = undefined
+      editingId.value = undefined
       void snapshot().catch(notify)
     }
     if (indicators[tab.key] === 'busy' && !batch.writer.lease) {
@@ -419,13 +465,13 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   // Core reports busy while configuring. Ignore that transient state between initial options.
   watch(
-    [loaded, path, restoringDefaults, () => host.policy, () => host.revoked, reload],
+    [loaded, path, restoringDefaults, acquiring, () => host.policy, () => host.revoked, reload],
     async (_, __, cleanup) => {
       let cancelled = false
       cleanup(() => {
         cancelled = true
       })
-      if (!loaded.value || !session.id || host.revoked || restoringDefaults.value) return
+      if (!loaded.value || !session.id || host.revoked || restoringDefaults.value || acquiring.value) return
       let delay = 1000
       while (!cancelled) {
         try {
@@ -503,9 +549,12 @@ export function useSession(tab: Tab, visible: () => boolean) {
           await wait(after ? 50 : 900)
         } catch (e) {
           if (cancelled) return
-          streamError.value = String(e)
-          if (e instanceof CoreError && e.status === 501) preparing.value = false
+          // Core may have finished a deferred close while this conversation was open again.
           if (e instanceof CoreError && e.status === 409) refresh()
+          else {
+            streamError.value = String(e)
+            if (!tab.creation || (e instanceof CoreError && e.status === 501)) preparing.value = false
+          }
           await wait(3000)
         }
       }
@@ -617,11 +666,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     }
     working.value = true
     try {
-      if (name === 'takeover') writer.value = await request<Writer>(name, {})
-      else {
-        await request(name, { lease: lease.value, ...body })
-        if (name === 'release') writer.value = { state: 'available' }
-      }
+      await request(name, { lease: lease.value, ...body })
     } catch (e) {
       if (name === 'stop') stoppingTurn.value = undefined
       notify(e)
@@ -726,7 +771,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
       } catch (e) {
         if (e instanceof CoreError && e.status < 500) await snapshot()
         else {
-          editingId = item.id
+          editingId.value = item.id
           draft.value = item.text
           files.value = attachments
           nextSettings.value = item.settings || {}
@@ -763,7 +808,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     () =>
       loaded.value &&
       !preparing.value &&
-      !editingId &&
+      !editingId.value &&
       !working.value &&
       !configuring.value &&
       !error.value &&
@@ -772,22 +817,30 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const canSend = computed(() => canSubmit.value && hasDraft.value)
   function send(alternate = false) {
     if (!canSend.value) return
-    const text = draft.value.trim()
+    const original = { text: draft.value, settings: nextSettings.value }
+    const text = original.text.trim()
     if (new TextEncoder().encode(text).length > 32768) return notify('消息不能超过 32 KB')
     if (
-      live.value?.canSetGoal &&
+      (live.value?.canSetGoal || (!lease.value && agent(project) === 'Codex')) &&
       /^\/goal(?:\s|$)/.test(text) &&
       (files.value.length || text.slice(5).trim().length > 4000)
     )
       return notify('目标只支持 4000 个字符以内的文字')
-    if (Object.keys(nextSettings.value).length && host.info.queuedSettings !== '1')
+    // On first send the live stream cannot restore preferences before delivery.
+    // Freeze them with the request ID so Core applies and verifies them before this prompt.
+    const settings = {
+      ...(!lease.value && host.info.queuedSettings === '1' ? defaults(tab) : {}),
+      ...original.settings,
+    }
+    const hasSettings = !!Object.keys(settings).length
+    if (hasSettings && host.info.queuedSettings !== '1')
       return notify('当前 Core 不支持带设置排队，请等待空闲')
     const mode =
       alternate && !queueOnly.value ? (delivery.value === 'queue' ? 'steer' : 'queue') : delivery.value
     const local: LocalSend = {
       requestId: crypto.randomUUID(),
-      mode,
-      settings: Object.keys(nextSettings.value).length ? { ...nextSettings.value } : undefined,
+      mode: hasSettings ? 'queue' : mode,
+      settings: hasSettings ? settings : undefined,
       text,
       files: files.value.slice(),
     }
@@ -799,16 +852,17 @@ export function useSession(tab: Tab, visible: () => boolean) {
       after: messages.value.at(-1)?.id,
       historyAnchor: history.value.at(-1)?.id,
       waiting:
-        mode === 'queue' && (running.value || writer.value.state === 'busy' || !!writer.value.outbox?.length),
+        local.mode === 'queue' &&
+        (running.value || writer.value.state === 'busy' || !!writer.value.outbox?.length),
     })
     outgoing.push(item)
     draft.value = ''
     files.value = []
     nextSettings.value = {}
-    void deliver(item)
+    pendingWrite = deliver(item, original)
   }
 
-  async function deliver(item: Outgoing) {
+  async function deliver(item: Outgoing, original?: { text: string; settings: Settings }) {
     const local = item.local
     if (!local || !canSubmit.value) return
     const { requestId, text, mode, settings } = local
@@ -819,10 +873,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
     try {
       // A pending send and the next editable draft share one atomic, encrypted snapshot.
       await snapshot()
-      if (disposed || host.revoked || !item.local) return
-      if (!lease.value) writer.value = await request<Writer>('takeover', {})
-      if (!lease.value) throw Error('正在接手，请稍后重试')
-      const key = lease.value
+      if (host.revoked || !item.local) return
+      const key = await acquireWriter()
       const images = [],
         attachments = []
       for (const f of local.files) {
@@ -830,7 +882,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
         if (isImageUpload(f)) images.push({ type: 'image', mimeType: f.type, data })
         else attachments.push({ name: f.name, data })
       }
-      if (disposed || host.revoked || !item.local) return
+      if (host.revoked || !item.local) return
       if (key !== lease.value) throw Error('会话已变化，请重新核对消息')
       submitted = true
       indicators[tab.key] = 'pending'
@@ -844,7 +896,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
         files: attachments,
       })
       // An updates response can acknowledge this exact request before the POST returns.
-      if (disposed || !item.local) return
+      if (!item.local) return
       if ('messageId' in result) {
         item.confirmed = true
         item.messageId = result.messageId
@@ -857,10 +909,24 @@ export function useSession(tab: Tab, visible: () => boolean) {
       }
       accepted(item)
       reconcile(writer.value, [])
+      if (disposed) await snapshot().catch(notify)
     } catch (e) {
-      if (disposed || !item.local) return
+      if (!item.local) return
       local.uncertain = !!local.uncertain || (submitted && (!(e instanceof CoreError) || e.status >= 500))
       local.failure = String(e)
+      if (
+        handleConflict(e) &&
+        original !== undefined &&
+        !draft.value &&
+        !files.value.length &&
+        !Object.keys(nextSettings.value).length
+      ) {
+        // The other writer won the race. Never overwrite a new draft typed during the request.
+        draft.value = original.text
+        files.value = local.files
+        nextSettings.value = original.settings
+        forgetOutgoing(item)
+      }
       if (!local.uncertain && indicators[tab.key] === 'pending') delete indicators[tab.key]
       await snapshot().catch(notify)
     } finally {
@@ -871,7 +937,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   function retrySend(id: string) {
     const item = outgoing.find((m) => m.requestId === id)
-    if (item?.local?.failure) void deliver(item)
+    if (item?.local?.failure) pendingWrite = deliver(item)
   }
   async function editFailed(id: string) {
     const item = outgoing.find((m) => m.requestId === id)
@@ -893,6 +959,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
   return {
     path,
     preparing,
+    externalBusy,
+    prepareTools,
+    editingId,
     writer,
     live,
     running,

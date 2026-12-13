@@ -32,11 +32,13 @@ const props = defineProps<{
   canSetGoal?: boolean
   planMode?: boolean
   planLocked: boolean
+  canLoadTools: boolean
+  loadingTools: boolean
   disabled: boolean
 }>()
 type Action = 'files' | 'goal' | 'plan' | 'prompts'
 const emit = defineEmits<{
-  (event: 'files' | 'goal' | 'plan' | 'prompts'): void
+  (event: 'files' | 'goal' | 'plan' | 'prompts' | 'tools'): void
   (event: 'insert', text: string): void
 }>()
 const open = ref(false)
@@ -207,6 +209,9 @@ const groups = computed(() => {
         </button>
         <button @click="run('prompts')">
           <IconBolt />快捷提示词<small class="cut">插入或管理常用提示词</small>
+        </button>
+        <button v-if="canLoadTools" :disabled="loadingTools" @click="emit('tools')">
+          <IconPuzzle />更多工具<small class="cut">插件、技能、目标和计划模式</small>
         </button>
       </template>
       <template v-if="pluginLease">

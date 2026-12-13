@@ -91,7 +91,7 @@ func TestPairingBoundary(t *testing.T) {
 		t.Fatal("paired credential did not survive restart")
 	}
 	var host map[string]string
-	if err := json.Unmarshal(w.Body.Bytes(), &host); err != nil || host["os"] != runtime.GOOS || host["conversationIndex"] != "1" {
+	if err := json.Unmarshal(w.Body.Bytes(), &host); err != nil || host["os"] != runtime.GOOS || host["conversationIndex"] != "1" || host["releaseWhenIdle"] != "1" {
 		t.Fatal("missing paired host capabilities")
 	}
 	if err = s.p.revoke(pending.ID); err != nil {

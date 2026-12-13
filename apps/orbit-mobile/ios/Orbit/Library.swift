@@ -43,6 +43,7 @@ struct ProjectsView: View {
     @State private var archiveTarget: Conversation?
     @State private var archivingID: String?
     @State private var archiveError: String?
+    @State private var rename = ConversationRename()
 
     init(core: Connection, store: DeviceStore, agent: ProjectAgent,
          initialProjectID: String?, openConversation: @escaping (ConversationLink) -> Void,
@@ -141,11 +142,14 @@ struct ProjectsView: View {
             Button("归档") { Task { await archive(session) } }
             Button("取消", role: .cancel) {}
         } message: { session in
-            Text("「\(session.title)」将移至电脑上 Codex 的已归档对话，历史消息会保留。")
+            let id = VisitID(host: core.record.originKey, item: session.id)
+            let title = store.history.conversationTitle(for: id, fallback: session.title)
+            Text("「\(title)」将移至电脑上 Codex 的已归档对话，历史消息会保留。")
         }
         .alert("无法归档对话", isPresented: Binding(get: { archiveError != nil }, set: { if !$0 { archiveError = nil } })) {
             Button("好") { archiveError = nil }
         } message: { Text(archiveError ?? "") }
+        .modifier(ConversationRenameAlert(rename: $rename))
     }
 
     private func projectHeader(_ project: Project, showPath: Bool) -> some View {
@@ -190,6 +194,7 @@ struct ProjectsView: View {
                 .accessibilityHint(project.folderName)
             }
         }
+        .imageScale(.small)
         .buttonStyle(.plain)
         .listRowSeparator(.hidden)
         .listRowBackground(pane.isSidebar ? OrbitDevicePane.background : nil)
@@ -268,13 +273,16 @@ struct ProjectsView: View {
     }
 
     private func conversationRow(_ session: Conversation, in project: Project) -> some View {
-        let selected = pane.selection == VisitID(host: core.record.originKey, item: session.id)
-        return HStack(spacing: 4) {
+        let id = VisitID(host: core.record.originKey, item: session.id)
+        let title = store.history.conversationTitle(for: id, fallback: session.title)
+        let selected = pane.selection == id
+        let showsArchive = project.agent == .codex
+        return HStack(spacing: 0) {
             Button { openConversation(ConversationLink(core: core, project: project, conversation: session)) } label: {
                 HStack(spacing: 10) {
-                    Text(session.title).lineLimit(2)
+                    Text(title).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    ConversationActivityIndicator(core: core, sessionID: session.id)
+                    ConversationActivityIndicator(core: core, sessionID: session.id, columnWidth: ConversationRowIcon.columnWidth)
                 }
                 .frame(minHeight: 44)
                 .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -283,23 +291,35 @@ struct ProjectsView: View {
             .disabled(archivingID == session.id)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("session-row")
-            if project.agent == .codex {
+            .contextMenu {
+                Button("重命名", systemImage: "pencil") {
+                    rename = ConversationRename(id: id, draft: title)
+                }
+                .disabled(archivingID == session.id)
+            }
+            ConversationPinButton(id: id, title: title, compact: true)
+                .disabled(archivingID == session.id)
+            if showsArchive {
                 if archivingID == session.id {
-                    ProgressView().controlSize(.small).frame(width: 44, height: 44)
+                    ConversationRowIcon.spinner
+                        .frame(width: ConversationRowIcon.columnWidth, height: 44)
                         .accessibilityLabel("正在归档")
                 } else {
                     Button { archiveTarget = session } label: {
-                        Image(systemName: "archivebox").foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
+                        ConversationRowIcon.symbol("archivebox")
+                            .foregroundStyle(.secondary)
+                            .frame(width: ConversationRowIcon.columnWidth, height: 44)
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .hoverEffect(.highlight)
                     .disabled(archivingID != nil || core.activity[session.id] == .running)
-                    .accessibilityLabel("归档对话，\(session.title)")
+                    .accessibilityLabel("归档对话，\(title)")
                     .accessibilityIdentifier("archive-session")
                 }
             }
         }
+        // Keep the last icon aligned with the project's 44 pt compose button.
+        .padding(.trailing, (44 - ConversationRowIcon.columnWidth) / 2)
         .buttonStyle(.plain)
         .listRowBackground(pane.isSidebar ? OrbitDevicePane.background : nil)
         .background {
@@ -320,7 +340,9 @@ struct ProjectsView: View {
             if let projectID = session.projectId {
                 legacySessions[projectID]?.removeAll { $0.id == session.id }
             }
-            didArchive(VisitID(host: core.record.originKey, item: session.id))
+            let id = VisitID(host: core.record.originKey, item: session.id)
+            store.history.setPinned(false, for: id)
+            didArchive(id)
         } catch {
             archiveError = (error as? URLError).map(OrbitHTTP.connectionMessage) ?? error.localizedDescription
         }
@@ -336,9 +358,78 @@ struct ProjectsView: View {
     }
 }
 
+struct ConversationRename {
+    var id: VisitID?
+    var draft = ""
+}
+
+struct ConversationRenameAlert: ViewModifier {
+    @Environment(RecentHistory.self) private var history
+    @Binding var rename: ConversationRename
+
+    func body(content: Content) -> some View {
+        content.alert("重命名对话", isPresented: Binding(
+            get: { rename.id != nil }, set: { if !$0 { rename.id = nil } }
+        ), presenting: rename.id) { id in
+            TextField("对话名称", text: $rename.draft)
+            Button("取消", role: .cancel) {}
+            Button("保存") { history.renameConversation(id, to: rename.draft) }
+        } message: { _ in
+            Text("名称仅保存在本机。清空后恢复原标题。")
+        }
+    }
+}
+
+private enum ConversationRowIcon {
+    static let columnWidth: CGFloat = 24
+    static let size: CGFloat = 14
+
+    static func symbol(_ name: String) -> some View {
+        Image(systemName: name).resizable().scaledToFit()
+            .frame(width: size, height: size)
+    }
+
+    static var spinner: some View {
+        ProgressView().controlSize(.small)
+            .frame(width: size, height: size)
+    }
+}
+
+struct ConversationPinButton: View {
+    @Environment(RecentHistory.self) private var history
+    let id: VisitID
+    let title: String
+    var compact = false
+
+    var body: some View {
+        let pinned = history.conversations.isPinned(id)
+        Button {
+            history.setPinned(!pinned, for: id)
+        } label: {
+            let symbol = pinned ? "pin.fill" : "pin"
+            Group {
+                if compact {
+                    ConversationRowIcon.symbol(symbol)
+                } else {
+                    Image(systemName: symbol)
+                }
+            }
+            .rotationEffect(.degrees(45))
+            .foregroundStyle(pinned ? Color.accentColor : Color.secondary)
+            .frame(width: compact ? ConversationRowIcon.columnWidth : 44, height: 44)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel(pinned ? "取消置顶，\(title)" : "置顶对话，\(title)")
+        .accessibilityIdentifier("pin-session")
+    }
+}
+
 struct ConversationActivityIndicator: View {
     let core: Connection
     let sessionID: String
+    var columnWidth: CGFloat = 36
     @Environment(\.scenePhase) private var phase
     @Environment(\.orbitDevicePane) private var pane
     @State private var disconnected = false
@@ -347,12 +438,12 @@ struct ConversationActivityIndicator: View {
         let status = core.activity[sessionID]
         if status == .unread {
             Circle().fill(.blue).frame(width: 8, height: 8)
-                .frame(width: 36).accessibilityLabel("已完成，未读")
+                .frame(width: columnWidth).accessibilityLabel("已完成，未读")
         } else if status == .running && phase == .active && pane.visible && core.activity.viewing != sessionID {
             ZStack {
                 if !disconnected {
-                    ProgressView().controlSize(.small)
-                        .frame(width: 36).accessibilityLabel("正在执行")
+                    ConversationRowIcon.spinner
+                        .frame(width: columnWidth).accessibilityLabel("正在执行")
                 }
             }
             .task(id: sessionID) { await watchActivity() }

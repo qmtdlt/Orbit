@@ -92,8 +92,17 @@ struct DevicesView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            Button(action: add) { Label("添加设备", systemImage: "plus") }
-                .disabled(!store.loaded).accessibilityIdentifier("add-device")
+            if !pane.isSidebar {
+                if #available(iOS 26.0, *) {
+                    homeTitle.sharedBackgroundVisibility(.hidden)
+                } else {
+                    homeTitle
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: add) { Label("添加设备", systemImage: "plus") }
+                    .disabled(!store.loaded).accessibilityIdentifier("add-device")
+            }
         }
         .fullScreenCover(item: $terminal) { core in
             SSHTerminalScreen(core: core)
@@ -119,6 +128,24 @@ struct DevicesView: View {
         ), presenting: removing) { device in
             Button("断开连接", role: .destructive) { store.remove(device) }
         } message: { device in Text(device.name) }
+    }
+
+    private var homeTitle: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            HStack(spacing: 8) {
+                Image("OrbitMark")
+                    .renderingMode(.original).resizable()
+                    .frame(width: 32, height: 32)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
+                Text("Orbit")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .label))
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
     }
 
     @ViewBuilder private var deviceGrid: some View {
@@ -293,7 +320,8 @@ struct DevicesView: View {
                 if let date = link.date {
                     lastActivity[link.project.id] = max(lastActivity[link.project.id] ?? .distantPast, date)
                 }
-                chats.append(RecentShortcut(id: link.id, agent: link.project.agent, title: link.conversation.title,
+                let title = store.history.conversationTitle(for: link.id, fallback: link.conversation.title)
+                chats.append(RecentShortcut(id: link.id, agent: link.project.agent, title: title,
                                             detail: "\(device.name) · \(link.project.folderName)",
                                             platform: platform, updated: link.date, conversationCore: device,
                                             open: { openConversation(link) }))
@@ -344,6 +372,8 @@ private struct RecentShortcut: Identifiable {
 }
 
 private struct RecentSection: View {
+    @Environment(RecentHistory.self) private var history
+    @State private var rename = ConversationRename()
     @ScaledMetric(relativeTo: .caption) private var platformIconSize: CGFloat = 13
     let title: String
     let titleWeight: Font.Weight
@@ -359,37 +389,24 @@ private struct RecentSection: View {
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
                         let selected = selection == row.id
-                        Button(action: row.open) {
-                            HStack(spacing: 12) {
-                                if row.conversationCore != nil {
-                                    Image(row.agent.icon).renderingMode(.original).resizable().scaledToFit()
-                                        .frame(width: 24, height: 24)
-                                        .accessibilityLabel(row.agent.rawValue)
-                                } else {
-                                    Image(systemName: "folder").frame(width: 24).accessibilityHidden(true)
-                                }
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(row.title).fontWeight(titleWeight).lineLimit(2)
-                                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                        row.platform.icon(size: platformIconSize, secondary: true)
-                                            .accessibilityLabel(row.platform.rawValue)
-                                        Text(row.detail).lineLimit(2)
+                        let pinned = row.conversationCore != nil && history.conversations.isPinned(row.id)
+                        HStack(spacing: 0) {
+                            openButton(row, pinned: pinned)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .contextMenu {
+                                    if row.conversationCore != nil {
+                                        Button("重命名", systemImage: "pencil") {
+                                            rename = ConversationRename(id: row.id, draft: row.title)
+                                        }
+                                        Button(pinned ? "取消置顶" : "置顶对话", systemImage: pinned ? "pin.slash" : "pin") {
+                                            history.setPinned(!pinned, for: row.id)
+                                        }
                                     }
-                                    .foregroundStyle(.secondary)
-                                    .font(.caption)
                                 }
-                                Spacer(minLength: 4)
-                                if let core = row.conversationCore {
-                                    ConversationActivityIndicator(core: core, sessionID: row.id.item)
-                                }
+                            if pinned {
+                                ConversationPinButton(id: row.id, title: row.title)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(minHeight: 44)
-                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
                         .background {
                             if selected {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -397,13 +414,50 @@ private struct RecentSection: View {
                             }
                         }
                         .padding(.horizontal, -10)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier(identifier)
                     }
                 }
             }
+            .modifier(ConversationRenameAlert(rename: $rename))
         }
+    }
+
+    private func openButton(_ row: RecentShortcut, pinned: Bool) -> some View {
+        Button(action: row.open) {
+            HStack(spacing: 12) {
+                if row.conversationCore != nil {
+                    Image(row.agent.icon).renderingMode(.original).resizable().scaledToFit()
+                        .frame(width: 24, height: 24)
+                        .accessibilityLabel(row.agent.rawValue)
+                } else {
+                    Image(systemName: "folder").frame(width: 24).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.title).fontWeight(titleWeight)
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        row.platform.icon(size: platformIconSize, secondary: true)
+                            .accessibilityLabel(row.platform.rawValue)
+                        Text(row.detail)
+                    }
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                }
+                .lineLimit(row.conversationCore == nil ? 2 : 1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let core = row.conversationCore {
+                    ConversationActivityIndicator(core: core, sessionID: row.id.item)
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, pinned ? 0 : 10)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 }
 

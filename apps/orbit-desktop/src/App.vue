@@ -12,7 +12,6 @@ import {
   IconEdit,
   IconX,
   IconPlus,
-  IconMessageCircle,
   IconFolder,
   IconFolderPlus,
   IconFolderMinus,
@@ -35,13 +34,15 @@ import Inspector from './Inspector.vue'
 import Modal from './Modal.vue'
 import DevicesDialog from './DevicesDialog.vue'
 import DeviceProjects from './DeviceProjects.vue'
+import ConversationRow from './ConversationRow.vue'
 import mark from './assets/orbit.png'
 import linux from './assets/linux.svg'
 import {
   hosts,
   restoreLibrary,
-  orderedChats,
-  activityLabel,
+  quickResume,
+  isPinned,
+  setPinned,
   archiveBlockReason,
   supportsArchive,
   cacheLibrary,
@@ -55,13 +56,13 @@ import {
   refresh,
   places,
   conversations,
-  relative,
   active,
   tabs,
   selection,
   openChat,
   newChat,
   closeChat,
+  finishClosingChats,
   notice,
   panel,
   openShell,
@@ -95,7 +96,6 @@ const activeProvider = computed<Agent>(() => {
 const addedProjectId = ref<string | undefined>(undefined)
 const hasRemoteHost = computed(() => hosts.value.some((h) => !h.local))
 const hasAntigravityHost = computed(() => hosts.value.some((h) => agents(h).includes('Antigravity')))
-const quickResume = computed(() => orderedChats.value.slice(0, 3))
 watch(
   () => hosts.value.map((h) => h.id),
   (ids) => {
@@ -123,10 +123,6 @@ function selectDeviceAgent(h: Host, a: Agent) {
     addedProjectId.value = undefined
   }
   agentFilter.value = a
-}
-function addDeviceProject(h: Host) {
-  selectHost(h)
-  adding(h, activeProvider.value)
 }
 const deviceListEl = ref<HTMLElement>()
 const deviceDragThreshold = 4
@@ -232,6 +228,8 @@ function openGlobalSearch(initial = '') {
   if (initial) query.value = initial
 }
 const modal = ref<'' | 'devices' | 'pair' | 'new' | 'search' | 'project' | 'actions' | 'add'>('')
+const fromDevice = ref(false)
+const projectPath = ref('')
 const target = ref<Host>(),
   provider = ref<Agent>(),
   place = ref<Place>(),
@@ -290,6 +288,10 @@ function actions(t: Tab) {
   issue.value = ''
   modal.value = 'actions'
 }
+function togglePin(t: Tab) {
+  setPinned(t, !isPinned(t))
+  modal.value = ''
+}
 function canClose(chats: Tab[]) {
   if (!chats.some((t) => !t.session.id && t.creation?.hasDraft)) return true
   return confirmAction('放弃未保存的草稿？', '新会话尚未创建成功，关闭后会丢失其中的文字和附件。', '放弃草稿')
@@ -315,9 +317,12 @@ const heading = computed(() => {
       return [target.value?.name, provider.value].filter(Boolean).join(' · ')
   }
 })
-const modalBadge = computed(() =>
-  modal.value === 'project' && place.value ? `${place.value.host.name} · ${agent(place.value.project)}` : '',
-)
+const modalBadge = computed(() => {
+  if (modal.value === 'add' && fromDevice.value) return target.value?.name
+  return modal.value === 'project' && place.value
+    ? `${place.value.host.name} · ${agent(place.value.project)}`
+    : ''
+})
 function match(p: Place, title = '') {
   return (
     (!target.value || p.host.id === target.value.id) &&
@@ -360,22 +365,32 @@ function create(p: Place) {
   newChat(p)
   showChat()
 }
-function adding(h = selectedHost.value || hosts.value[0], a: Agent = activeProvider.value) {
+function adding(h?: Host) {
+  if (h) selectHost(h)
+  fromDevice.value = !!h
   addedProjectId.value = undefined
-  target.value = h
-  provider.value = a
+  target.value = h ?? selectedHost.value
+  provider.value = activeProvider.value
+  projectPath.value = ''
   modal.value = 'add'
-  query.value = ''
   issue.value = ''
 }
+function changeProjectHost() {
+  provider.value = 'Codex'
+  projectPath.value = ''
+  issue.value = ''
+}
+watch([projectPath, provider], () => {
+  if (modal.value === 'add') issue.value = ''
+})
 async function addProject(startChat: boolean) {
   const h = target.value
-  if (!h || !query.value.trim() || busy.value) return
+  if (!h || !projectPath.value || busy.value) return
   progress.value = '正在添加项目…'
   issue.value = ''
   let saved: Place
   try {
-    const project = await api<Project>(h, 'projects', { agent: provider.value, path: query.value.trim() })
+    const project = await api<Project>(h, 'projects', { agent: provider.value, path: projectPath.value })
     if (!h.projects.some((p) => p.id === project.id)) h.projects = [project, ...h.projects]
     cacheLibrary(h)
     saved = { host: h, project }
@@ -396,21 +411,19 @@ async function addProject(startChat: boolean) {
   void refresh(h)
 }
 async function removeItem(p: Place, chat?: Tab) {
+  if (busy.value) return
   const h = p.host
-  if (
-    busy.value ||
-    !(await confirmAction(
-      chat ? '归档 Codex 对话？' : '从项目列表移除？',
-      chat
-        ? '「' + chat.session.title + '」将移至 ' + h.name + ' 上 Codex 的已归档对话，历史消息会保留。'
-        : h.name +
-            ' · ' +
-            p.project.path +
-            '。所有客户端都会隐藏该项目。文件和历史保留，重新添加相同目录即可恢复。',
-      chat ? '归档' : '移除',
-    ))
-  )
-    return
+  if (!chat) {
+    const confirmed = await confirmAction(
+      '从项目列表移除？',
+      h.name +
+        ' · ' +
+        p.project.path +
+        '。所有客户端都会隐藏该项目。文件和历史保留，重新添加相同目录即可恢复。',
+      '移除',
+    )
+    if (!confirmed) return
+  }
   progress.value = chat ? '正在归档对话…' : '正在移除项目…'
   issue.value = ''
   try {
@@ -427,8 +440,12 @@ async function removeItem(p: Place, chat?: Tab) {
     if (chat && result !== true) throw Error('电脑未确认归档，请刷新后重试。')
     for (const t of [...tabs.value])
       if (chat ? chat.key === t.key : t.host.id === h.id && t.project.id === p.project.id) closeChat(t.key)
-    if (chat) delete indicators[chat.key]
-    else for (const s of h.sessions) if (s.projectId === p.project.id) delete indicators[h.id + '/' + s.id]
+    if (chat) {
+      setPinned(chat, false)
+      delete indicators[chat.key]
+    } else {
+      for (const s of h.sessions) if (s.projectId === p.project.id) delete indicators[h.id + '/' + s.id]
+    }
     if (!chat) h.projects = h.projects.filter((v) => v.id !== p.project.id)
     h.sessions = h.sessions.filter((s) => (chat ? s.id !== chat.session.id : s.projectId !== p.project.id))
     cacheLibrary(h)
@@ -508,6 +525,7 @@ onMounted(() => {
       if (!(await canClose(tabs.value))) return
       try {
         await flush()
+        await finishClosingChats()
         await getCurrentWindow().destroy()
       } catch (err) {
         notify(err)
@@ -679,7 +697,7 @@ watch(
                   :title="h.name + ' · 添加项目'"
                   :aria-label="h.name + ' · 添加项目'"
                   :disabled="busy"
-                  @click="addDeviceProject(h)"
+                  @click="adding(h)"
                 >
                   <IconFolderPlus />
                 </button>
@@ -787,14 +805,17 @@ watch(
           <div v-if="hosts.length && quickResume.length" class="start-recent">
             <div class="start-recent-head">快速继续</div>
             <div class="start-recent-list">
-              <button v-for="t in quickResume" :key="t.key" class="start-recent-item" @click="choose(t)">
-                <img class="mini-agent" :src="icons[agent(t.project)]" :alt="agent(t.project)" />
-                <span class="grow cut start-recent-title">{{ t.session.title || '新会话' }}</span>
-                <span class="start-recent-place cut">{{ t.host.name }} · {{ folder(t.project) }}</span>
-                <small class="start-recent-time">{{
-                  activityLabel(t) || relative(t.session.updatedAt)
-                }}</small>
-              </button>
+              <ConversationRow
+                v-for="t in quickResume"
+                :key="t.key"
+                :chat="t"
+                layout="home"
+                :busy="busy"
+                :archiving-key="archivingKey"
+                @open="choose"
+                @actions="actions"
+                @archive="removeItem($event, $event)"
+              />
             </div>
           </div>
         </div>
@@ -811,10 +832,41 @@ watch(
     :add="modal === 'pair'"
     @close="modal = ''"
   />
-  <Modal v-else-if="modal" :title="heading" :badge="modalBadge" :busy="busy" @close="modal = ''">
+  <Modal
+    v-else-if="modal"
+    :class="{ 'project-dialog': modal === 'add' }"
+    :title="heading"
+    :badge="modalBadge"
+    :busy="busy"
+    @close="modal = ''"
+  >
+    <template v-if="modal === 'add' && target" #tools>
+      <label v-if="!fromDevice" class="project-host">
+        目标电脑
+        <select v-model="target" :disabled="busy" @change="changeProjectHost">
+          <option v-for="h in hosts" :key="h.id" :value="h">{{ h.name }}</option>
+        </select>
+      </label>
+      <span class="agent-choices" role="group" aria-label="Agent">
+        Agent
+        <button
+          v-for="a in agents(target)"
+          :key="a"
+          type="button"
+          :disabled="busy"
+          :aria-pressed="provider === a"
+          @click="provider = a"
+        >
+          <img :src="icons[a]" alt="" />{{ a }}
+        </button>
+      </span>
+    </template>
     <template v-if="modal === 'actions' && selected">
       <p>{{ selected.host.name }} · {{ agent(selected.project) }} · {{ selected.project.path }}</p>
       <button class="item" @click="choose(selected)">打开对话</button>
+      <button v-if="selected.session.id" class="item" :disabled="busy" @click="togglePin(selected)">
+        {{ isPinned(selected) ? '取消置顶' : '置顶对话' }}
+      </button>
       <button class="item" :disabled="busy" @click="create(selected)">在此项目新建对话</button>
       <button class="item" @click="showProject(selected)">查看项目</button>
       <button
@@ -830,28 +882,14 @@ watch(
         关闭对话
       </button>
     </template>
-    <form v-else-if="modal === 'add'" @submit.prevent="addProject(true)">
-      <fieldset class="project-fields" :disabled="busy">
-        <label
-          >目标电脑
-          <select v-model="target" @change="provider = 'Codex'">
-            <option v-for="h in hosts" :key="h.id" :value="h">{{ h.name }}</option>
-          </select>
-        </label>
-        <label v-if="target"
-          >助手
-          <select v-model="provider">
-            <option v-for="a in agents(target)" :key="a" :value="a">{{ a }}</option>
-          </select>
-        </label>
-        <FolderPicker v-if="target" :host="target" v-model="query" />
-        <div class="row">
-          <span class="grow"></span>
-          <button type="button" :disabled="!query.trim()" @click="addProject(false)">仅添加项目</button>
-          <button type="submit" class="primary" :disabled="!query.trim()">添加并新建对话</button>
-        </div>
-      </fieldset>
-    </form>
+    <fieldset v-else-if="modal === 'add'" class="project-fields" :disabled="busy">
+      <FolderPicker v-if="target" :key="target.id" :host="target" v-model="projectPath">
+        <button type="button" :disabled="!projectPath" @click="addProject(false)">仅添加项目</button>
+        <button type="button" class="primary" :disabled="!projectPath" @click="addProject(true)">
+          {{ busy ? progress : '添加并新建对话' }}
+        </button>
+      </FolderPicker>
+    </fieldset>
     <template v-else>
       <template v-if="place">
         <div class="project-meta">
@@ -903,19 +941,17 @@ watch(
           ><small>{{ p.host.name }} · {{ agent(p.project) }}</small>
         </button>
         <template v-if="modal === 'project' || modal === 'search'">
-          <button
+          <ConversationRow
             v-for="t in showChats"
             :key="t.key"
-            class="item"
-            :disabled="busy"
-            @contextmenu.prevent="actions(t)"
-            @click="choose(t)"
-          >
-            <IconMessageCircle /><span class="cut grow">{{ t.session.title }}</span
-            ><small>{{
-              place ? relative(t.session.updatedAt) : `${t.host.name} · ${agent(t.project)}`
-            }}</small>
-          </button>
+            :chat="t"
+            :layout="place ? 'project' : 'search'"
+            :busy="busy"
+            :archiving-key="archivingKey"
+            @open="choose"
+            @actions="actions"
+            @archive="removeItem($event, $event)"
+          />
           <p
             v-if="!showChats.length && !target?.loading && !target?.error && !busy && !issue && !unavailable"
             class="modal-empty"
@@ -939,7 +975,7 @@ watch(
         </button>
       </footer>
     </template>
-    <p v-if="busy" role="status">{{ progress }}</p>
+    <p v-if="busy && modal !== 'add'" role="status">{{ progress }}</p>
     <div v-if="issue && modal !== 'project'" class="alert" role="alert">{{ issue }}</div>
   </Modal>
   <Modal v-if="question" :title="question.title" @close="question?.answer(false)"

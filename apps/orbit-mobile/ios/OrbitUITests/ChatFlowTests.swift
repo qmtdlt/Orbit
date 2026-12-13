@@ -147,7 +147,8 @@ final class ChatFlowTests: XCTestCase {
         project.tap()
         conversation.tap()
         XCTAssertTrue(app.staticTexts["历史消息"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["接着问"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["compose"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["接着问"].exists)
         let generated = app.buttons["查看聊天图片"].firstMatch
         XCTAssertTrue(generated.waitForExistence(timeout: 10))
         generated.tap()
@@ -354,11 +355,11 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["完成"].waitForExistence(timeout: 5))
         app.buttons["完成"].tap()
         app.buttons["更多操作"].tap()
-        XCTAssertTrue(app.buttons["交还电脑"].waitForExistence(timeout: 10))
-        let release = app.buttons["交还电脑"]
-        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: release)], timeout: 10) == .completed)
-        release.tap()
-        XCTAssertTrue(app.buttons["接着问"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["重新显示消息"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["交还电脑"].exists)
+        app.buttons["重新显示消息"].tap()
+        app.buttons["关闭对话"].tap()
+        XCTAssertTrue(app.buttons["device-agent-Codex"].firstMatch.waitForExistence(timeout: 10))
         app.terminate()
         app.launch()
         app.tabBars.buttons["对话"].tap()
@@ -396,7 +397,20 @@ final class ChatFlowTests: XCTestCase {
         let session = app.buttons["session-row"].firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 10))
         session.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["compose"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["接着问"].exists)
         return app
+    }
+
+    // These fixtures start an active turn only when a writer opens. Visiting
+    // settings requests the live state without introducing an extra prompt.
+    private func openLiveSettings(in app: XCUIApplication) {
+        let settings = app.buttons["会话设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let done = app.buttons["完成"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
     }
 
     private func captureTranscript(_ app: XCUIApplication, _ name: String) {
@@ -411,9 +425,7 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Run the isolated Core short transcript fixture.")
         }
         let app = openFixtureChat(invite)
-        let take = app.buttons["接着问"]
-        XCTAssertTrue(take.waitForExistence(timeout: 10))
-        take.tap()
+        openLiveSettings(in: app)
         let transcript = app.scrollViews["chat-transcript"]
         let image = transcript.buttons["查看聊天图片"].firstMatch
         let reply = transcript.staticTexts["我来检查图片和执行记录。"]
@@ -452,9 +464,6 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Run the isolated Core scrolling fixture.")
         }
         let app = openFixtureChat(invite)
-        let take = app.buttons["接着问"]
-        XCTAssertTrue(take.waitForExistence(timeout: 10))
-        take.tap()
         let input = app.descendants(matching: .any)["compose"].firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         let keyboard = app.keyboards.firstMatch
@@ -523,9 +532,6 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Run the isolated Core streaming fixture.")
         }
         let app = openFixtureChat(invite)
-        let take = app.buttons["接着问"]
-        XCTAssertTrue(take.waitForExistence(timeout: 10))
-        take.tap()
         let input = app.descendants(matching: .any)["compose"].firstMatch
         let transcript = app.scrollViews["chat-transcript"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
@@ -575,9 +581,6 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Run the isolated Core delivery fixture.")
         }
         let app = openFixtureChat(invite)
-        let take = app.buttons["接着问"]
-        XCTAssertTrue(take.waitForExistence(timeout: 10))
-        take.tap()
         let input = app.descendants(matching: .any)["compose"].firstMatch
         let transcript = app.scrollViews["chat-transcript"]
         let send = app.buttons["发送"]
@@ -629,9 +632,7 @@ final class ChatFlowTests: XCTestCase {
             throw XCTSkip("Run the isolated Core keyboard fixture.")
         }
         let app = openFixtureChat(invite)
-        let take = app.buttons["接着问"]
-        XCTAssertTrue(take.waitForExistence(timeout: 10))
-        take.tap()
+        openLiveSettings(in: app)
 
         let input = app.descendants(matching: .any)["compose"].firstMatch
         let keyboard = app.keyboards.firstMatch

@@ -46,6 +46,10 @@ struct Writer: Decodable {
     var serialDelivery: Bool?
     var receipts: [String: String]?
 
+    func allowsSubmission(chatDelivery: Bool) -> Bool {
+        state == "available" || (lease != nil && (state == "ready" || (chatDelivery && state == "busy")))
+    }
+
     var waitingItems: [QueuedMessage] {
         var blocked = false
         return (outbox ?? []).filter { item in
@@ -227,7 +231,7 @@ private struct OutgoingMessage {
     var id: String { messageID ?? "sending/" + requestID }
 }
 
-@MainActor @Observable private final class Chat {
+@MainActor @Observable final class Chat {
     let core: Connection
     let base: String
     private let pendingKey: String
@@ -236,7 +240,7 @@ private struct OutgoingMessage {
     var files: [DraftFile] = []
     var loadingAttachment = false
     private(set) var editingQueueID: String?
-    var recoveredEdit: Pending?
+    fileprivate var recoveredEdit: Pending?
     private var editFile: URL { pendingFile.appendingPathExtension("edit") }
     private var firstFile: URL { pendingFile.appendingPathExtension("first") }
     @ObservationIgnored private var checkEdit = true
@@ -258,13 +262,14 @@ private struct OutgoingMessage {
     }
     @ObservationIgnored private let queueCache = NSCache<NSString, QueuedAttachments>()
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
-    var queueOnly: Bool { needsNewTurn || writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
+    var queueOnly: Bool { needsNewTurn || sessionID.hasPrefix("agy-") || writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
     var hasDraft: Bool { hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canSend: Bool { hasDraft && canSubmit }
     var canSubmit: Bool {
-        pending == nil && !action && !loadingAttachment && writer.lease != nil &&
-        (writer.state == "ready" || (core.chatDelivery && writer.state == "busy"))
+        pending == nil && !action && !loadingAttachment && writer.allowsSubmission(chatDelivery: core.chatDelivery)
     }
+    var canOpenSettings: Bool { writer.lease != nil || (writer.state == "available" && core.modern) }
+    var canLoadCodexTools: Bool { writer.state == "available" && core.modern && !sessionID.hasPrefix("agy-") }
     var finishedAt: [String: Date] = [:]
     private var turn = TurnStatus()
     private var previews = ReplyBuffer()
@@ -327,7 +332,7 @@ private struct OutgoingMessage {
         // Core may report busy during a config write, before the next snapshot confirms it.
         return writer.state == "ready" || (restoreSettings.started && writer.outbox?.isEmpty != false)
     }
-    private(set) var pending: Pending?
+    fileprivate private(set) var pending: Pending?
     private(set) var sending = false
     private(set) var rejected = false
     private var liveConfirmed: Bool {
@@ -382,8 +387,12 @@ private struct OutgoingMessage {
 
     var draft = ""
     private var otherAction = false
-    var action: Bool { sending || otherAction || restoringSettings }
-    var waiting = false
+    var action: Bool { closed || sending || otherAction || restoringSettings }
+    private var closed = false
+    private(set) var openingWriter = false
+    @ObservationIgnored private var writeTask: Task<Void, Never>?
+    @ObservationIgnored private var creation: Task<Conversation, Error>?
+    @ObservationIgnored private var needsCreatedLease: Bool
     var notice: String?
     var syncError: String?
     var streamError: String?
@@ -396,9 +405,10 @@ private struct OutgoingMessage {
     private var writeGeneration = 0
     let replyUpdates = PassthroughSubject<(baseline: Bool, rows: [Message]), Never>()
     var revision = 0
-    init(core: Connection, id: String) {
+    init(core: Connection, id: String, created: Bool = false) {
         self.core = core
         sessionID = id
+        needsCreatedLease = created
         preferences = SessionPreferences(host: core.record, agent: id.hasPrefix("agy-") ? .antigravity : .codex)
         base = "v1/sessions/\(id)/"
         let file = core.unconfirmed.file(for: id)
@@ -470,6 +480,8 @@ private struct OutgoingMessage {
     }
 
     func follow() async {
+        await core.closingChats[sessionID]?.value
+        guard !Task.isCancelled, !closed else { return }
         var firstSync = true
         var unlistedCount = 0
         if !restoredHistory {
@@ -545,7 +557,10 @@ private struct OutgoingMessage {
                     }
                 }
                 cursor = batch.cursor
-                if generation == writeGeneration { setWriter(batch.writer) }
+                if generation == writeGeneration && !openingWriter {
+                    needsCreatedLease = false
+                    setWriter(batch.writer)
+                }
                 if !action, let item = pending,
                    batch.writer.receipts?[item.requestId] != nil || batch.writer.outbox?.contains(where: { $0.id == item.requestId }) == true {
                     clearPending(accepted: true)
@@ -619,10 +634,12 @@ private struct OutgoingMessage {
             await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
         }
     }
-    private func restoreNextSetting(lease: String, event: Live) async -> Bool {
+    private enum RestoreStep { case finished, refresh, warning(String) }
+
+    private func restoreNextSetting(lease: String, event: Live) async -> RestoreStep {
         guard var restore = restoreSettings, !Task.isCancelled, writer.lease == lease,
               writer.state == "ready", !event.running,
-              permissions.isEmpty, !sending, !otherAction, !configuring else { return false }
+              permissions.isEmpty, !configuring else { return .finished }
         let selected = nextSettings
         let saved = restore.includePreferences ? preferences.selections.merging(selected) { _, new in new } : selected
         let options = event.options ?? []
@@ -642,9 +659,9 @@ private struct OutgoingMessage {
                 if missing.contains("mode"), let mode = options.first(where: { $0.id == "mode" }) {
                     message += "操作批准当前为「\(mode.currentName)」。"
                 }
-                notice = message
+                return .warning(message)
             }
-            return false
+            return .finished
         }
         restoreSettings = restore
         configuring = true
@@ -653,11 +670,11 @@ private struct OutgoingMessage {
             let _: Bool = try await core.request(base + "config", ["lease": lease, "configId": change.id, "value": change.value])
         } catch {
             // A lost response can still mean the change took effect. Check the actual value below.
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return .finished }
         }
-        guard writer.lease == lease else { return false }
+        guard writer.lease == lease else { return .finished }
         requestHistory()
-        return true
+        return .refresh
     }
 
     func stream(lease: String) async {
@@ -718,9 +735,12 @@ private struct OutgoingMessage {
                 // Long polls also return unchanged snapshots while a tool is running.
                 if confirmedNetwork != core.readGeneration { confirmedNetwork = core.readGeneration }
                 if streamError != nil { streamError = nil; streamDisconnected = false }
-                if await restoreNextSetting(lease: lease, event: event) {
-                    version = 0
-                    continue
+                if !sending, !otherAction {
+                    switch await restoreNextSetting(lease: lease, event: event) {
+                    case .refresh: version = 0; continue
+                    case .warning(let message): notice = message
+                    case .finished: break
+                    }
                 }
                 try await Task.sleep(for: .milliseconds(90))
             } catch {
@@ -731,10 +751,10 @@ private struct OutgoingMessage {
                 }
                 if let failure = error as? OrbitFailure, [403, 409].contains(failure.status) {
                     // A rejected lease cannot recover by repeating the same live poll.
-                    let wasRunning = live?.running == true
                     writeGeneration += 1
-                    setWriter(Writer(state: "loading"))
-                    if wasRunning { notice = "电脑上的助手会话已中断，请点「接着问」恢复查看。" }
+                    // A deferred close may finish after the user has reopened
+                    // this chat. Keep its composer in place while refreshing.
+                    setWriter(Writer(state: failure.status == 409 ? "opening" : "loading"))
                     requestHistory()
                     return
                 }
@@ -788,25 +808,110 @@ private struct OutgoingMessage {
             }
         }
     }
-    func takeover() async {
-        guard !action else { return }
-        otherAction = true
-        defer { otherAction = false; waiting = false }
-        let end = Date().addingTimeInterval(90)
-        while !Task.isCancelled {
-            do {
-                let next: Writer = try await core.request(base + "takeover", [:])
-                writeGeneration += 1
-                setWriter(next)
-                notice = nil
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                if (error as? OrbitFailure)?.code == "thread_active_writer", Date() < end {
-                    waiting = true
-                    try? await Task.sleep(for: .seconds(4))
-                } else { notice = error.localizedDescription; return }
+    // Reading history and editing a draft never start a writer. The first write
+    // must respect the same saved settings as an already connected conversation.
+    private func acquireWriter(forTools: Bool = false) async throws -> String {
+        if let lease = writer.lease { return lease }
+        guard writer.state == "available" else { throw OrbitFailure(message: "对话状态已变化，请稍后重试。") }
+        openingWriter = true
+        defer {
+            openingWriter = false
+            writeGeneration += 1
+            requestHistory()
+        }
+        let next: Writer = try await core.request(base + "takeover", [:])
+        setWriter(next)
+        guard let lease = next.lease else { throw OrbitFailure(message: "正在连接对话，请稍后重试。") }
+        if core.modern && (forTools || restoringSettings) {
+            // This request can outlive the view when Send is followed by Close.
+            // Don't wait for a SwiftUI stream task to apply the preferences.
+            while true {
+                let snapshot: Live = try await core.request(base + "live", ["lease": lease, "after": 0])
+                switch await restoreNextSetting(lease: lease, event: snapshot) {
+                case .refresh: continue
+                case .warning(let message):
+                    if !forTools { throw OrbitFailure(message: message) }
+                    notice = message
+                case .finished: break
+                }
+                if !snapshot.running { live = snapshot }
+                break
             }
+        }
+        return lease
+    }
+
+    private func reportWriteError(_ error: Error) {
+        switch (error as? OrbitFailure)?.code {
+        case "session_occupied":
+            setWriter(Writer(state: "occupied"))
+            notice = nil
+        case "thread_active_writer":
+            notice = "电脑上的 Codex 正在使用此对话，请稍后重试。"
+        default:
+            notice = error.localizedDescription
+        }
+        requestHistory()
+    }
+
+    func openControls(_ show: @escaping () -> Void) {
+        guard !closed, !openingWriter else { return }
+        if writer.lease != nil { show(); return }
+        guard canOpenSettings, !action else { return }
+        notice = nil
+        otherAction = true
+        writeTask = Task {
+            defer { otherAction = false }
+            do {
+                _ = try await acquireWriter(forTools: true)
+                guard !closed else { return }
+                show()
+            } catch { reportWriteError(error) }
+        }
+    }
+
+    // Core creates the writer independently of the HTTP response. Keep the
+    // request alive across view cancellation so a late result can be released.
+    func createSession(projectID: String, fields: [String: String]) async throws -> Conversation {
+        guard !closed else { throw CancellationError() }
+        if let creation { return try await creation.value }
+        let task = Task<Conversation, Error> {
+            try await core.request("v1/projects/\(projectID)/sessions", fields)
+        }
+        creation = task
+        do { return try await task.value }
+        catch { creation = nil; throw error }
+    }
+
+    // Called only when the route is closed or replaced. Switching tabs, opening
+    // a preview and locking the phone are not explicit closes.
+    func close() {
+        guard !closed else { return }
+        closed = true
+        if let creation {
+            Task {
+                if let row = try? await creation.value {
+                    Chat(core: core, id: row.id, created: true).close()
+                }
+            }
+        }
+        guard writer.lease != nil || sending || otherAction || needsCreatedLease else { return }
+        guard core.closingChats[sessionID] == nil else { return }
+        core.closingChats[sessionID] = Task {
+            defer { core.closingChats[sessionID] = nil }
+            await writeTask?.value
+            guard core.isPaired else { return }
+            var lease = writer.lease
+            if lease == nil && needsCreatedLease {
+                // A newly created session already owns a writer, even before
+                // the first history request has returned its lease.
+                let batch: Batch? = try? await core.request(base + "updates", ["cursor": ""])
+                lease = batch?.writer.lease
+            }
+            guard let lease else { return }
+            var fields: [String: Any] = ["lease": lease]
+            if core.hostInfo["releaseWhenIdle"] == "1" { fields["whenIdle"] = true }
+            let _: Bool? = try? await core.request(base + "release", fields)
         }
     }
     var permissions: [ToolPermission] {
@@ -840,7 +945,7 @@ private struct OutgoingMessage {
         recoveredEdit = nil
     }
 
-    func restore(_ edit: Pending) {
+    fileprivate func restore(_ edit: Pending) {
         draft = edit.text
         images = edit.pictures
         files = edit.files ?? []
@@ -972,12 +1077,12 @@ private struct OutgoingMessage {
     // Capture and detach this draft at the tap, before any capability lookup
     // or network suspension. Only the composer owns subsequent edits.
     func send(_ requested: ChatSendMode) -> Bool {
-        guard canSend, core.isPaired, let lease = writer.lease else { return false }
+        guard canSend, core.isPaired else { return false }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.utf8.count <= 32768 else {
             notice = "请输入不超过 32 KB 的消息。"; return false
         }
-        if live?.canSetGoal == true && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
+        if (live?.canSetGoal == true || canLoadCodexTools) && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
             let objective = text.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return false }
             guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return false }
@@ -998,17 +1103,18 @@ private struct OutgoingMessage {
             return false
         }
         pending = item
+        let original = draft
         draft = ""
         images = []
         files = []
-        beginSending(item, lease: lease)
+        beginSending(item, original: original)
         return true
     }
 
     func retry(_ id: String) {
-        guard !action, core.isPaired, let lease = writer.lease,
+        guard !action, core.isPaired, writer.allowsSubmission(chatDelivery: core.chatDelivery),
               let item = pending, item.requestId == id else { return }
-        beginSending(item, lease: lease)
+        beginSending(item, original: nil)
     }
 
     func discardRejected(_ id: String) {
@@ -1017,19 +1123,21 @@ private struct OutgoingMessage {
         notice = nil
     }
 
-    private func beginSending(_ item: Pending, lease: String) {
+    private func beginSending(_ item: Pending, original: String?) {
         core.pendingRequestIDs[sessionID] = item.requestId
         sending = true
         rejected = false
         notice = nil
-        Task { await deliver(item, lease: lease) }
+        writeTask = Task { await deliver(item, original: original) }
     }
 
-    private func deliver(_ item: Pending, lease: String) async {
+    private func deliver(_ item: Pending, original: String?) async {
         defer { sending = false }
+        var submitted = false
         do {
             // A cold-start chat can acquire its lease before /host returns.
             if core.hostInfo.isEmpty { try await core.refreshHost() }
+            let lease = try await acquireWriter()
             guard writer.lease == lease, core.isPaired else { requestHistory(); return }
             let mode = core.chatDelivery ? item.mode : nil
             var fields: [String: Any] = ["lease": lease]
@@ -1053,6 +1161,7 @@ private struct OutgoingMessage {
                 fields["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
             }
             struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
+            submitted = true
             let ack: Receipt = try await core.request(base + "prompts", fields)
             guard writer.lease == lease else { requestHistory(); return }
             if let id = ack.messageId { resolveOutgoing(item.requestId, as: id) }
@@ -1073,12 +1182,16 @@ private struct OutgoingMessage {
             requestHistory()
         } catch {
             awaitingStart = nil
-            if let failure = error as? OrbitFailure, [400, 413, 429, 507].contains(failure.status) {
+            // An unsuccessful first connection cannot have submitted a prompt.
+            // A retry may already have reached Core. Preserve its original ID.
+            let status = (error as? OrbitFailure)?.status ?? 0
+            let safeToEdit = submitted ? [400, 413, 429, 507].contains(status) : original != nil
+            if !closed && safeToEdit {
                 resolveOutgoing(item.requestId, as: nil)
                 // A definitive rejection can be edited in place only if the
                 // composer is still empty. Never replace the next draft.
                 if draft.isEmpty && !hasAttachments && !loadingAttachment {
-                    draft = item.text
+                    draft = original ?? item.text
                     images = item.pictures
                     files = item.files ?? []
                     clearPending()
@@ -1086,8 +1199,7 @@ private struct OutgoingMessage {
                     rejected = true
                 }
             }
-            if !Task.isCancelled { notice = error.localizedDescription }
-            requestHistory()
+            if !Task.isCancelled { reportWriteError(error) }
         }
     }
 
@@ -1113,7 +1225,6 @@ private struct OutgoingMessage {
                     settingsGeneration += 1
                 }
             }
-            if path == "release", writer.lease == lease { writeGeneration += 1; setWriter(Writer(state: "available")) }
             notice = nil
         } catch {
             if path == "stop", writer.lease == lease { turn.stopping = nil }
@@ -1137,15 +1248,14 @@ struct ChatView: View {
     @State private var recoveryCreation: [String: String]?
     private var creationFields: [String: String]? { recoveryCreation ?? initialCreation }
     @State private var confirmRecovery = false
-    let created: (Conversation) -> Void
+    let created: (Conversation, Chat) -> Void
     @State private var openedFromCreate: Bool
     @State private var createAttempt = 0
     @State private var creationError: String?
     @Environment(RecentHistory.self) private var recentHistory
     @State private var preview: ProjectHTML?
-    @State private var chat: Chat
+    let chat: Chat
     @State private var transcriptGeneration = 0
-    @State private var taking = false
     private enum OptionsOrigin { case toolbar, model, speed }
     @State private var showApprovalSettings = false
     @State private var optionsOrigin: OptionsOrigin?
@@ -1157,16 +1267,16 @@ struct ChatView: View {
     @State private var dictation = ChatDictation()
     @FocusState private var composing: Bool
     @Environment(\.scenePhase) private var phase
-    init(core: Connection, conversation: Conversation, project: Project, host: String,
+    init(chat: Chat, conversation: Conversation, project: Project, host: String,
          creationFields: [String: String]? = nil,
-         created: @escaping (Conversation) -> Void = { _ in }) {
+         created: @escaping (Conversation, Chat) -> Void) {
         _openedFromCreate = State(initialValue: creationFields != nil)
         self.initialCreation = creationFields
         self.created = created
         self.context = host + " · " + project.name
         self.projectID = project.id
         self.conversation = conversation
-        _chat = State(initialValue: Chat(core: core, id: conversation.id))
+        self.chat = chat
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -1231,7 +1341,7 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showPlugins) {
             ChatPluginsSheet(load: {
-                guard let lease = chat.writer.lease else { throw OrbitFailure(message: "请先接手这段对话。") }
+                guard let lease = chat.writer.lease else { throw OrbitFailure(message: "对话状态已变化，请重新打开插件。") }
                 return try await chat.core.request(chat.base + "plugins", ["lease": lease])
             }, select: { reference in
                 if !chat.draft.isEmpty && chat.draft.last?.isWhitespace == false { chat.draft += " " }
@@ -1244,23 +1354,23 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(alignment: pane.isSidebar ? .center : .leading, spacing: 2) {
-                    Text(conversation.title).font(.headline).lineLimit(1)
+                    let id = VisitID(host: chat.core.record.originKey, item: conversation.id)
+                    Text(recentHistory.conversationTitle(for: id, fallback: conversation.title))
+                        .font(.headline).lineLimit(1)
                     Text(context).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }.accessibilityElement(children: .combine)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if chat.writer.lease != nil || !chat.history.isEmpty {
+                if chat.canOpenSettings || !chat.history.isEmpty {
                     Menu {
-                        if chat.writer.lease != nil {
-                            Button("会话设置", systemImage: "slider.horizontal.3") { optionsOrigin = .toolbar }
+                        if chat.canOpenSettings {
+                            Button("会话设置", systemImage: "slider.horizontal.3") {
+                                chat.openControls { optionsOrigin = .toolbar }
+                            }
                         }
                         Button("重新显示消息", systemImage: "arrow.clockwise") {
                             composing = false
                             transcriptGeneration += 1
-                        }
-                        if chat.writer.lease != nil {
-                            Button("交还电脑", systemImage: "desktopcomputer") { Task { await chat.perform("release") } }
-                                .disabled(chat.action || chat.writer.state != "ready")
                         }
                     } label: { Image(systemName: "ellipsis").frame(minWidth: 32) }
                     .hoverEffect(.highlight)
@@ -1272,13 +1382,13 @@ struct ChatView: View {
             }
         }
         .task(id: "\(phase == .active)-\(createAttempt)") {
-            guard phase == .active else { taking = false; return }
+            guard phase == .active else { return }
             if let creationFields {
                 creationError = nil
                 do {
-                    let row: Conversation = try await chat.core.request("v1/projects/\(projectID)/sessions", creationFields)
+                    let row = try await chat.createSession(projectID: projectID, fields: creationFields)
                     try Task.checkCancellation()
-                    let connected = Chat(core: chat.core, id: row.id)
+                    let connected = Chat(core: chat.core, id: row.id, created: true)
                     let recovering = recoveryCreation == nil ? nil : chat
                     if let recovering {
                         await recovering.copyDraft(to: connected)
@@ -1288,8 +1398,7 @@ struct ChatView: View {
                     } else {
                         connected.draft = chat.draft
                     }
-                    chat = connected
-                    created(row)
+                    created(row, connected)
                     if let recovering, recovering.base != connected.base { recovering.finishDraftTransfer() }
                 } catch {
                     if !Task.isCancelled { creationError = error.localizedDescription }
@@ -1302,9 +1411,8 @@ struct ChatView: View {
         .task(id: "\(chat.base)-\(phase == .active)-\(creationFields == nil)-\(chat.core.refreshGeneration)") {
             if phase == .active, creationFields == nil { await chat.follow() }
         }
-        .task(id: taking) { if taking { await chat.takeover(); taking = false } }
-        .task(id: "\(chat.writer.lease ?? "")-\(phase == .active)-\(chat.core.modern)-\(chat.core.refreshGeneration)-\(chat.settingsGeneration)") {
-            if phase == .active, chat.core.modern, let lease = chat.writer.lease { await chat.stream(lease: lease) }
+        .task(id: "\(chat.writer.lease ?? "")-\(chat.openingWriter)-\(phase == .active)-\(chat.core.modern)-\(chat.core.refreshGeneration)-\(chat.settingsGeneration)") {
+            if phase == .active, !chat.openingWriter, chat.core.modern, let lease = chat.writer.lease { await chat.stream(lease: lease) }
         }
         .alert("在当前项目新建会话？", isPresented: $confirmRecovery) {
             Button("新建会话") {
@@ -1482,7 +1590,7 @@ struct ChatView: View {
 
     private var chatControls: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let note = chat.streamError ?? chat.syncError ?? chat.notice {
+            if let note = chat.streamError ?? chat.syncError ?? (chat.writer.state == "occupied" ? "其他设备正在使用此对话，暂时无法发送" : chat.notice) {
                 HStack {
                     Text(note).font(.footnote).foregroundStyle(.secondary)
                     if chat.syncDisconnected || chat.streamDisconnected {
@@ -1517,17 +1625,12 @@ struct ChatView: View {
                             .disabled(chat.action || chat.loadingAttachment || chat.core.hostInfo["mode"] != "prompt")
                     }.frame(minHeight: 44)
                 }
-            case "available":
-                Button { taking.toggle() } label: {
-                    Label(taking ? (chat.waiting ? "等待电脑释放 · 取消" : "正在接手 · 取消") : "接着问", systemImage: taking ? "clock" : "arrow.turn.down.right")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-            case "loading" where !openedFromCreate, "opening" where !openedFromCreate:
+            case "loading" where !openedFromCreate:
                 if chat.syncError == nil { ProgressView("正在同步会话") }
-            case "loading", "opening", "ready", "busy":
+            case "loading", "opening", "ready", "busy", "available", "occupied":
                 if let creationError {
                     Button(creationError + " · 重试") { createAttempt += 1 }
-                } else if chat.writer.lease == nil && openedFromCreate {
+                } else if chat.writer.state == "loading" && openedFromCreate {
                     Text(creationFields == nil ? "正在同步会话" : "正在创建会话").font(.footnote).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 0) {
@@ -1538,7 +1641,7 @@ struct ChatView: View {
                             Text(verbatim: pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text)
                                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                             Button("重试同一条") { chat.retry(pending.requestId) }
-                                .disabled(chat.writer.lease == nil || (!chat.core.chatDelivery && chat.writer.state != "ready"))
+                                .disabled(!chat.writer.allowsSubmission(chatDelivery: chat.core.chatDelivery))
                             if chat.rejected {
                                 Button("移除", role: .destructive) { chat.discardRejected(pending.requestId) }
                             }
@@ -1550,7 +1653,6 @@ struct ChatView: View {
                 }
                 .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
             case "readOnly": Label("只读 · 请在管理端的「设备与授权」检查权限", systemImage: "eye").font(.footnote)
-            case "occupied": Text("其他设备正在提问，仍可跟读").font(.footnote)
             default: ProgressView(chat.writer.state == "loading" ? "正在同步会话" : "正在连接会话")
             }
         }
@@ -1591,12 +1693,13 @@ struct ChatView: View {
 
     private func attachments(bounds: CGRect, size: CGSize) -> some View {
         @Bindable var chat = chat
+        let loadTools = chat.canLoadCodexTools
         return ChatAttachmentPicker(bounds: bounds, size: size, limit: chat.core.multiImage ? 9 : 1,
                                     allowFiles: chat.core.chatFiles, isOpen: $showAttachments, images: $chat.images,
                                     files: $chat.files, notice: $chat.notice, loading: $chat.loadingAttachment,
-                                    planMode: chat.live?.planMode, canChangePlan: canChangePlan,
-                                    togglePlan: togglePlan, choosePlugin: chat.live?.canListPlugins == true ? { showPlugins = true } : nil,
-                                    pursueGoal: chat.live?.canSetGoal == true ? {
+                                    planMode: loadTools ? false : chat.live?.planMode, canChangePlan: canChangePlan,
+                                    togglePlan: togglePlan, choosePlugin: loadTools || chat.live?.canListPlugins == true ? choosePlugin : nil,
+                                    pursueGoal: loadTools || chat.live?.canSetGoal == true ? {
             guard !chat.hasAttachments else { chat.notice = "请先移除附件，目标只支持文字。"; return }
             if chat.draft.split(whereSeparator: \.isWhitespace).first != "/goal" {
                 chat.draft = "/goal " + chat.draft
@@ -1605,13 +1708,25 @@ struct ChatView: View {
         } : nil)
     }
 
+    private func choosePlugin() {
+        chat.openControls {
+            guard chat.live?.canListPlugins == true else { chat.notice = "当前对话不支持插件。"; return }
+            showPlugins = true
+        }
+    }
+
     private var canChangePlan: Bool {
-        !chat.action && chat.writer.state == "ready" && (chat.writer.outbox ?? []).isEmpty
+        !chat.action && (chat.canLoadCodexTools || chat.writer.state == "ready") && (chat.writer.outbox ?? []).isEmpty
     }
 
     private func togglePlan() {
-        guard let enabled = chat.live?.planMode, canChangePlan else { return }
-        Task { await chat.perform("config", body: ["configId": "collaboration_mode", "value": enabled ? "default" : "plan"]) }
+        guard canChangePlan else { return }
+        let turnOn = chat.live?.planMode != true
+        chat.openControls {
+            guard let current = chat.live?.planMode else { chat.notice = "当前对话不支持方案模式。"; return }
+            guard current != turnOn else { return }
+            Task { await chat.perform("config", body: ["configId": "collaboration_mode", "value": turnOn ? "plan" : "default"]) }
+        }
     }
 
     private var sendHint: String? {
@@ -1686,9 +1801,12 @@ struct ChatView: View {
                     .accessibilityLabel("添加附件").accessibilityIdentifier("添加图片")
                     .disabled(chat.loadingAttachment || chat.editingQueueID != nil)
                 }
-                if model != nil || effort != nil {
-                    Button { optionsOrigin = .model } label: {
+                if model != nil || effort != nil || (chat.canOpenSettings && chat.core.modern) {
+                    Button { chat.openControls { optionsOrigin = .model } } label: {
                         HStack(spacing: 4) {
+                            if model == nil && effort == nil {
+                                Text("会话设置").foregroundStyle(.secondary)
+                            }
                             if let model { Text(model).fontWeight(.medium) }
                             if let effort { Text(effort).foregroundStyle(.secondary) }
                         }
@@ -1746,9 +1864,12 @@ struct ChatView: View {
                     .accessibilityLabel("调整速度")
                     .accessibilityValue(speed.currentName)
                 }
-                if chat.writer.lease != nil {
+                if chat.canOpenSettings {
                     let modeName = options.first(where: { $0.id == "mode" })?.currentName
-                    Button { composing = false; showApprovalSettings = true } label: {
+                    Button {
+                        composing = false
+                        chat.openControls { showApprovalSettings = true }
+                    } label: {
                         Image(systemName: "exclamationmark.shield")
                             .font(.title3.weight(.medium))
                             .foregroundStyle(colorScheme == .dark ? Color(red: 1, green: 0.62, blue: 0.42) : chatAccent)
@@ -1771,7 +1892,7 @@ struct ChatView: View {
                     }
                 } label: {
                     Group {
-                        if chat.sending || chat.restoringSettings {
+                        if chat.sending || chat.restoringSettings || chat.openingWriter {
                             ProgressView().controlSize(.small).tint(chatAccent)
                         } else {
                             Image(systemName: stopTurn == nil ? "arrow.up" : "stop.fill")

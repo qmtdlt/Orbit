@@ -108,7 +108,8 @@ private struct OrbitHome: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tab = HomeTab.devices
     @State private var devicePath: [DeviceDestination] = []
-    @State private var activeConversation: ConversationLink?
+    @State private var activeChat: (link: ConversationLink, chat: Chat)?
+    private var activeConversation: ConversationLink? { activeChat?.link }
     @State private var pairing = false
     @State private var sidebarCollapsed = false
     @State private var settingsPresented = false
@@ -375,14 +376,15 @@ private struct OrbitHome: View {
 
             NavigationStack {
                 Group {
-                    if let link = activeConversation,
-                       let core = store.devices.first(where: { $0.id == link.deviceID }) {
-                        ChatView(core: core, conversation: link.conversation, project: link.project, host: core.name,
-                                 creationFields: link.creationFields) { row in
-                            guard activeConversation?.id == link.id else { return }
+                    if let current = activeChat {
+                        let link = current.link
+                        let core = current.chat.core
+                        ChatView(chat: current.chat, conversation: link.conversation, project: link.project, host: core.name,
+                                 creationFields: link.creationFields) { row, connected in
+                            guard activeChat?.chat === current.chat else { connected.close(); return }
                             var resolved = ConversationLink(core: core, project: link.project, conversation: row)
                             resolved.routeID = link.navigationID
-                            activeConversation = resolved
+                            activeChat = (resolved, connected)
                             Task { await core.rememberCreated(row, project: link.project) }
                         }
                         .id(link.navigationID)
@@ -500,7 +502,8 @@ private struct OrbitHome: View {
     }
 
     private func clearConversation() {
-        activeConversation = nil
+        activeChat?.chat.close()
+        activeChat = nil
         if usesSidebar {
             sidebarCollapsed = false
             tab = .devices
@@ -508,8 +511,10 @@ private struct OrbitHome: View {
     }
 
     private func openConversation(_ link: ConversationLink) {
-        if !usesSidebar || activeConversation?.id != link.id {
-            activeConversation = link
+        if activeConversation?.id != link.id {
+            guard let core = store.devices.first(where: { $0.id == link.deviceID }) else { return }
+            activeChat?.chat.close()
+            activeChat = (link, Chat(core: core, id: link.conversation.id))
         }
         settingsPresented = false
         tab = .conversations

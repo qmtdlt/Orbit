@@ -44,6 +44,9 @@ func TestTurnStatusAcrossReplayAndFastTurns(t *testing.T) {
 	}
 
 	w.live.event("user_message_chunk", "", "first", nil)
+	if !w.Busy() {
+		t.Fatal("writer reported idle between insertion and the running update")
+	}
 	state("running")
 	w.live.event("user_message", "", "steer", nil)
 	state("running")
@@ -55,6 +58,9 @@ func TestTurnStatusAcrossReplayAndFastTurns(t *testing.T) {
 	w.live.tool("unfinished", "Run", "in_progress", "execute")
 	state("idle")
 	done, _ := w.Snapshot()
+	if w.Busy() {
+		t.Fatal("finished prompt still blocks release")
+	}
 	if done.ActiveTurn != 0 || done.TurnID != running.TurnID || done.Outcome != "completed" || done.ElapsedMS == nil || *done.ElapsedMS < 0 {
 		t.Fatalf("completion lost: %+v", done)
 	}

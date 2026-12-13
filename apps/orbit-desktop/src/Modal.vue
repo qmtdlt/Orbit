@@ -19,6 +19,7 @@ onMounted(() => {
           <span class="cut">{{ title }}</span>
           <span v-if="badge" class="modal-badge">{{ badge }}</span>
         </span>
+        <slot name="tools" />
         <button class="icon modal-close" title="关闭" :disabled="busy" @click="emit('close')"><IconX /></button>
       </h2>
       <slot />

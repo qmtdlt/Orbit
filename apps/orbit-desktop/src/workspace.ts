@@ -237,6 +237,39 @@ export function closeChat(key: string) {
   tabs.value.splice(i, 1)
   if (selection.value === key) selection.value = tabs.value[Math.min(i, tabs.value.length - 1)]?.key || ''
 }
+
+// A quick reopen must not send with the lease the old editor is about to release.
+const closingChats = new Map<string, Promise<void>>()
+export function closingChat(key: string) {
+  return closingChats.get(key)
+}
+export async function finishClosingChats() {
+  if (closingChats.size) await Promise.race([Promise.all(closingChats.values()), wait(1500)])
+}
+export function releaseClosedChat(host: Host, id: string, pendingLease?: () => Promise<string | undefined>) {
+  const key = host.id + '/' + id
+  if (!id || host.revoked || closingChats.has(key)) return
+  const path = 'sessions/' + id + '/'
+  async function release() {
+    let lease = await pendingLease?.()
+    if (host.revoked) return
+    if (!lease) {
+      // Creation returns only the session ID. Read our lease without requesting a new one.
+      const batch = await api<{ writer: { lease?: string } }>(host, path + 'updates', { cursor: '' })
+      lease = batch.writer.lease
+    }
+    if (lease) {
+      const whenIdle = host.info.releaseWhenIdle === '1' ? true : undefined
+      await api(host, path + 'release', { lease, whenIdle })
+    }
+  }
+  const job = release()
+    .catch(() => {
+      // An offline or older Core will expire the idle writer itself.
+    })
+    .finally(() => closingChats.delete(key))
+  closingChats.set(key, job)
+}
 const creations = new Map<string, string>()
 export function newChat({ host, project }: Place) {
   const key = host.id + '/new/' + project.id
@@ -279,6 +312,8 @@ async function createSession(tab: Tab) {
   if (creations.get(key) === requestId) creations.delete(key)
   if (!hosts.value.includes(host)) return
   const open = tabs.value.includes(tab)
+  if (!open && !tabs.value.some((t) => t.key === key || t.key === host.id + '/' + session.id))
+    releaseClosedChat(host, session.id)
   if (!open && !host.projects.some((p) => p.id === project.id)) return
   if (!host.sessions.some((s) => s.id === session.id)) host.sessions = [session, ...host.sessions]
   if (open) {
@@ -386,6 +421,8 @@ export async function removeHost(h: Host) {
   for (const t of [...tabs.value]) if (t.host.id === h.id) closeChat(t.key)
   closeShell(h.id)
   hosts.value = hosts.value.filter((v) => v.id !== h.id)
+  visits.pins = visits.pins.filter((key) => !key.startsWith(h.id + '/'))
+  persistVisits()
   persist()
   for (const a of ['Codex', 'Antigravity']) localStorage.removeItem('orbit.engine.' + h.id + '.' + a)
   for (const k of Object.keys(indicators)) if (k.startsWith(h.id + '/')) delete indicators[k]
@@ -394,8 +431,6 @@ export async function removeHost(h: Host) {
 export const indicators = reactive<Record<string, 'busy' | 'unread' | 'pending'>>(
   JSON.parse(localStorage.orbitIndicators || '{}'),
 )
-const activityLabels = { busy: '进行中', pending: '待确认', unread: '● 未读' }
-export const activityLabel = (t: Tab) => activityLabels[indicators[t.key]]
 export const supportsArchive = (t: Tab) =>
   !!t.session.id && agent(t.project) === 'Codex' && t.host.info.archiveCodexSession === '1'
 export function archiveBlockReason(t: Tab) {
@@ -404,9 +439,12 @@ export function archiveBlockReason(t: Tab) {
   return ''
 }
 watch(indicators, (v) => (localStorage.orbitIndicators = JSON.stringify(v)))
-const visits = reactive<{ projects: string[]; chats: string[] }>(
-  JSON.parse(localStorage.orbitVisits || '{"projects":[],"chats":[]}'),
-)
+const visits = reactive<{ projects: string[]; chats: string[]; pins: string[] }>({
+  projects: [],
+  chats: [],
+  pins: [],
+  ...JSON.parse(localStorage.orbitVisits || '{}'),
+})
 function bump(list: string[], id: string) {
   const i = list.indexOf(id)
   if (i >= 0) list.splice(i, 1)
@@ -416,7 +454,14 @@ function bump(list: string[], id: string) {
 const placeKey = (p: Place) => [p.host.id, agent(p.project), p.project.id].join('/')
 function persistVisits() {
   const chats = visits.chats.filter((key) => !key.includes('/new/'))
-  localStorage.orbitVisits = JSON.stringify({ projects: visits.projects, chats })
+  localStorage.orbitVisits = JSON.stringify({ projects: visits.projects, chats, pins: visits.pins })
+}
+export const isPinned = (t: Tab) => visits.pins.includes(t.key)
+export function setPinned(t: Tab, pinned: boolean) {
+  if (!t.session.id || isPinned(t) === pinned) return
+  if (pinned) visits.pins.unshift(t.key)
+  else visits.pins = visits.pins.filter((key) => key !== t.key)
+  persistVisits()
 }
 export function visit(p: Place) {
   bump(visits.projects, placeKey(p))
@@ -451,8 +496,13 @@ export function orderedProjects(order: string[]) {
 }
 export const places = computed(() => orderedProjects(visits.projects))
 const chatOrder = computed(() => inVisitOrder(visits.chats, conversations.value, (t) => t.key))
-export const recentChats = computed(() => chatOrder.value.visited.slice(0, 5))
 export const orderedChats = computed(() => [
   ...chatOrder.value.visited,
   ...chatOrder.value.remaining.values(),
 ])
+export const quickResume = computed(() => {
+  const chats = orderedChats.value
+  if (!visits.pins.length) return chats.slice(0, 3)
+  const { visited: pinned, remaining } = inVisitOrder(visits.pins, chats, (t) => t.key)
+  return [...pinned, ...Array.from(remaining.values()).slice(0, 3)]
+})

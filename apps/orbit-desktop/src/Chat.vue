@@ -33,6 +33,9 @@ const name = agent(project)
 const {
   path,
   preparing,
+  externalBusy,
+  prepareTools,
+  editingId,
   delivery,
   suggestion,
   queueOnly,
@@ -166,9 +169,9 @@ const status = computed(
     ({
       loading: tab.creation ? '' : '同步中…',
       readOnly: '只读',
-      occupied: '其他设备正在使用',
-      available: '发送时自动接手',
-      opening: '正在接手…',
+      occupied: '其他设备正在使用，暂时无法发送',
+      available: externalBusy.value ? '电脑上的其他应用正在使用，请稍后重试' : '',
+      opening: '正在连接…',
       busy: '处理中',
       ready: '',
     })[writer.value.state] || '',
@@ -181,7 +184,34 @@ const engineOptions = computed<SessionOption[]>((previous) => {
 })
 const approvalMode = computed(() => engineOptions.value.find((o) => o.configId === 'mode'))
 const settingsLocked = computed(
-  () => !live.value || !['ready', 'busy'].includes(writer.value.state) || working.value || configuring.value,
+  () =>
+    !live.value ||
+    !['ready', 'busy'].includes(writer.value.state) ||
+    preparing.value ||
+    working.value ||
+    configuring.value,
+)
+const canLoadTools = computed(() => writer.value.state === 'available')
+const loadingTools = computed(() => preparing.value || working.value || !!error.value)
+const modelPicker = ref<InstanceType<typeof ModelPicker>>()
+const approvalPicker = ref<InstanceType<typeof ApprovalPicker>>()
+let requestedPicker: 'model' | 'approval' | undefined
+function loadPicker(which: 'model' | 'approval') {
+  requestedPicker = which
+  prepareTools()
+}
+watch(
+  [preparing, () => props.visible, error, streamError],
+  ([pending, shown, failed, streamFailed]) => {
+    if (!shown || failed || streamFailed) requestedPicker = undefined
+    if (pending || !requestedPicker) return
+    const picker = requestedPicker === 'model' ? modelPicker.value : approvalPicker.value
+    requestedPicker = undefined
+    if (!live.value) return
+    if (picker) picker.open()
+    else notify('当前助手不支持此设置')
+  },
+  { flush: 'post' },
 )
 const assistantText = computed(() => messages.value.filter((m) => m.role === 'assistant').at(-1)?.text || '')
 const preview = computed(() => {
@@ -459,6 +489,10 @@ onBeforeUnmount(() => {
           <span class="grow">{{ error || streamError }}</span
           ><button @click="refresh">重新同步</button>
         </div>
+        <div v-else-if="editingId && canLoadTools" class="row alert">
+          <span class="grow">上次编辑未确认，请先核对排队消息。</span>
+          <button :disabled="loadingTools" @click="prepareTools">核对队列</button>
+        </div>
         <div v-for="p in approvals" :key="p.id" class="approval">
           <strong>{{ p.title }}</strong>
           <pre v-if="p.detail">{{ p.detail }}</pre>
@@ -522,8 +556,11 @@ onBeforeUnmount(() => {
             :can-list-plugins="live?.canListPlugins"
             :can-set-goal="live?.canSetGoal"
             :plan-mode="live?.planMode"
-            :plan-locked="running || writer.state !== 'ready'"
+            :plan-locked="running || settingsLocked || writer.state !== 'ready'"
+            :can-load-tools="name === 'Codex' && canLoadTools"
+            :loading-tools="loadingTools"
             :disabled="draftLocked"
+            @tools="prepareTools"
             @files="picker?.click()"
             @goal="goal"
             @plan="togglePlan"
@@ -532,6 +569,7 @@ onBeforeUnmount(() => {
           />
           <ApprovalPicker
             v-if="visible && approvalMode"
+            ref="approvalPicker"
             :agent="name"
             :mode="approvalMode"
             :current="nextSettings.mode || approvalMode.currentValue"
@@ -539,16 +577,26 @@ onBeforeUnmount(() => {
             @select="selectSetting('mode', $event)"
           />
           <button
-            v-if="writer.state === 'available'"
-            class="inline"
-            @click="action('takeover')"
-            :disabled="working"
+            v-else-if="canLoadTools"
+            class="picker-trigger"
+            :disabled="loadingTools"
+            @click="loadPicker('approval')"
           >
-            接手会话
+            操作批准
           </button>
           <div class="row send-tools">
+            <button
+              v-if="canLoadTools"
+              class="picker-trigger"
+              title="模型与思考程度"
+              :disabled="loadingTools"
+              @click="loadPicker('model')"
+            >
+              模型
+            </button>
             <ModelPicker
-              v-if="visible"
+              v-else-if="visible"
+              ref="modelPicker"
               :options="engineOptions"
               :pending="nextSettings"
               :disabled="settingsLocked"
@@ -588,7 +636,7 @@ onBeforeUnmount(() => {
       <div class="row footline">
         <span class="dot" :class="{ offline: !!error }"></span
         ><span class="cut">{{ host.name }} · {{ host.route || '连接中' }}</span>
-        <span class="grow cut">{{
+        <span class="grow cut" role="status">{{
           recording
             ? '录音中，再点一次转写'
             : converting
@@ -597,13 +645,6 @@ onBeforeUnmount(() => {
                 ? ''
                 : progress || sendHint || (running ? '处理中' : status)
         }}</span>
-        <button
-          v-if="writer.state === 'ready' && !running && !preparing"
-          :disabled="working"
-          @click="action('release')"
-        >
-          交还电脑
-        </button>
       </div>
     </div>
   </section>

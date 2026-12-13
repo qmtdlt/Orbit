@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Orbit 手机会话接续
-  version: 1.5.0
+  version: 1.6.0
 security:
   - device: []
 paths:
@@ -43,6 +43,7 @@ paths:
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
                   outboxFile: {const: '1', description: 支持取回待发送消息中的原文件}
+                  releaseWhenIdle: {const: '1', description: 支持关闭对话时请求空闲后自动释放写入权}
         default: {$ref: '#/components/responses/Error'}
   /v1/usage/{provider}:
     parameters:
@@ -349,7 +350,7 @@ paths:
     parameters:
       - {$ref: '#/components/parameters/session'}
     post:
-      description: 用已获电脑发送授权的设备接手原会话。同一设备重复接手返回已有状态。
+      description: 在首次发送或使用会话设置等操作时申请写入权。单纯阅读和编辑草稿无需调用。同一设备再次申请返回已有状态。
       requestBody:
         required: true
         content:
@@ -501,6 +502,7 @@ paths:
     parameters:
       - {$ref: '#/components/parameters/session'}
     post:
+      description: 关闭对话时释放本机的写入权。正在处理任务且未指定 whenIdle 时返回 409。旧版 Core 只接受 lease。
       requestBody:
         required: true
         content:
@@ -511,9 +513,10 @@ paths:
               required: [lease]
               properties:
                 lease: {type: string}
+                whenIdle: {type: boolean, default: false, description: 仅当主机声明 releaseWhenIdle 时可传。为 true 时等待正在提交的消息、回复、审批及可执行队列完成后释放。失败队列保留供原设备核对。}
       responses:
         '200':
-          description: 写入适配器已退出
+          description: 已释放，或已接受空闲后自动释放的请求。重复跟读不会撤销此请求。
           content:
             application/json:
               schema: {type: boolean, const: true}
@@ -773,4 +776,4 @@ components:
             required: [error]
             properties:
               error: {type: string}
-              code: {type: string, description: 接手时 Codex 仍持有会话会返回 thread_active_writer，可稍后重试。session_unlisted 表示目录暂未列出会话，客户端应保留历史。session_missing 表示助手已确认会话被移除或归档。}
+              code: {type: string, description: session_occupied 表示另一台 Orbit 设备占用，thread_active_writer 表示外部 Codex 仍持有会话。保留草稿并允许稍后重试。session_unlisted 表示目录暂未列出会话，客户端应保留历史。session_missing 表示助手已确认会话被移除或归档。}

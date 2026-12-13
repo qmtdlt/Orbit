@@ -131,7 +131,10 @@ func (w *Writer) listen() {
 func (w *Writer) Busy() bool {
 	w.live.mu.Lock()
 	defer w.live.mu.Unlock()
-	return w.live.running
+	// A local command can be acknowledged after its user_message but
+	// before running. Do not close the adapter or start a queued turn in
+	// that gap. A retained idempotent receipt alone has no user_message.
+	return w.live.running || (w.live.promptMessageID != "" && w.live.phase != "idle")
 }
 func (w *Writer) Done() <-chan struct{} { return w.done }
 func (w *Writer) Close()                { w.client.Close() }

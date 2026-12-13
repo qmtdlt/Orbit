@@ -520,11 +520,9 @@ button.icon.mini.device-gear {
   flex: none;
 }
 .mini-agent {
-  width: 13px;
-  height: 13px;
-  border-radius: 3px;
+  width: 24px;
+  height: 24px;
   object-fit: contain;
-  opacity: 0.94;
   flex: none;
 }
 #top .term {
@@ -877,6 +875,10 @@ button.send:disabled {
   align-items: center;
   text-align: center;
 }
+.empty.start {
+  min-height: 0;
+  overflow-y: auto;
+}
 .start-hero {
   width: 100%;
 }
@@ -984,7 +986,7 @@ button.send:disabled {
   font-size: 13px;
   color: var(--text);
 }
-.start-recent-title {
+.start-recent-item .grow {
   font-weight: 480;
 }
 .start-recent-place {

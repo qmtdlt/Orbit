@@ -1,0 +1,54 @@
+# Orbit Android
+
+在 Android Studio 打开 [apps/orbit-mobile/android](../../apps/orbit-mobile/android)，选择 `app` 模块和一台 Android 10 以上的手机或平板。应用名称为 **Orbit**，包名为 `com.qmtdlt.orbit`。首次使用需要从电脑管理页发起一次配对，也可以接受现有工作空间的设备邀请。
+
+## 打开工程
+
+- 选择 JDK 17 作为 Gradle JDK，安装 Android SDK Platform 35。工程已带 Gradle 8.9 Wrapper，使用 Android Gradle Plugin 8.7.3 和 Kotlin 2.0.21。
+- Android Studio 完成同步后，用 **Run** 安装调试版。最低 API 为 29，目标 API 为 35。手机无需配置 OpenAI 密钥。
+- 在命令行手动构建和运行本地单元测试时，可在仓库根目录使用以下命令。调试包生成在 `apps/orbit-mobile/android/app/build/outputs/apk/debug/app-debug.apk`。
+
+```sh
+cd apps/orbit-mobile/android
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest
+```
+
+## 第一次连接
+
+1. 让手机和运行 Orbit Core 的电脑连入同一个 Tailscale 网络。在电脑的 Orbit 管理页生成配对邀请。
+2. 打开手机的「设备管理」，点右上角加号或「添加第一台设备」。在「添加设备」里点「扫描二维码」，也可以粘贴完整的 HTTPS 配对链接后点「申请配对」。
+3. 核对两端确认码，按需在电脑上授予权限并点「确认配对」。设备卡片会显示电脑名称、当前连接方式和这台电脑提供的助手。
+4. 在「设置」→「通讯方式」里配置每台电脑。通常保留「智能选择」。手机与电脑在同一子网时优先局域网，外出使用 5G 时通过 Tailscale。「仅局域网」和「仅 Tailscale」也约束 SSH 和后台通知查询，指定路径不可用时不会切换到另一条。
+
+配对后的设备身份与局域网 IP 分开保存。首次 SSH 连接时，在电脑上核对主机指纹，确认后再用密码登录。修改指纹前应先核实电脑端变更。
+
+## 开发入口
+
+[逐函数对照表](orbit-android-functions.md) 按 iOS 源文件分组。左右两列指向具体行号，覆盖 Swift 显式函数、手写初始化方法和 SwiftUI 的 `body`。行号变化后在仓库根目录运行 `python3 apps/orbit-mobile/android/tools/function_map.py` 即可更新。
+
+| 场景 | Android 源码 | 关键行为 |
+| --- | --- | --- |
+| 首页、最近记录、项目 | [OrbitApp.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/OrbitApp.kt) · [Devices.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Devices.kt) · [Library.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Library.kt) | 手机三个标签。窗口宽度达到 600 dp 时使用抽屉侧栏，达到 960 dp 时改为常驻双栏。支持置顶、改名、拖动设备和按助手去重。 |
+| 连接和数据 | [Connection.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Connection.kt) · [ConnectionRouting.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ConnectionRouting.kt) · [Vault.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Vault.kt) | Android NSD 发现地址，局域网校验配对得到的公钥。读请求有重连预算，写请求不会因网络切换而自动重放。Android Keystore 保护加密文件所用的密钥。 |
+| 对话、排队和恢复 | [Chat.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Chat.kt) · [ChatView.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatView.kt) · [ChatTurn.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatTurn.kt) | 保留会话写入权、历史游标、回复增量、权限请求和未确认的消息。默认「立刻发送」，长按发送键可选择另一种方式。可用操作随 Core 能力和会话状态变化。 |
+| 附件和预览 | [ChatAttachments.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatAttachments.kt) · [ChatImages.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatImages.kt) · [HTMLPreview.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/HTMLPreview.kt) | 系统相机、照片、文档、剪贴板、最近截图。重新编辑排队消息时验证附件摘要。项目 HTML 在独立 WebView 中离线预览。 |
+| 语音、插件和快捷提示词 | [ChatDictation.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatDictation.kt) · [ReplyReader.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ReplyReader.kt) · [ChatPlugins.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatPlugins.kt) · [QuickPrompts.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/QuickPrompts.kt) | 点按录音，停止后转成草稿，也可选择转写后发送。支持朗读新回复、筛选和试听音色。输入区加号提供电脑支持的插件、方案模式和追求目标。 |
+| 授权和用量 | [Workspace.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Workspace.kt) · [WorkspaceLink.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/WorkspaceLink.kt) · [UsageSettingsView.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/UsageSettingsView.kt) | 管理设备邀请、加密回执、逐电脑权限、名称和顺序同步。重置额度须在用户确认后才会提交。 |
+| SSH | [SSHTerminal.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/SSHTerminal.kt) · [SSHTransport.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/SSHTransport.kt) | JSch 负责 SSH，随包的 xterm.js 负责交互式终端。仅本地终端网页拥有输入输出桥接权限。 |
+
+## 与 iOS 的差异
+
+- **任务完成通知**。目前 Core 的远程推送通道为 APNs。Android 的 [CompletionNotifications.kt](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/CompletionNotifications.kt) 只跟踪本机已观察到的进行中任务，退到后台后由 WorkManager 查询电脑。系统省电、强制停止应用、网络中断或电脑休眠都可能导致通知延迟或缺失。未接入 FCM。默认隐藏详情。
+- **语音**。优先复用已配对 Core 的转写和朗读接口。[转写配置](orbit-voice-transcription.md) 在电脑端完成。录音的本机识别需要 Android 13 以上且系统识别服务支持音频输入与中文离线识别。系统朗读使用这台 Android 设备的语音引擎。
+- **界面和权限**。设备图标、插件资源和标签栏图形沿用 iOS 设计。字体、权限弹窗、文件选择器、键盘、菜单及部分图标使用 Android 实现。普通选图支持系统选择器。「最近截图」另需媒体读取权限，只查找最近两分钟内、当前设备允许读取的截图。
+- **窗口及键盘**。平板可用 Ctrl 或 Meta 配合逗号打开设置、配合反斜杠切换侧栏。Ctrl/Meta + W 关闭对话，输入框内 Ctrl/Meta + Enter 发送。
+
+## 建议的真机核对顺序
+
+1. 同一台电脑、同一项目、同一条对话分别在两端打开。先对照浅色和深色下的设备卡、最近对话、项目行和空白输入框，再打开键盘、附件菜单和权限卡片。平板再核对竖屏、横屏和分屏。
+2. 用测试会话检查流式回复、上滑暂停跟随、回到最新消息、长按切换发送方式、编辑排队附件和断线重连。确认重连后没有重复提交，已完成的回复没有重复朗读。
+3. 分别检查同一 Wi-Fi、5G 加 Tailscale 和两种固定通讯方式。核对手机显示的实际路径、SSH 首次指纹确认、前后台切换以及通知点回原会话。
+4. 需要时再用独立测试设备核对工作空间邀请、权限变更和离线重命名。验证「用量与限额」界面时可停在确认前，避免消耗可用重置次数。
+
+[本地测试源码](../../apps/orbit-mobile/android/app/src/test/java/com/qmtdlt/orbit) 覆盖连接策略、读写重试边界、邀请加密、工具进度、队列、流式回复、最近记录和语音分段。源码对照与静态检查不能替代 Gradle 构建、单元测试或真机验证。

@@ -44,7 +44,7 @@ IFS= read -rs 'OPENAI_API_KEY?OpenAI API Key: ' && export OPENAI_API_KEY
 ## 3. 在 iPhone 或 iPad 上试一次
 
 1. 查看电脑的 Core 日志。出现 `Orbit Core: OpenAI transcription configured`，表示 Core 已读到 Key。
-2. 在 Orbit App 打开这台电脑的一个聊天，接手后点话筒，允许使用麦克风，说一句话，再点方块。结果会放进草稿。确认文字后可以发送。
+2. 在 Orbit App 打开这台电脑的一个聊天，点话筒，允许使用麦克风，说一句话，再点方块。结果会放进草稿。确认文字后可以发送。
 3. 在电脑日志找到这次录音对应的 `POST /v1/transcriptions`。若显示 `status=200`，这次录音已通过 OpenAI 转写成功。
 
 ## 4. 用同一个 Key 朗读回复（可选）

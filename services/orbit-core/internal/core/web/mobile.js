@@ -10,9 +10,9 @@ let follow = null;
 let hostName = "";
 let deviceId = "";
 let chatDelivery = false;
-async function api(path, data, signal) {
+async function api(path, data, signal, keepalive = false) {
   const res = await fetch(path, data === undefined ? {signal} : {
-    method: "POST", headers: {"Content-Type":"application/json", "X-Orbit-Permissions":"1"}, body: JSON.stringify(data), signal
+    method: "POST", headers: {"Content-Type":"application/json", "X-Orbit-Permissions":"1"}, body: JSON.stringify(data), signal, keepalive
   });
   const result = await res.json();
   if (!res.ok) throw Object.assign(new Error(result.error || "请求失败"), {status:res.status, code:result.code});
@@ -70,18 +70,18 @@ async function start() {
   }
 }
 
+function canSend(view) {
+  const state = view.writer?.state;
+  return !view.loadingImage && (state === "available" || state === "ready" || (state === "busy" && chatDelivery));
+}
+
 function displayWriter(view) {
   const state = view.writer?.state;
   el("writer").hidden = !state;
   if (!state) return;
-  const owned = state === "ready" || state === "busy";
   document.querySelector(".mode").textContent = hostName + (state === "readOnly" ? " · 只读" : " · 可提问");
-  el("compose").hidden = !owned;
-  el("take").hidden = owned;
-  el("take").textContent = view.waitUntil ? "取消等待" : "接着问";
-  el("take").disabled = !view.waitUntil && (view.working || state === "opening" || state === "occupied");
-  el("release").disabled = view.working || state === "busy";
-  el("send").disabled = view.working || view.loadingImage || (state === "busy" && !chatDelivery);
+  el("compose").hidden = state === "readOnly";
+  el("send").disabled = view.working || !canSend(view);
   el("steer").hidden = !chatDelivery || view.writer.serialDelivery || state !== "busy";
   el("steer").disabled = view.working || !!view.pending || view.loadingImage;
   el("media-controls").hidden = !chatDelivery;
@@ -124,109 +124,92 @@ function displayWriter(view) {
     list.append(row);
   }
   el("question").readOnly = view.working || !!view.pending;
-  el("send").textContent = view.pending ? "重试同一条" : chatDelivery && state === "busy" ? "排队发送" : "发送";
-  const hints = {opening:"正在接手…", occupied:"另一台设备正在使用这个会话。", busy:"Codex 正在回复…"};
-  el("write-note").textContent = view.waitUntil ? "等待电脑释放会话，释放后会自动打开输入框。" :
-    view.note || hints[state] || (view.pending ? "上次发送尚未确认，可以用原编号重试。" : "");
+  el("send").textContent = view.pending && !view.working ? "重试同一条" : chatDelivery && state === "busy" ? "排队发送" : "发送";
+  const hints = {
+    readOnly:"此设备只读，请在电脑上开启提问权限。",
+    opening:"正在连接会话…",
+    occupied:"其他设备正在使用此对话，暂时无法发送。"
+  };
+  el("write-note").textContent = hints[state] || view.note ||
+    (view.pending ? "上次发送尚未确认，可以用原编号重试。" : state === "busy" ? "正在回复…" : "");
 }
 
-function stopWaiting(view, note) {
-  view.waitUntil = 0;
-  view.note = note;
-}
-
-function cancelTakeover(view, note) {
-  stopWaiting(view, note);
-  view.takeRequest?.abort();
-  view.takeRequest = null;
-  displayWriter(view);
+function clearPending(view, sent) {
+  const pending = view.pending;
+  if (!pending) return;
+  const stored = JSON.parse(sessionStorage.getItem(view.storage) || "null");
+  if (stored?.requestId === pending.requestId) sessionStorage.removeItem(view.storage);
+  // The same session may have reopened while its request was in flight.
+  if (follow?.storage === view.storage && follow.pending?.requestId === pending.requestId) {
+    follow.pending = null;
+    follow.image = sent ? null : pending.image;
+    if (sent) {
+      el("question").value = "";
+      el("picture").value = "";
+    }
+    if (follow !== view && !follow.leaving) displayWriter(follow);
+  }
+  view.pending = null;
 }
 
 async function writeAction(action, extra = {}) {
   const view = follow;
-  if (!view?.writer || view.working) return;
-  if (action === "takeover" && view.writer.state === "readOnly") {
-    view.note = "请在电脑的 Orbit 设备管理页，为这台手机点「允许提问」。";
-    displayWriter(view);
-    return;
-  }
-  const body = action === "takeover" ? {} : {lease:view.writer.lease, ...extra};
+  if (!view?.writer || view.working || view.leaving) return;
+  if (action === "prompts" && (!canSend(view) || (!view.pending && !el("question").value.trim() && !view.image))) return;
+  const acquiring = action === "prompts" && view.writer.state === "available";
+  const retry = !!view.pending;
   view.working = true;
-  view.note = action === "takeover" ? "正在检查能否接手…" : "";
+  view.note = acquiring ? "正在连接会话…" : action === "prompts" ? "正在发送…" : "";
   view.revision++;
   const request = new AbortController();
-  if (action === "takeover") view.takeRequest = request;
   const timeout = setTimeout(() => request.abort(), 90000);
+  let submitted = false;
   try {
-    if (action === "prompts") {
-      if (!view.pending) {
-        const text = el("question").value.trim();
-        if (!text && !view.image) return;
-        const pending = {requestId:crypto.randomUUID(), text};
-        if (chatDelivery) pending.mode = extra.mode || "queue";
-        if (view.image) pending.image = view.image;
-        sessionStorage.setItem(view.storage, JSON.stringify(pending));
-        view.pending = pending;
-      }
-      Object.assign(body, view.pending);
+    if (action === "prompts" && !view.pending) {
+      const pending = {requestId:crypto.randomUUID(), text:el("question").value.trim()};
+      if (chatDelivery) pending.mode = extra.mode || "queue";
+      if (view.image) pending.image = view.image;
+      sessionStorage.setItem(view.storage, JSON.stringify(pending));
+      view.pending = pending;
     }
     displayWriter(view);
+    if (acquiring) {
+      view.writer = await api(view.base + "/takeover", {}, request.signal);
+      if (!view.pending) { view.note = ""; return; } // The previous attempt was acknowledged.
+      if (!view.writer.lease || !canSend(view)) throw new Error("会话尚未就绪，请稍后发送。");
+      view.note = "正在发送…";
+      if (view === follow && !view.leaving) displayWriter(view);
+    }
+    const body = {lease:view.writer.lease, ...(action === "prompts" ? view.pending : extra)};
+    submitted = true;
     const result = await api(view.base + "/" + action, body, request.signal);
     if (action === "prompts") {
-      const stored = JSON.parse(sessionStorage.getItem(view.storage) || "null");
-      if (stored?.requestId === body.requestId) sessionStorage.removeItem(view.storage);
-      view.pending = null;
-      // The user may have reopened this same session while the receipt was in flight.
-      if (follow !== view && follow?.storage === view.storage && follow.pending?.requestId === body.requestId) {
-        follow.pending = null;
-        el("question").value = "";
-        displayWriter(follow);
-      }
-    }
-    if (view !== follow) return;
-    if (action === "takeover") {
-      if (view.takeRequest !== request) return;
-      stopWaiting(view, "");
-      view.writer = result;
-    }
-    if (action === "permission") view.writer.permissions = view.writer.permissions?.filter(p => p.id !== extra.id);
-    if (action === "release") view.writer = {state:"available"};
-    if (action === "prompts") {
-      el("question").value = "";
-      view.image = null;
-      el("picture").value = "";
+      clearPending(view, true);
       view.note = result.id ? "电脑已接收。" : "已发送。";
     }
+    if (action === "permission") view.writer.permissions = view.writer.permissions?.filter(p => p.id !== extra.id);
   } catch (err) {
-    if (view !== follow) return;
-    if (action === "takeover" && view.takeRequest !== request) return;
-    if (action === "prompts" && [400,413,429,507].includes(err.status)) {
-      view.image = view.pending?.image || view.image;
-      sessionStorage.removeItem(view.storage); view.pending = null;
-    }
-    if (action === "takeover" && err.status === 409 && err.code === "thread_active_writer") {
-      const now = Date.now();
-      if (!view.waitUntil) view.waitUntil = now + 90000;
-      view.retryAfter = now + 5000;
+    // A failed acquisition never submitted this draft. A lost prompt receipt
+    // must retain the original request ID, even if a new lease is needed.
+    if (action === "prompts" && (submitted ? [400,413,429,507].includes(err.status) : !retry)) clearPending(view, false);
+    if (err.code === "session_occupied") {
+      view.writer = {state:"occupied"};
+    } else if (err.code === "thread_active_writer") {
+      view.note = "电脑正在使用此对话，请稍后再发送。";
     } else {
-      stopWaiting(view, err.status ? err.message : "连接中断，请恢复连接后重试。");
+      view.note = err.status || err.name === "Error" ? err.message : "连接中断，请恢复连接后重试。";
     }
   } finally {
     clearTimeout(timeout);
     view.working = false;
-    if (action === "takeover") view.takeRequest = null;
     view.revision++;
-    if (view === follow) {
+    if (view.leaving) releaseWriter(view);
+    else if (view === follow) {
       displayWriter(view);
       syncFollow();
     }
   }
 }
-el("take").onclick = () => {
-  if (!follow?.waitUntil) return writeAction("takeover");
-  cancelTakeover(follow, "已取消等待，继续跟读。");
-};
-el("release").onclick = () => writeAction("release");
 el("steer").onclick = () => writeAction("prompts", {mode:"steer"});
 async function selectImage(file) {
   const view = follow;
@@ -262,12 +245,26 @@ el("compose").onsubmit = e => {e.preventDefault(); writeAction("prompts");};
 
 function pauseFollow() {
   if (!follow) return;
-  if (follow.waitUntil || follow.takeRequest) {
-    cancelTakeover(follow, "已暂停接手，点「接着问」可继续。");
-  }
   clearTimeout(follow.timer);
   if (follow.request) follow.request.abort();
   follow.request = null;
+}
+
+function releaseWriter(view) {
+  const lease = view.writer?.lease;
+  view.writer = null;
+  if (!lease) return;
+  // A dropped pagehide request still has Core's idle timeout as a fallback.
+  api(view.base + "/release", {lease, whenIdle:true}, undefined, true).catch(() => {});
+}
+
+function closeFollow() {
+  if (!follow) return;
+  pauseFollow();
+  follow.leaving = true;
+  el("writer").hidden = true;
+  // Do not let a release overtake a prompt still being submitted.
+  if (!follow.working) releaseWriter(follow);
 }
 
 function applyBatch(view, batch) {
@@ -310,7 +307,7 @@ function applyBatch(view, batch) {
 
 async function syncFollow() {
   const view = follow;
-  if (!view || view.request || document.hidden) return;
+  if (!view || view.leaving || view.request || document.hidden) return;
   clearTimeout(view.timer);
   if (!navigator.onLine) {
     show("网络已断开，联网后自动补齐。");
@@ -324,14 +321,9 @@ async function syncFollow() {
     const batch = await api(view.path, {cursor: view.cursor}, request.signal);
     if (view !== follow || view.request !== request) return;
     if (!view.working && revision === view.revision) {
-      if (view.writer?.state === "readOnly" && batch.writer?.state !== "readOnly") view.note = "";
+      if (view.writer?.state !== batch.writer?.state) view.note = "";
       view.writer = batch.writer;
-      if (view.waitUntil && view.writer?.state !== "available") stopWaiting(view, "");
-      if (view.waitUntil && Date.now() >= view.waitUntil) {
-        stopWaiting(view, "电脑仍持有会话。可以再等一轮；若要立即交接，请在持有会话的 CLI 中退出后再试。");
-      }
       displayWriter(view);
-      if (view.waitUntil && Date.now() >= view.retryAfter) writeAction("takeover");
     }
     applyBatch(view, batch);
     show("跟读中 · 自动显示电脑已保存的消息");
@@ -347,6 +339,7 @@ async function syncFollow() {
       return;
     }
     if (err.status === 404) {
+      closeFollow();
       follow = null;
       el("writer").hidden=true;
       content.replaceChildren();
@@ -375,7 +368,7 @@ function wakeFollow() {
 }
 
 async function browse() {
-  pauseFollow();
+  closeFollow();
   follow = null;
   el("writer").hidden=true;
   el("question").value=""; el("picture").value="";
@@ -413,8 +406,11 @@ el("back").onclick=()=>{const [p,s]=location.hash.slice(1).split("/");location.h
 el("retry").onclick=start;
 window.addEventListener("hashchange",()=>{if(paired)browse()});
 document.addEventListener("visibilitychange", wakeFollow);
-window.addEventListener("pagehide", pauseFollow);
-window.addEventListener("pageshow", wakeFollow);
+window.addEventListener("pagehide", closeFollow);
+window.addEventListener("pageshow", () => {
+  if (follow) follow.leaving = false;
+  wakeFollow();
+});
 window.addEventListener("online", wakeFollow);
 window.addEventListener("offline", wakeFollow);
 start();

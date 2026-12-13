@@ -40,6 +40,29 @@ func (w *timedTurnWriter) LastActivity() time.Time                              
 func (w *timedTurnWriter) PendingPermissions() []acp.Permission                 { return w.permissions }
 func (w *timedTurnWriter) ClaimPermission(string, string) (func() error, error) { panic("unused") }
 
+func TestWriterReleaseWaitsForWork(t *testing.T) {
+	client := &timedTurnWriter{}
+	for _, v := range []writeSession{
+		{operating: true}, {stopping: true}, {delivering: "submitted"}, {pendingWrites: 1},
+		{box: outbox{Items: []queuedMessage{{ID: "queued"}}}},
+	} {
+		v.client = client
+		if v.canRelease(true) || v.canRelease(false) {
+			t.Fatal("released a writer with pending work")
+		}
+	}
+	v := writeSession{client: client}
+	client.permissions = []acp.Permission{{ID: "approval"}}
+	if v.canRelease(true) || v.canRelease(false) {
+		t.Fatal("released before approval")
+	}
+	client.permissions = nil
+	v.box.Items = []queuedMessage{{ID: "retry", Failed: true}}
+	if !v.canRelease(true) || v.canRelease(false) {
+		t.Fatal("only automatic cleanup may leave the failed queue on disk")
+	}
+}
+
 func TestDeliveryExpiryExcludesActiveTurnsAndApprovalWait(t *testing.T) {
 	now := time.Now()
 	v := writeSession{client: &stubWriter{}, delivering: "message", deliverySince: now.Add(-2 * time.Minute)}
@@ -164,7 +187,10 @@ func TestMobileWriter(t *testing.T) {
 		return status.Lease
 	}
 	lease := take()
-	post(public, origin, path+"takeover", other, empty, 409)
+	occupied := post(public, origin, path+"takeover", other, empty, 409)
+	if json.Unmarshal(occupied.Body.Bytes(), &conflictBody) != nil || conflictBody.Code != "session_occupied" {
+		t.Fatal("other device conflict should be distinct from an external writer")
+	}
 	msg := map[string]string{"lease": lease, "text": "hello", "requestId": "dedup-test-123456"}
 	post(public, origin, path+"prompts", other, msg, 409)
 	ack := post(public, origin, path+"prompts", token, msg, 200)
@@ -179,10 +205,52 @@ func TestMobileWriter(t *testing.T) {
 	current.busy.Store(false)
 	post(public, origin, path+"release", token, giveBack, 200)
 	<-current.Done()
-	if take() == lease {
+	nextLease := take()
+	if nextLease == lease {
 		t.Fatal("reused released lease")
 	}
 	post(public, origin, path+"release", token, giveBack, 409)
+	deferClose := map[string]any{"lease": nextLease, "whenIdle": true}
+	post(public, origin, path+"release", other, deferClose, 409)
+	current.busy.Store(true)
+	const queued = "close-while-busy-1"
+	post(public, origin, path+"prompts", token, map[string]string{
+		"lease": nextLease, "text": "later", "mode": "queue", "requestId": queued,
+	}, 202)
+	post(public, origin, path+"release", token, deferClose, 200)
+	post(public, origin, path+"release", token, deferClose, 200)
+	post(public, origin, path+"takeover", other, empty, 409)
+	current.busy.Store(false)
+	owner, _ := s.p.device(token)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		state := s.writerState("test", owner)
+		if state.State != "busy" || state.Lease != nextLease {
+			t.Fatal("page close interrupted the queue or its final reply")
+		}
+		if state.Receipts[queued] != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("queue did not drain")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	current.busy.Store(false)
+	select {
+	case <-current.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("polling canceled deferred release")
+	}
+	freshLease := take()
+	post(public, origin, path+"release", token, deferClose, 409)
+	post(public, origin, path+"release", token, map[string]any{"lease": freshLease, "whenIdle": true}, 200)
+	select {
+	case <-current.Done():
+	default:
+		t.Fatal("idle writer was not released immediately")
+	}
+	take()
 	grant(id, false)
 	<-current.Done()
 	post(public, origin, path+"prompts", token, msg, 403)

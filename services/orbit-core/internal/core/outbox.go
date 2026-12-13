@@ -369,7 +369,18 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) dispatch(id string, v *writeSession) {
 	s.writeMu.Lock()
-	if s.writers[id] != v || v.operating || v.stopping || len(v.box.Items) == 0 || time.Now().After(v.until) {
+	if s.writers[id] != v || v.operating || v.stopping || time.Now().After(v.until) {
+		s.writeMu.Unlock()
+		return
+	}
+	// The dispatch timer continues after the page closes, including when
+	// the final prompt has been acknowledged but its reply is still running.
+	if v.releaseWhenIdle && v.canRelease(true) {
+		s.stopWriter(id, v)
+		s.writeMu.Unlock()
+		return
+	}
+	if len(v.box.Items) == 0 {
 		s.writeMu.Unlock()
 		return
 	}

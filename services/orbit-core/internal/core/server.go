@@ -271,6 +271,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		}
 		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "queuedSettings": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
 		info["apiUsage"] = "1"
+		info["releaseWhenIdle"] = "1"
 		info["workspaceHost"] = s.p.space.hostID
 		info["workspaceNames"] = "1"
 		info["workspaceOrder"] = "1"

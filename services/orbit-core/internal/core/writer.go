@@ -26,6 +26,8 @@ type writeSession struct {
 	stop, closed, wake         chan struct{}
 	lastSeen, until            time.Time
 	operating, stopping        bool
+	pendingWrites              int
+	releaseWhenIdle            bool
 	lastKey, lastHash, receipt string
 }
 type writerStatus struct {
@@ -156,7 +158,7 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 	if v := s.writers[id]; v != nil {
 		s.writeMu.Unlock()
 		if v.owner != d.ID {
-			problem(w, 409, "另一台设备正在使用这个会话")
+			send(w, http.StatusConflict, map[string]string{"code": "session_occupied", "error": "另一台设备正在使用这个对话"})
 			return
 		}
 		send(w, 200, s.writerState(id, d))
@@ -190,11 +192,11 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		close(v.closed)
 		switch {
 		case errors.Is(err, acp.ErrActiveWriter):
-			send(w, http.StatusConflict, map[string]string{"code": "thread_active_writer", "error": "电脑仍持有这个会话。CLI 切换对话后，释放写入权可能需要一点时间。"})
+			send(w, http.StatusConflict, map[string]string{"code": "thread_active_writer", "error": "电脑上的其他应用正在使用这个对话，请稍后再试"})
 		case errors.Is(err, history.ErrMissingSession):
 			sessionUnlisted(w)
 		default:
-			problem(w, 502, "接手失败，请检查权限和电脑上的代理程序")
+			problem(w, 502, "无法连接这个对话，请检查权限和电脑上的代理程序")
 		}
 		return
 	}
@@ -238,6 +240,32 @@ func (v *writeSession) wakeDispatch() {
 	}
 }
 
+// Called under writeMu. Automatic cleanup can leave a failed queue on disk
+// for its owner to retry. Manual release still requires an empty queue.
+func (v *writeSession) canRelease(automatic bool) bool {
+	if v.client == nil || v.operating || v.stopping || v.delivering != "" || v.pendingWrites != 0 {
+		return false
+	}
+	if len(v.box.Items) > 0 && (!automatic || !v.box.Items[0].Failed) {
+		return false
+	}
+	if p, ok := v.client.(permissionWriter); ok && len(p.PendingPermissions()) > 0 {
+		return false
+	}
+	return !v.client.Busy()
+}
+
+// Uploads and permission replies may overlap an active turn. Keep the
+// writer alive until they finish without blocking dispatch of other work.
+func (s *Server) finishPendingWrite(v *writeSession) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	v.pendingWrites--
+	if v.releaseWhenIdle {
+		v.wakeDispatch()
+	}
+}
+
 func (s *Server) watchWriter(id string, v *writeSession) {
 	dispatchTick := time.NewTicker(250 * time.Millisecond)
 	defer dispatchTick.Stop()
@@ -271,7 +299,7 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 			if v.deliveryExpired(now) {
 				v.failDelivery(v.delivering, false)
 				s.stopWriter(id, v)
-			} else if now.After(v.until) || (!v.operating && !v.stopping && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
+			} else if now.After(v.until) || (now.Sub(v.lastSeen) > writerIdle && v.canRelease(true)) {
 				s.stopWriter(id, v)
 			}
 			s.writeMu.Unlock()
@@ -287,7 +315,7 @@ func (s *Server) owned(w http.ResponseWriter, r *http.Request, lease string) *wr
 	}
 	v := s.writers[r.PathValue("sid")]
 	if v == nil || v.owner != d.ID || v.client == nil || v.lease != lease {
-		problem(w, 409, "请先点「接着问」，再重试")
+		problem(w, 409, "对话状态已变化，请稍后重试")
 		return nil
 	}
 	enablePermissionUI(r, v)
@@ -295,7 +323,10 @@ func (s *Server) owned(w http.ResponseWriter, r *http.Request, lease string) *wr
 	return v
 }
 func (s *Server) release(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Lease string }
+	var b struct {
+		Lease    string
+		WhenIdle bool
+	}
 	if !body(w, r, &b) {
 		return
 	}
@@ -305,9 +336,17 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
-	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
+	if !v.canRelease(b.WhenIdle) {
+		if b.WhenIdle {
+			// Keep the lease valid for live updates, approvals and queued work.
+			// Polling may refresh lastSeen but must not undo a pending close.
+			v.releaseWhenIdle = true
+			s.writeMu.Unlock()
+			send(w, 200, true)
+			return
+		}
 		s.writeMu.Unlock()
-		problem(w, 409, "请等当前回复完成再交还")
+		problem(w, 409, "对话仍在处理中，请稍后重试")
 		return
 	}
 	s.stopWriter(r.PathValue("sid"), v)
@@ -316,12 +355,23 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, true)
 }
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
+	// A close can arrive while a large attachment is still uploading. Pin
+	// only this device's writer and validate the lease after decoding.
+	id := r.PathValue("sid")
+	s.writeMu.Lock()
+	d, ok := s.authorized(w, r)
+	if !ok {
+		s.writeMu.Unlock()
+		return
+	}
+	if v := s.writers[id]; v != nil && v.owner == d.ID && v.client != nil {
+		v.pendingWrites++
+		defer s.finishPendingWrite(v)
+	}
+	s.writeMu.Unlock()
 	// Only grant the longer body deadline to authorized uploads. The regular
 	// 15s server deadline still applies to headers and small requests.
 	if r.ContentLength < 0 || r.ContentLength > 64<<10 {
-		if _, ok := s.authorized(w, r); !ok {
-			return
-		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(90 * time.Second))
 	}
 	var b submission
@@ -344,7 +394,6 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "发送附件需要指定发送方式")
 		return
 	}
-	id := r.PathValue("sid")
 	s.writeMu.Lock()
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
@@ -392,7 +441,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeMu.Unlock()
 	if err != nil {
-		problem(w, 502, "发送结果待确认。重新接手后可重试同一条。")
+		problem(w, 502, "发送结果待确认，请核对对话后再重试这条消息")
 		return
 	}
 	send(w, 200, map[string]string{"messageId": receipt})

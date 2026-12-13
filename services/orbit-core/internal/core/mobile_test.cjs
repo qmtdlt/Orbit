@@ -36,16 +36,13 @@ function mobilePage(chatDelivery = false) {
     if (url === "/v1/host") return response({name: "PC", chatDelivery: chatDelivery ? "1" : "0"}, access.authorized ? 200 : 401);
     return new Promise(resolve => {
       const body = JSON.parse(options.body);
-      queries.push({url, body, cursor: body.cursor, resolve, signal: options.signal});
+      queries.push({url, body, cursor: body.cursor, resolve, signal: options.signal, keepalive:options.keepalive});
     });
   };
   const stored = new Map();
-  let now = 100000;
-  const advance = ms => { now += ms; };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "web/mobile.js"), "utf8"), {
     document, navigator, window: {...events, innerHeight: 600, scrollY: 0, scrollTo() {}},
     location, URLSearchParams, AbortController, fetch, crypto: require("node:crypto"),
-    Date: class extends Date { static now() { return now; } },
     sessionStorage: {getItem:key=>stored.get(key),setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)},
     setTimeout: fn => { timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)
   });
@@ -53,7 +50,9 @@ function mobilePage(chatDelivery = false) {
   const texts = () => element("content").children.map(article => article.lastChild.data);
   const answer = (id, text, append = false) => ({id, text, role: "assistant", append});
   const batch = (cursor, reset, changes) => response({cursor, reset, changes});
-  return {flush, element, queries, response, batch, answer, timers, texts, document, handlers, navigator, location, access, advance};
+  const poll = (state, lease) => response({cursor:"A", reset:false, changes:[], writer:{state, lease}});
+  const submit = () => element("compose").onsubmit({preventDefault(){}});
+  return {flush, element, queries, response, batch, answer, timers, texts, document, handlers, navigator, location, access, poll, submit};
 }
 
 test("mobile reader resumes in order and ignores abandoned requests", async () => {
@@ -110,88 +109,138 @@ test("mobile reader resumes in order and ignores abandoned requests", async () =
   assert.equal(timers.size, 0);
 });
 
-test("a lost send receipt keeps the same question and request ID", async () => {
-  const {flush,element,queries,response} = mobilePage();
+test("reading and drafting never acquire a writer, and the composer recovers when another device leaves", async () => {
+  const {flush, element, queries, poll, handlers, submit} = mobilePage();
   await flush();
-  const poll = state => response({cursor:"A",reset:false,changes:[],writer:{state,lease:"owned"}});
+  queries[0].resolve(poll("readOnly"));
+  await flush();
+  assert.equal(element("compose").hidden, true);
+  handlers.online();
+  queries[1].resolve(poll("occupied"));
+  await flush();
+  assert.equal(element("compose").hidden, false);
+  assert.equal(element("question").readOnly, false);
+  assert.equal(element("send").disabled, true);
+  assert.match(element("write-note").textContent, /其他设备/);
+  element("question").value = "draft";
+  submit();
+  handlers.online();
+  queries[2].resolve(poll("available"));
+  await flush();
+  assert.equal(element("send").disabled, false);
+  assert.equal(element("write-note").textContent, "");
+  assert.equal(element("question").value, "draft");
+  element("question").value = "  ";
+  submit();
+  assert.ok(queries.every(q => q.url.endsWith("/updates")));
+});
+
+test("send acquires a writer on demand and a lost receipt keeps the same request ID across leases", async () => {
+  const {flush, element, queries, response, poll, submit} = mobilePage();
+  await flush();
   queries[0].resolve(poll("available"));
   await flush();
-  element("take").onclick();
+  assert.equal(element("compose").hidden, false);
+  element("question").value = "hello";
+  submit();
+  submit();
+  assert.equal(queries.length, 2);
   assert.ok(queries[1].url.endsWith("/takeover"));
   queries[1].resolve(response({state:"ready",lease:"owned"}));
   await flush();
-  queries[2].resolve(poll("ready"));
-  await flush();
-  assert.equal(element("compose").hidden,false);
-  element("question").value = "hello";
-  element("compose").onsubmit({preventDefault(){}});
-  const first = queries[3];
+  const first = queries[2];
   assert.ok(first.url.endsWith("/prompts") && first.body.requestId);
+  assert.equal(first.body.lease, "owned");
   first.resolve(response({error:"response lost"},502));
   await flush();
-  queries[4].resolve(poll("ready"));
+  queries[3].resolve(poll("available"));
   await flush();
   assert.equal(element("question").readOnly,true);
-  element("compose").onsubmit({preventDefault(){}});
-  assert.deepEqual(queries[5].body, first.body);
+  submit();
+  queries[4].resolve(response({state:"ready",lease:"next"}));
+  await flush();
+  assert.deepEqual(queries[5].body, {...first.body, lease:"next"});
   queries[5].resolve(response({messageId:"one"}));
   await flush();
   assert.equal(element("question").value,"");
-  queries[6].resolve(poll("busy"));
+  queries[6].resolve(poll("busy","next"));
   await flush();
-  assert.equal(element("release").disabled,true);
+  assert.equal(element("send").disabled,true);
 });
 
-test("takeover waits for actual release while following the original chat", async () => {
-  const {flush,element,queries,response,handlers,advance} = mobilePage();
-  const available = () => response({cursor:"c",changes:[],writer:{state:"available"}});
-  await flush();
-  queries[0].resolve(available());
-  await flush();
-  element("take").onclick();
-  queries[1].resolve(response({code:"thread_active_writer",error:"occupied"},409));
-  await flush();
-  assert.equal(element("take").textContent,"取消等待");
-  queries[2].resolve(available());
-  await flush();
-  assert.equal(queries.length,3);
-  advance(6000);
-  handlers.online();
-  queries[3].resolve(available());
-  await flush();
-  assert.equal(queries[4].url,"/v1/sessions/one/takeover");
-  queries[4].resolve(response({state:"ready",lease:"original"}));
-  await flush();
-  assert.equal(element("compose").hidden,false);
-  assert.equal(queries.filter(q => q.url.endsWith("/prompts")).length,0);
-});
-
-for (const end of ["cancel","hidden","timeout","other conflict"]) {
-  test("takeover stops retrying: " + end, async () => {
-    const {flush,element,queries,response,handlers,advance,document} = mobilePage();
-    const available = () => response({cursor:"c",changes:[],writer:{state:"available"}});
+for (const code of ["session_occupied","thread_active_writer"]) {
+  test("a send conflict keeps an editable draft and never auto-submits: " + code, async () => {
+    const {flush, element, queries, response, poll, handlers, submit} = mobilePage();
     await flush();
-    queries[0].resolve(available());
+    queries[0].resolve(poll("available"));
     await flush();
-    element("take").onclick();
-    queries[1].resolve(response({code:end==="other conflict" ? undefined : "thread_active_writer",error:"occupied"},409));
+    element("question").value = "/review";
+    submit();
+    queries[1].resolve(response({code, error:"occupied"},409));
     await flush();
-    queries[2].resolve(available());
+    assert.match(element("write-note").textContent, /正在使用/);
+    assert.equal(element("question").readOnly, false);
+    assert.equal(element("question").value, "/review");
+    assert.equal(element("send").disabled, code === "session_occupied");
+    queries[2].resolve(poll("available"));
     await flush();
-    if (end==="cancel") element("take").onclick();
-    if (end==="hidden") {
-      document.hidden=true;
-      handlers.visibilitychange();
-      document.hidden=false;
-    }
-    advance(end==="timeout" ? 91000 : 10000);
     handlers.online();
-    queries[3].resolve(available());
+    queries[3].resolve(poll("available"));
     await flush();
-    assert.equal(queries.filter(q=>q.url.endsWith("/takeover")).length,1);
-    assert.equal(element("take").textContent,"接着问");
+    assert.equal(queries.length, 4);
+    assert.equal(element("send").disabled, false);
+    element("question").value = "revised";
+    submit();
+    queries[4].resolve(response({state:"ready", lease:"mine"}));
+    await flush();
+    assert.equal(queries[5].body.text, "revised");
   });
 }
+
+test("pagehide releases an owned writer once, backgrounding alone does not", async () => {
+  const {flush, queries, handlers, poll, document, element} = mobilePage();
+  await flush();
+  queries[0].resolve(poll("ready","mine"));
+  await flush();
+  document.hidden = true;
+  handlers.visibilitychange();
+  assert.equal(queries.length, 1);
+  handlers.pagehide();
+  handlers.pagehide();
+  assert.equal(queries.length, 2);
+  assert.equal(queries[1].url, "/v1/sessions/one/release");
+  assert.deepEqual(queries[1].body, {lease:"mine", whenIdle:true});
+  assert.equal(queries[1].keepalive, true);
+  document.hidden = false;
+  handlers.pageshow();
+  queries[2].resolve(poll("occupied"));
+  await flush();
+  assert.equal(element("send").disabled, true);
+});
+
+test("switching chats during send releases only the original writer after submission", async () => {
+  const {flush, element, queries, response, handlers, location, poll, submit} = mobilePage(true);
+  await flush();
+  queries[0].resolve(poll("available"));
+  await flush();
+  element("question").value = "first";
+  submit();
+  location.hash = "#project/two";
+  handlers.hashchange();
+  queries[2].resolve(poll("available"));
+  await flush();
+  element("question").value = "second";
+  queries[1].resolve(response({state:"ready",lease:"first-lease"}));
+  await flush();
+  assert.equal(queries[3].url, "/v1/sessions/one/prompts");
+  assert.equal(queries[3].body.text, "first");
+  assert.equal(queries[3].body.mode, "queue");
+  queries[3].resolve(response({id:queries[3].body.requestId}));
+  await flush();
+  assert.equal(queries[4].url, "/v1/sessions/one/release");
+  assert.deepEqual(queries[4].body, {lease:"first-lease", whenIdle:true});
+  assert.equal(element("question").value, "second");
+});
 
 test("busy web composer queues by default and preserves the selected steering mode on retry", async () => {
   const {flush, element, queries, response} = mobilePage(true);

@@ -63,7 +63,7 @@ func (s *Server) archiveSession(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-closed:
 		case <-ctx.Done():
-			problem(w, 504, "等待对话交还超时，请稍后重试")
+			problem(w, 504, "等待对话关闭超时，请稍后重试")
 			return
 		}
 		if !s.archiveAuthorized(w, r, d) {
@@ -101,7 +101,7 @@ func (s *Server) releaseForArchive(w http.ResponseWriter, r *http.Request, id st
 		return nil, false
 	}
 	v := s.writers[id]
-	if v != nil && (v.owner != d.ID || v.client == nil || v.operating || v.stopping || v.delivering != "" || v.client.Busy() || len(v.box.Items) > 0) {
+	if v != nil && (v.owner != d.ID || !v.canRelease(false)) {
 		problem(w, 409, "对话正在使用或有待发送消息，请处理完后再归档。")
 		return nil, false
 	}

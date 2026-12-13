@@ -1,0 +1,505 @@
+/* Keep the dialog shell and Agent controls consistent with the rest of Orbit. */
+dialog.project-dialog {
+  width: min(944px, calc(100vw - 44px));
+  height: min(572px, calc(100vh - 52px));
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+}
+dialog.project-dialog > section {
+  height: 100%;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+dialog.project-dialog .modal-head {
+  flex: none;
+  padding: 13px 16px 13px 21px;
+  border-bottom: 1px solid var(--line);
+  margin: 0;
+}
+.project-dialog .modal-badge {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-dialog .project-host,
+.project-dialog .agent-choices {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px 0 0;
+  font-size: 13px;
+  color: var(--second);
+  font-weight: 480;
+  white-space: nowrap;
+}
+.project-dialog .project-host select {
+  margin: 0;
+  padding: 4px 8px;
+  width: clamp(112px, 16vw, 164px);
+  height: 30px;
+}
+.project-dialog .agent-choices button {
+  border: 1px solid transparent;
+  height: 30px;
+  padding: 0 9px;
+  gap: 6px;
+}
+.project-dialog .agent-choices button[aria-pressed='true'] {
+  color: var(--text);
+  border-color: var(--stroke);
+  background: var(--side);
+  box-shadow: 0 1px 2px var(--shadow);
+}
+.agent-choices img {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+}
+.project-dialog .project-fields {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.project-dialog > section > .alert {
+  margin: 0 12px 12px;
+  max-height: 20vh;
+  overflow: auto;
+}
+
+.folder-picker {
+  --accent: #0766da;
+  --folder: #4ab5f2;
+  --highlight: var(--accent);
+  --highlight-text: white;
+  --rail: var(--side);
+  --control: var(--hover);
+  --radius: 7px;
+  --type-width: 26%;
+  display: grid;
+  min-height: 0;
+  min-width: 0;
+  grid-template:
+    'rail toolbar' 56px
+    'rail body' minmax(0, 1fr)
+    'actions actions' 64px / clamp(158px, 21vw, 196px) minmax(0, 1fr);
+  font-size: 13px;
+  user-select: none;
+  -webkit-user-select: none;
+  outline: none;
+}
+.folder-picker.explorer {
+  --accent: #0067c0;
+  --folder: #efb331;
+  --highlight: #cde8ff;
+  --highlight-text: var(--text);
+  --radius: 4px;
+  --rail: var(--bg);
+  grid-template-areas: 'toolbar toolbar' 'rail body' 'actions actions';
+  font-family: 'Segoe UI', 'Microsoft YaHei UI', var(--font);
+}
+.folder-picker.ubuntu {
+  --accent: #c94410;
+  --folder: #e96933;
+  --highlight: #ffe1d1;
+  --highlight-text: #74260b;
+  --radius: 9px;
+  font-family: Ubuntu, Cantarell, var(--font);
+}
+.dark .folder-picker.finder {
+  --rail: #302f30;
+  --bg: #252424;
+  --line: #403f3f;
+  --control: #363535;
+  --folder: #66c6f7;
+  --accent: #075fcf;
+}
+.dark .folder-picker.explorer {
+  --highlight: #204f76;
+}
+.dark .folder-picker.ubuntu {
+  --highlight: #6a331e;
+  --highlight-text: #fff4ed;
+}
+.folder-picker :focus-visible {
+  outline-color: var(--accent);
+  outline-offset: -2px;
+}
+.folder-picker svg {
+  width: 17px;
+  height: 17px;
+}
+.folder-picker .folder-symbol {
+  color: var(--folder);
+  width: 18px;
+  height: 18px;
+}
+.folder-picker button.icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+}
+.folder-picker button.icon[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--control);
+}
+
+/* Places and locations */
+.folder-sidebar {
+  grid-area: rail;
+  padding: 13px 9px;
+  border-right: 1px solid var(--line);
+  background: var(--rail);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.folder-sidebar section + section {
+  margin-top: 16px;
+}
+.folder-sidebar h3 {
+  font-size: 11.5px;
+  font-weight: 600;
+  margin: 0 9px 4px;
+  color: var(--dim);
+}
+.folder-picker .folder-sidebar button {
+  width: 100%;
+  padding: 0 9px;
+  justify-content: flex-start;
+  height: 31px;
+  font-size: 13.5px;
+  font-weight: 480;
+  border-radius: var(--radius);
+}
+.folder-picker .folder-sidebar button:hover,
+.folder-picker .folder-entry:hover,
+.folder-picker .trail-items button:hover {
+  background: var(--hover);
+}
+.folder-picker .folder-sidebar button[aria-current] {
+  background: var(--highlight);
+  color: var(--highlight-text);
+}
+.finder .folder-sidebar button[aria-current] {
+  background: color-mix(in srgb, var(--text) 11%, transparent);
+  color: var(--text);
+}
+.finder .folder-sidebar svg {
+  color: #0a89ea;
+  width: 19px;
+  height: 19px;
+}
+.dark .finder .folder-sidebar svg {
+  color: #2cb5ff;
+}
+.explorer .folder-sidebar svg {
+  color: #2789cf;
+}
+.ubuntu .folder-sidebar section + section {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+/* Navigation, path entry and search */
+.folder-toolbar {
+  grid-area: toolbar;
+  display: flex;
+  align-items: center;
+  padding: 0 13px;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.folder-history,
+.folder-search,
+.folder-location,
+.folder-trail,
+.folder-address {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  min-width: 0;
+  border-radius: var(--radius);
+}
+.folder-history {
+  flex: none;
+  gap: 0;
+}
+.finder .folder-history,
+.finder .folder-toolbar > button.icon,
+.folder-location {
+  background: var(--control);
+}
+.finder .folder-history button + button {
+  border-left: 1px solid var(--stroke);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.finder .folder-toolbar > button.icon:hover,
+.finder .folder-history button:enabled:hover {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+.folder-location,
+.folder-address,
+.folder-trail {
+  flex: 1;
+}
+.folder-location {
+  position: relative;
+  padding: 0 8px 0 11px;
+  font-weight: 500;
+}
+.folder-location select {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  opacity: 0;
+}
+.folder-trail,
+.folder-address,
+.folder-search {
+  border: 1px solid var(--stroke);
+  background: var(--bg);
+}
+.folder-picker .trail-items {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  padding: 0 4px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.trail-items::-webkit-scrollbar {
+  display: none;
+}
+.trail-items svg,
+.folder-picker .folder-chevron {
+  width: 13px;
+  height: 13px;
+  color: var(--dim);
+}
+.folder-picker .trail-items button {
+  flex: none;
+  padding: 2px 6px;
+  max-width: 148px;
+  border-radius: var(--radius);
+}
+.ubuntu .trail-items button:last-child {
+  font-weight: 650;
+}
+.folder-picker .folder-search {
+  flex: 0 1 172px;
+  max-width: 26%;
+  padding: 0 8px;
+  color: var(--dim);
+}
+.dark .finder .folder-search {
+  background: #1b1a1a;
+}
+.folder-picker .folder-address {
+  padding-left: 9px;
+}
+.folder-picker .folder-search input,
+.folder-picker .folder-address input {
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  user-select: text;
+  -webkit-user-select: text;
+  outline: none;
+}
+.folder-picker :is(.folder-address, .folder-location, .folder-search):focus-within {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Finder columns, Explorer details and icon views */
+.folder-body {
+  grid-area: body;
+  background: var(--bg);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.folder-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--red);
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.folder-heading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  height: 32px;
+  font-size: 12px;
+  color: var(--dim);
+  border-bottom: 1px solid var(--line);
+}
+.folder-heading button {
+  flex: 1;
+  justify-content: start;
+}
+.folder-heading > span {
+  flex: 0 0 var(--type-width);
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+.folder-contents {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+}
+.folder-body[aria-busy='true'] .folder-contents {
+  opacity: 0.55;
+  transition: opacity 0.15s 0.15s;
+  pointer-events: none;
+}
+.folder-page {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 6px 8px;
+}
+.columns .folder-page {
+  flex: 0 0 max(204px, calc(100% / 3));
+  border-right: 1px solid var(--line);
+}
+.folder-picker .folder-entry {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: start;
+  height: 30px;
+  border-radius: var(--radius);
+  padding: 0 9px;
+  gap: 7px;
+  text-align: left;
+}
+.folder-entry .cut {
+  flex: 1;
+}
+.folder-type {
+  flex: 0 0 var(--type-width);
+  padding-left: 10px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.folder-picker .columns .folder-entry {
+  height: 24px;
+  font-size: 13px;
+  font-weight: 470;
+  gap: 5px;
+  padding: 0 5px 0 7px;
+}
+.columns .folder-symbol {
+  width: 16px;
+  height: 16px;
+}
+.folder-picker .folder-entry[aria-pressed='true'] {
+  background: var(--highlight);
+  color: var(--highlight-text);
+}
+.folder-picker .folder-entry[aria-pressed='true'] :is(.folder-chevron, .folder-type) {
+  color: inherit;
+}
+.finder .folder-entry[aria-pressed='true'] .folder-symbol {
+  color: #8ad9ff;
+}
+.finder .folder-entry[aria-pressed='true']:focus-visible {
+  outline-color: #ffffffad;
+}
+.grid .folder-page {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
+  align-content: start;
+  gap: 5px;
+  padding: 12px;
+}
+.folder-picker .grid .folder-entry {
+  height: 94px;
+  flex-direction: column;
+  justify-content: center;
+  padding: 6px;
+  gap: 4px;
+}
+.folder-picker .grid .folder-entry svg {
+  width: 48px;
+  height: 48px;
+}
+.grid .folder-entry .cut {
+  flex: none;
+  max-width: 100%;
+}
+.folder-empty,
+.folder-loading {
+  grid-column: 1 / -1;
+  padding: 28px 8px;
+  color: var(--dim);
+  text-align: center;
+}
+.folder-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+}
+
+/* Keep the actual selection visible even when the address bar shows its parent. */
+.folder-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.folder-actions .folder-selection {
+  min-width: 0;
+  flex: 1;
+  margin-right: 14px;
+  color: var(--second);
+}
+.folder-selection .cut {
+  direction: rtl;
+}
+.folder-selection svg:last-child {
+  width: 15px;
+  color: var(--dim);
+}
+.folder-actions button.primary {
+  background: var(--accent);
+  color: white;
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+@media (max-width: 850px) {
+  .folder-toolbar {
+    gap: 3px;
+    padding: 0 8px;
+  }
+  .folder-picker .folder-search {
+    max-width: 21%;
+  }
+}

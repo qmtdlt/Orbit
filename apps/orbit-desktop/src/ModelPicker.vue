@@ -94,9 +94,11 @@ watch(
   },
 )
 function open() {
+  if (!model.value && !hasSettings.value) return
   originalEffort.value = current(effort.value)
   page.value = hasSettings.value ? 'settings' : 'models'
 }
+defineExpose({ open })
 function back() {
   if (page.value === 'models' && hasSettings.value) page.value = 'settings'
   else {

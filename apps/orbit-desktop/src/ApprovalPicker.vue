@@ -68,6 +68,7 @@ async function toggle() {
   const target = active ?? root.value?.querySelector<HTMLButtonElement>('.mode-option')
   target?.focus()
 }
+defineExpose({ open: toggle })
 function close() {
   open.value = false
   trigger.value?.focus()

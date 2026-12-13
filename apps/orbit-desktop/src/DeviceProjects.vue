@@ -1,26 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import {
-  IconArchive,
-  IconChevronRight,
-  IconEdit,
-  IconFolder,
-  IconFolderFilled,
-  IconLoader2,
-} from '@tabler/icons-vue'
+import { IconChevronRight, IconEdit, IconFolder, IconFolderFilled } from '@tabler/icons-vue'
+import ConversationRow from './ConversationRow.vue'
 import {
   active,
-  activityLabel,
   agent,
-  archiveBlockReason,
   folder,
-  indicators,
   orderedChats,
   orderedProjects,
   projectVisitOrder,
   refresh,
-  selection,
-  supportsArchive,
   visit,
   type Agent,
   type Host,
@@ -200,38 +189,17 @@ watch(
           >
             {{ host.loading ? '正在读取对话…' : '暂无对话' }}
           </small>
-          <div
+          <ConversationRow
             v-for="t in sessions"
             :key="t.key"
-            class="row session-row"
-            :class="{ selected: selection === t.key }"
-          >
-            <button
-              class="grow session-btn"
-              :aria-current="selection === t.key ? 'true' : undefined"
-              :title="t.session.title.length > 18 ? t.session.title : undefined"
-              :disabled="archivingKey === t.key"
-              @click="emit('open', t)"
-              @contextmenu.prevent="emit('actions', t)"
-            >
-              <span class="grow cut session-title">{{ t.session.title || '新会话' }}</span>
-              <small v-if="indicators[t.key]" class="meta" :class="indicators[t.key]">{{
-                activityLabel(t)
-              }}</small>
-            </button>
-            <button
-              v-if="supportsArchive(t)"
-              class="icon archive-btn"
-              :title="archivingKey === t.key ? '正在归档' : archiveBlockReason(t) || '归档对话'"
-              :aria-label="(archivingKey === t.key ? '正在归档' : '归档对话') + ' · ' + t.session.title"
-              :aria-busy="archivingKey === t.key"
-              :disabled="busy || !!archiveBlockReason(t)"
-              @click="emit('archive', t)"
-            >
-              <IconLoader2 v-if="archivingKey === t.key" class="archive-progress" />
-              <IconArchive v-else />
-            </button>
-          </div>
+            :chat="t"
+            layout="sidebar"
+            :archiving-key="archivingKey"
+            :busy="busy"
+            @open="emit('open', $event)"
+            @actions="emit('actions', $event)"
+            @archive="emit('archive', $event)"
+          />
         </div>
       </template>
     </div>
@@ -332,8 +300,7 @@ watch(
 .new-chat-btn:hover {
   color: var(--text);
 }
-.new-chat-btn svg,
-.archive-btn svg {
+.new-chat-btn svg {
   width: 15px;
   height: 15px;
 }
@@ -344,83 +311,5 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 1px;
-}
-.session-row {
-  position: relative;
-  border-radius: 7px;
-}
-.session-row.selected {
-  background: var(--on);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--purple) 16%, transparent);
-}
-.session-row.selected::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  border-radius: 99px;
-  background: var(--purple);
-}
-.session-btn {
-  height: 32px;
-  padding: 0 8px 0 9px;
-  gap: 8px;
-  justify-content: flex-start;
-  text-align: left;
-  color: var(--ink);
-}
-.session-row:hover .session-btn {
-  color: var(--text);
-}
-.session-row.selected .session-btn {
-  color: var(--on-text);
-  font-weight: 560;
-}
-.session-row.selected .session-btn:hover {
-  background: transparent;
-}
-.session-title {
-  font-size: 13px;
-  font-weight: 440;
-}
-.session-row.selected .session-title {
-  font-weight: inherit;
-}
-.tree .meta {
-  flex: none;
-  font-size: 11px;
-  color: var(--purple);
-  font-weight: 530;
-}
-.meta.pending {
-  color: var(--orange);
-}
-.meta.unread {
-  color: var(--green);
-}
-.session-row.selected .meta {
-  color: var(--on-text);
-  opacity: 0.82;
-}
-.archive-btn {
-  width: 26px;
-  height: 26px;
-  margin-right: 2px;
-  color: var(--dim);
-}
-.session-row.selected .archive-btn {
-  color: var(--on-text);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .archive-progress {
-    animation: archive-spin 0.8s linear infinite;
-  }
-}
-@keyframes archive-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 </style>

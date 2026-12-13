@@ -2,6 +2,64 @@ import XCTest
 @testable import Orbit
 
 @MainActor final class RecentHistoryTests: XCTestCase {
+    func testConversationNamesPersistPerHostWithoutChangingVisitsOrPins() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mac = VisitID(host: "mac", item: "shared")
+        let pc = VisitID(host: "pc", item: "shared")
+        let history = RecentHistory(defaults: defaults)
+        history.open(host: pc.host, project: "orbit", conversation: pc.item)
+        history.setPinned(true, for: mac)
+        history.renameConversation(mac, to: "  调整间距  ")
+
+        let restored = RecentHistory(defaults: defaults)
+        XCTAssertEqual(restored.conversationTitle(for: mac, fallback: "新会话"), "调整间距")
+        XCTAssertEqual(restored.conversationTitle(for: pc, fallback: "原标题"), "原标题")
+        XCTAssertEqual(restored.conversations.ids, [pc])
+        XCTAssertTrue(restored.conversations.isPinned(mac))
+
+        restored.renameConversation(pc, to: "另一台电脑")
+        restored.forget(host: mac.host)
+        XCTAssertEqual(restored.conversationTitle(for: mac, fallback: "原标题"), "原标题")
+        XCTAssertEqual(restored.conversationTitle(for: pc, fallback: "原标题"), "另一台电脑")
+        restored.renameConversation(pc, to: "  ")
+        let cleared = RecentHistory(defaults: defaults)
+        XCTAssertEqual(cleared.conversationTitle(for: pc, fallback: "最新标题"), "最新标题")
+    }
+
+    func testPinnedConversationsKeepSeparateOrderAcrossDevicesAndRestarts() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mac = VisitID(host: "mac", item: "shared")
+        let pc = VisitID(host: "pc", item: "shared")
+        let other = VisitID(host: "mac", item: "other")
+        let rows = [mac, pc, other]
+        let history = RecentHistory(defaults: defaults)
+        history.open(host: mac.host, project: "orbit", conversation: mac.item)
+        history.setPinned(true, for: mac)
+        history.setPinned(true, for: pc)
+        history.open(host: other.host, project: "orbit", conversation: other.item)
+
+        let restored = RecentHistory(defaults: defaults)
+        func shortcuts(_ rows: [VisitID]) -> [VisitID] {
+            restored.conversations.shortcuts(rows, limit: 1, updated: { _ in nil },
+                                             by: { $0 }, agent: { _ in .codex }, title: \.item)
+        }
+        XCTAssertEqual(shortcuts(rows), [pc, mac, other])
+        XCTAssertEqual(shortcuts([mac, other]), [mac, other])
+        XCTAssertEqual(restored.conversations.ordered(rows, by: { $0 }), [other, mac, pc])
+        restored.setPinned(false, for: mac)
+        XCTAssertEqual(shortcuts(rows), [pc, other])
+        XCTAssertEqual(shortcuts([mac, pc]), [pc])
+        restored.forget(host: pc.host)
+        let finalOrder = RecentHistory(defaults: defaults).conversations
+        XCTAssertFalse(finalOrder.isPinned(pc))
+        XCTAssertFalse(finalOrder.isPinned(mac))
+        XCTAssertEqual(finalOrder.ids, [other, mac])
+    }
+
     func testSameProjectNameFillsOnlyOneShortcutAcrossDevices() {
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

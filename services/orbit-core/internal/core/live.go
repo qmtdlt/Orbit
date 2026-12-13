@@ -268,12 +268,16 @@ func (s *Server) permissionDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply, err := client.ClaimPermission(b.ID, *b.OptionID)
-	if err == nil && v.delivering != "" {
-		v.deliverySince = time.Now()
+	if err == nil {
+		v.pendingWrites++
+		if v.delivering != "" {
+			v.deliverySince = time.Now()
+		}
 	}
 	s.writeMu.Unlock()
 	if err == nil {
 		err = reply()
+		s.finishPendingWrite(v)
 	}
 	if errors.Is(err, acp.ErrPermissionExpired) {
 		problem(w, 409, "这项请求或选项已失效")

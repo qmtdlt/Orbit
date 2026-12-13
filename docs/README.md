@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Orbit Core | `services/orbit-core/` | 主机上的 Go 服务，使用本机已有的 Agent 登录状态，管理会话并写入 SQLite 事件日志。入口为 `cmd/orbit-core/`。 |
 | Orbit Desktop | `apps/orbit-desktop/` | Windows、macOS 桌面客户端。Vue 负责界面，Tauri 负责系统集成。[开发、配对和终端说明](../apps/orbit-desktop/README.md) |
-| Orbit Mobile | `apps/orbit-mobile/ios/`、`apps/orbit-mobile/android/` | iPhone 与 iPad 共用 SwiftUI 工程，Android 使用 Compose 工程。两端分别管理导航、凭据、输入及重连。 |
+| Orbit Mobile | `apps/orbit-mobile/ios/`、`apps/orbit-mobile/android/` | iPhone 与 iPad 共用 SwiftUI 工程，Android 使用 Compose 工程。两端分别管理导航、凭据、输入及重连。[iOS 开发说明](development/orbit-ios.md) · [Android 开发说明](development/orbit-android.md) · [移动端函数对照](development/orbit-android-functions.md) |
 | Orbit Renderer | `packages/orbit-renderer/` | 将会话内容渲染为 Markdown、代码和 Diff 等视图。桌面嵌入组件，移动端加载本地 Web 资源。 |
 | Orbit Contracts | `packages/orbit-contracts/` | 跨端契约的权威定义。`openapi/` 存 Orbit API 的 HTTP 定义，`schemas/` 存 WSS 事件和渲染桥消息，`fixtures/` 存共享样例。 |
 | Orbit ACP Probe | `services/orbit-core/cmd/orbit-acp-probe/` | P0 验证工具，与 Core 共用 Go 模块及 ACP 实现，记录各 Agent 的能力与恢复结果。 |
