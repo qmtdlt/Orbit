@@ -3,6 +3,79 @@ import XCTest
 @testable import Orbit
 
 final class ChatTurnTests: XCTestCase {
+    func testOnlyExplicitSettingsPersistAndApprovalIsPairingSpecific() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let origin = try XCTUnwrap(URL(string: "https://mac.example"))
+        func preferences(_ agent: ProjectAgent, ticket: String = "first") -> SessionPreferences {
+            let host = PairedHost(credentials: Credentials(origin: origin, ticket: ticket))
+            return SessionPreferences(host: host, agent: agent, defaults: defaults)
+        }
+        defaults.set("previous", forKey: "orbit.last.model")
+        let prefs = preferences(.codex)
+        XCTAssertEqual(prefs.selections, ["model": "previous"])
+        prefs.remember("model", value: "preferred")
+        prefs.remember("reasoning_effort", value: "high")
+        prefs.remember("mode", value: "agent-full-access")
+        prefs.remember("fast-mode", value: "on")
+        prefs.remember("collaboration_mode", value: "plan")
+        XCTAssertEqual(prefs.creationFields, ["model": "preferred", "reasoning_effort": "high"])
+        XCTAssertEqual(preferences(.codex).selections, ["model": "preferred", "reasoning_effort": "high", "mode": "agent-full-access"])
+        XCTAssertTrue(preferences(.antigravity).selections.isEmpty)
+        XCTAssertNil(preferences(.codex, ticket: "second").selections["mode"])
+        prefs.remember("mode", value: "workspace-write")
+        XCTAssertEqual(preferences(.codex).selections["mode"], "workspace-write")
+        prefs.discardApproval()
+        XCTAssertNil(preferences(.codex).selections["mode"])
+    }
+
+    func testNextPromptSettingsLeaveActiveAndEarlierMessagesAlone() {
+        let options = [
+            Option(configId: "fast-mode", currentValue: "off", options: []),
+            Option(configId: "mode", currentValue: "read-only", options: [])
+        ]
+        var writer = Writer(state: "busy")
+        XCTAssertNil(writer.settingsForNextPrompt([:], options: options))
+        XCTAssertNil(writer.settingsForNextPrompt(["fast-mode": "off"], options: options))
+        let first = writer.settingsForNextPrompt(["fast-mode": "on"], options: options)
+        XCTAssertEqual(first, ["fast-mode": "on", "mode": "read-only"])
+        writer.outbox = [QueuedMessage(id: "one", mode: "queue", text: "first", image: nil, settings: first)]
+        let next = writer.settingsForNextPrompt(["fast-mode": "off"], options: options)
+        XCTAssertEqual(next?["fast-mode"], "off")
+        let approval = writer.settingsForNextPrompt(["mode": "workspace-write"], options: options)
+        XCTAssertEqual(approval?["mode"], "workspace-write")
+        XCTAssertEqual(writer.outbox?.first?.settings, first)
+        XCTAssertEqual(options.last?.currentValue, "read-only")
+    }
+
+    func testRestoreUsesNewModelChoicesAndChecksActualValues() {
+        func option(_ id: String, _ current: String, _ values: [String]) -> Option {
+            Option(configId: id, currentValue: current, options: values.map { .init(value: $0, name: $0, description: nil) })
+        }
+        let saved = ["model": "B", "reasoning_effort": "high", "mode": "agent-full-access"]
+        var options = [
+            option("mode", "agent", ["agent", "agent-full-access"]),
+            option("model", "A", ["A", "B"]),
+            option("reasoning_effort", "low", ["low"])
+        ]
+        var restore = SessionRestore()
+        XCTAssertEqual(restore.next(saved, options: options)?.id, "model")
+        options[1] = option("model", "B", ["A", "B"])
+        options[2] = option("reasoning_effort", "low", ["low", "high"])
+        XCTAssertEqual(restore.next(saved, options: options)?.value, "high")
+        options[2] = option("reasoning_effort", "high", ["low", "high"])
+        XCTAssertEqual(restore.next(saved, options: options)?.id, "mode")
+        XCTAssertNil(restore.next(saved, options: options))
+        XCTAssertEqual(restore.missing(saved, options: options), ["mode"])
+        options[0] = option("mode", "agent-full-access", ["agent", "agent-full-access"])
+        var reopened = SessionRestore()
+        XCTAssertNil(reopened.next(saved, options: options))
+        XCTAssertTrue(reopened.missing(saved, options: options).isEmpty)
+        XCTAssertNil(reopened.next(["mode": "unsupported"], options: options))
+        XCTAssertNil(reopened.next(saved, options: []))
+    }
+
     @available(iOS 18.0, *)
     func testTranscriptDistanceAccountsForShortContentAndBounce() {
         func metrics(height: CGFloat, offset: CGFloat) -> TranscriptScrollMetrics {

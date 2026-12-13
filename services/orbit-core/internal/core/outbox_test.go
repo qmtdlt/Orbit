@@ -97,6 +97,64 @@ func TestCommandsWaitWithoutReservingBusyWriter(t *testing.T) {
 	}
 }
 
+type queuedSettingsWriter struct {
+	stubWriter
+	options []acp.Option
+	changes []string
+}
+
+func (w *queuedSettingsWriter) Snapshot() (acp.Live, <-chan struct{}) {
+	return acp.Live{Options: w.options}, nil
+}
+
+func (w *queuedSettingsWriter) Configure(id, value string) error {
+	w.changes = append(w.changes, id)
+	for i, option := range w.options {
+		if option.ID == id {
+			w.options[i].Current = value
+		}
+	}
+	if id == "model" {
+		w.options = append(w.options, acp.Option{ID: "reasoning_effort", Current: "low", Choices: []acp.Choice{{Value: "high"}}})
+	}
+	return nil
+}
+
+func TestQueuedSettingsOnlyApplyBeforeTheirPrompt(t *testing.T) {
+	for _, speed := range []string{"on", "unsupported"} {
+		client := &queuedSettingsWriter{options: []acp.Option{
+			{ID: "model", Current: "A", Choices: []acp.Choice{{Value: "B"}}},
+			{ID: "mode", Current: "read-only", Choices: []acp.Choice{{Value: "workspace-write"}}},
+			{ID: "fast-mode", Current: "off", Choices: []acp.Choice{{Value: "on"}}},
+		}}
+		m := queuedMessage{ID: "later", Mode: "queue", Text: "hello", Settings: map[string]string{
+			"model": "B", "reasoning_effort": "high", "fast-mode": speed, "mode": "workspace-write",
+		}}
+		original := queuedMessage{ID: "first", Mode: "queue", Text: "hello"}
+		if !m.waitsForIdle() || m.hash() == original.hash() {
+			t.Fatal("settings must disable steering and participate in retry identity")
+		}
+		v := &writeSession{client: client, until: time.Now().Add(time.Hour),
+			box: outbox{path: filepath.Join(t.TempDir(), "outbox.json"), Items: []queuedMessage{original, m}}}
+		s := &Server{writers: map[string]*writeSession{"chat": v}}
+		s.deliver("chat", v, original)
+		s.dispatch("chat", v)
+		if v.operating || client.calls != 1 || len(client.changes) != 0 {
+			t.Fatal("later settings affected an earlier turn")
+		}
+		client.busy.Store(false)
+		s.deliver("chat", v, m)
+		if speed == "unsupported" {
+			if client.calls != 1 || len(v.box.Items) != 1 || !v.box.Items[0].Failed || !v.box.Items[0].SettingsFailed {
+				t.Fatal("unsupported settings must leave the prompt unsent and editable")
+			}
+		} else if client.calls != 2 || len(v.box.Items) != 0 ||
+			!reflect.DeepEqual(client.changes, []string{"model", "reasoning_effort", "fast-mode", "mode"}) {
+			t.Fatal("incorrect per-prompt configuration", client.changes)
+		}
+	}
+}
+
 func TestQueueAndSteer(t *testing.T) {
 	const origin = "https://orbit.example"
 	s, err := New(nil, filepath.Join(t.TempDir(), "devices.json"), origin, "localhost")

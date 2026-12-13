@@ -1,0 +1,42 @@
+[package]
+name = "orbit-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+cc = "1"
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ring = "0.17"
+tempfile = "3"
+mdns-sd = "0.13"
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-notification = "2"
+tauri = { version = "~2.12.5", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+x509-parser = "0.18"
+sha2 = "0.10"
+base64 = "0.22"
+portable-pty = "0.9"
+
+# macOS 27.2.1 rejects stripped proc-macro dylibs with a misaligned LINKEDIT pool.
+[profile.release]
+strip = "none"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-local-authentication = "0.3"
+objc2-foundation = "0.3"
+objc2 = "0.6"
+block2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-future = "0.2"
+windows = { version = "0.61", features = ["Security_Credentials_UI", "Win32_System_WinRT", "Win32_Foundation"] }

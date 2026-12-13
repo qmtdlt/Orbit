@@ -1,7 +1,98 @@
+import CryptoKit
 import XCTest
 @testable import Orbit
 
 final class ConnectionTests: XCTestCase {
+    func testWorkspaceNameSurvivesOfflineEditsAndDelayedReplies() throws {
+        let host = try JSONDecoder().decode(SpaceHost.self, from: Data(
+            #"{"id":"pc","origin":"https://orbit.example","name":"qmtdlt","nickname":"旧名称","policy":"automatic","removed":false}"#.utf8
+        ))
+        let local = WorkspaceName(host: "pc", version: 0, nickname: "旧名称", pending: "Linux")
+        let saved = try JSONDecoder().decode(WorkspaceName.self, from: JSONEncoder().encode(local))
+        let remote = WorkspaceName(host: "pc", version: 1, nickname: "Ubuntu")
+        let editing = saved.receiving(remote, sent: "Ubuntu")
+        XCTAssertEqual(editing.title(host), "Linux")
+        XCTAssertEqual(editing.version, 1)
+        XCTAssertEqual(saved.receiving(remote, sent: nil).pending, "Linux")
+        XCTAssertEqual(saved.receiving(remote, sent: "Linux"), remote)
+        let cleared = WorkspaceName(host: "pc", version: 2, nickname: "")
+        XCTAssertEqual(cleared.title(host), "qmtdlt")
+    }
+
+    func testMemberAccessFollowsDefaultExceptForExplicitComputers() throws {
+        let previous = Data(#"{"key":"client","name":"iPad","prompt":true}"#.utf8)
+        var member = try JSONDecoder().decode(SpaceMember.self, from: previous)
+        XCTAssertEqual(member.effective("mac"), .prompt)
+        member.access = ["mac": .inherit, "win": .read, "linux": .deny]
+        XCTAssertEqual(member.effective("win"), .read)
+        member.prompt = false
+        member.access?["win"] = .prompt
+        let saved = try JSONDecoder().decode(SpaceMember.self, from: JSONEncoder().encode(member))
+        XCTAssertEqual(saved.effective("mac"), .read)
+        XCTAssertEqual(saved.effective("win"), .prompt)
+        XCTAssertEqual(saved.effective("linux"), .deny)
+        XCTAssertEqual(saved.effective("future"), .read)
+    }
+
+    func testOwnerInvitationBindsRecipientRequestToOneURL() throws {
+        let origin = try XCTUnwrap(URL(string: "https://orbit.example:8443"))
+        let host = SpaceHost(PairedHost(credentials: Credentials(origin: origin, ticket: "never-share-ticket"),
+                                       policy: .tailscaleOnly), id: "host1")
+        let root = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+        let offer = SpaceInvite(root: root, relay: host, prompt: true)
+        let url = try offer.url()
+        let decoded = try SpaceInvite.parse(url)
+        let wire = try JoinLink.decode(url, prefix: SpaceInvite.prefix)
+        XCTAssertFalse(String(decoding: wire, as: UTF8.self).contains("never-share-ticket"))
+        XCTAssertEqual(decoded.root, root)
+        XCTAssertEqual(decoded.policy, .tailscaleOnly)
+        XCTAssertTrue(decoded.prompt)
+        let join = JoinLink(key: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
+                            transport: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
+                            name: "iPad", expires: decoded.expires)
+        let id = SpaceInvite.id(url)
+        let request = try decoded.seal(join, id: id)
+        XCTAssertEqual(try offer.open(request, id: id).id, join.id)
+        XCTAssertThrowsError(try offer.open(request, id: SpaceInvite.id(url + "a")))
+        XCTAssertThrowsError(try SpaceInvite.parse(JoinLink.request + JoinLink.encode(wire)))
+        XCTAssertThrowsError(try SpaceInvite.parse(SpaceInvite.prefix + "bad"))
+    }
+
+    func testWorkspaceLinkAndEncryptedReply() throws {
+        let signer = Curve25519.Signing.PrivateKey()
+        let client = Curve25519.Signing.PrivateKey()
+        let recipient = Curve25519.KeyAgreement.PrivateKey()
+        let sender = Curve25519.KeyAgreement.PrivateKey()
+        let request = JoinLink(key: client.publicKey.rawRepresentation, transport: recipient.publicKey.rawRepresentation,
+                               name: "客户现场 iPad", expires: Int64(Date().timeIntervalSince1970) + 120)
+        let link = JoinLink.request + JoinLink.encode(try JSONEncoder().encode(request))
+        let parsed = try JoinLink.parse("  " + link + "\n")
+        XCTAssertEqual(parsed.code, request.code)
+        XCTAssertEqual(parsed.id, request.id)
+        let expired = JoinLink(key: request.key, transport: request.transport, name: request.name, expires: 0)
+        let old = JoinLink.request + JoinLink.encode(try JSONEncoder().encode(expired))
+        XCTAssertThrowsError(try JoinLink.parse(old))
+        XCTAssertThrowsError(try JoinLink.parse("https://example.org/#pair=abc"))
+
+        let root = signer.publicKey.rawRepresentation.base64EncodedString()
+        let member = SpaceMember(key: parsed.id, name: parsed.name, prompt: false)
+        let roster = SpaceRoster(root: root, revision: 1, hosts: [], clients: [member])
+        let envelope = try SignedRoster(roster, signer: signer)
+        let secret = try parsed.secret(sender, remote: parsed.transport)
+        let packet = try parsed.seal(envelope, using: secret, sender: sender.publicKey)
+        let reply = JoinLink.response + JoinLink.encode(packet)
+        let received = try JoinLink.decode(reply, prefix: JoinLink.response)
+        let peer = Data(received.prefix(32))
+        let box = try ChaChaPoly.SealedBox(combined: Data(received.dropFirst(32)))
+        let other = try request.secret(Curve25519.KeyAgreement.PrivateKey(), remote: peer)
+        XCTAssertThrowsError(try ChaChaPoly.open(box, using: other))
+        let key = try request.secret(recipient, remote: peer)
+        let data = try ChaChaPoly.open(box, using: key)
+        let restored = try JSONDecoder().decode(SignedRoster.self, from: data)
+        XCTAssertEqual(try restored.verified(root: root).clients, [member])
+        XCTAssertThrowsError(try restored.verified(root: member.key))
+    }
+
     func testTransportPoliciesAndCellularFallback() throws {
         let origin = try XCTUnwrap(URL(string: "https://orbit.example:8443"))
         let lan = try XCTUnwrap(LANIdentity(info: ["lanKey": String(repeating: "a", count: 64),

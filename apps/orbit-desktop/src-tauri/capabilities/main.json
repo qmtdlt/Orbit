@@ -1,0 +1,6 @@
+{
+  "identifier":"main",
+  "description":"主窗口可接收邀请链接、发送通知、响应通知点击并在关闭前保存草稿。",
+  "windows":["main"],
+  "permissions":["deep-link:default","notification:default","core:default","core:window:allow-unminimize","core:window:allow-set-focus","core:window:allow-destroy","core:window:allow-start-dragging","core:window:allow-toggle-maximize"]
+}

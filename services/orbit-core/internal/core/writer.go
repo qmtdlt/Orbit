@@ -253,7 +253,7 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 		case <-v.client.Done():
 			s.writeMu.Lock()
 			if s.writers[id] == v && v.delivering != "" {
-				v.failDelivery(v.delivering)
+				v.failDelivery(v.delivering, false)
 			}
 			s.stopWriter(id, v)
 			s.writeMu.Unlock()
@@ -269,7 +269,7 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 				return
 			}
 			if v.deliveryExpired(now) {
-				v.failDelivery(v.delivering)
+				v.failDelivery(v.delivering, false)
 				s.stopWriter(id, v)
 			} else if now.After(v.until) || (!v.operating && !v.stopping && !v.client.Busy() && (len(v.box.Items) == 0 || v.box.Items[0].Failed) && now.Sub(v.lastSeen) > writerIdle) {
 				s.stopWriter(id, v)
@@ -330,6 +330,10 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	}
 	if (strings.TrimSpace(b.Text) == "" && b.Image == nil && len(b.Images) == 0 && len(b.Files) == 0) || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
 		problem(w, 400, "问题为空、过长或缺少发送编号")
+		return
+	}
+	if len(b.Settings) != 0 && b.Mode != "queue" {
+		problem(w, 400, "带会话设置的消息需要排队发送")
 		return
 	}
 	if b.Mode != "" {

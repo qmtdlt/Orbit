@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,20 +17,23 @@ import (
 
 type submission struct {
 	Lease, Text, RequestID, Mode string
+	Settings                     map[string]string
 	Image                        *media.Block
 	Images                       []media.Block
 	Files                        []media.FileUpload
 }
 type queuedMessage struct {
-	ID         string          `json:"id"`
-	Mode       string          `json:"mode"`
-	Text       string          `json:"text"`
-	Image      string          `json:"image,omitempty"`
-	Images     []string        `json:"images,omitempty"`
-	Files      []media.FileRef `json:"files,omitempty"`
-	Failed     bool            `json:"failed,omitempty"`
-	SendNow    bool            `json:"sendNow,omitempty"`
-	Attempting bool            `json:"attempting,omitempty"`
+	ID             string            `json:"id"`
+	Mode           string            `json:"mode"`
+	Text           string            `json:"text"`
+	Settings       map[string]string `json:"settings,omitempty"`
+	SettingsFailed bool              `json:"settingsFailed,omitempty"`
+	Image          string            `json:"image,omitempty"`
+	Images         []string          `json:"images,omitempty"`
+	Files          []media.FileRef   `json:"files,omitempty"`
+	Failed         bool              `json:"failed,omitempty"`
+	SendNow        bool              `json:"sendNow,omitempty"`
+	Attempting     bool              `json:"attempting,omitempty"`
 }
 type deliveryReceipt struct{ ID, Hash, MessageID string }
 type outbox struct {
@@ -74,6 +78,9 @@ func (m queuedMessage) imageIDs() []string {
 // for slash commands, including newly added commands. Skills and absolute
 // paths with further components remain ordinary input.
 func (m queuedMessage) waitsForIdle() bool {
+	if len(m.Settings) != 0 {
+		return true
+	}
 	text, slash := strings.CutPrefix(strings.TrimSpace(m.Text), "/")
 	if !slash {
 		return false
@@ -84,6 +91,10 @@ func (m queuedMessage) waitsForIdle() bool {
 func (m queuedMessage) hash() string {
 	// IDs are fixed-length hex. Keep the existing digest for text and single-image receipts.
 	key := m.Mode + "\x00" + strings.Join(m.imageIDs(), ",") + "\x00" + m.Text
+	if len(m.Settings) != 0 {
+		settings, _ := json.Marshal(m.Settings)
+		key = "settings\x00" + string(settings) + "\x00" + key
+	}
 	if len(m.Files) != 0 {
 		files, _ := json.Marshal(m.Files)
 		return digest("files\x00" + string(files) + "\x00" + key)
@@ -105,7 +116,13 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		problem(w, 400, "Antigravity 请使用排队发送")
 		return
 	}
-	m := queuedMessage{ID: b.RequestID, Text: b.Text, Mode: b.Mode}
+	for id, value := range b.Settings {
+		if !slices.Contains(promptSettingOrder, id) || value == "" || len(value) > 1024 {
+			problem(w, 400, "会话设置无效")
+			return
+		}
+	}
+	m := queuedMessage{ID: b.RequestID, Text: b.Text, Mode: b.Mode, Settings: b.Settings}
 	blocks := b.Images
 	if b.Image != nil {
 		if len(blocks) != 0 {
@@ -302,13 +319,14 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 			next.Items = append(next.Items[:i], next.Items[i+1:]...)
 		case "retry":
 			next.Items[i].Failed = false
+			next.Items[i].SettingsFailed = false
 		case "sendNow":
 			if strings.HasPrefix(r.PathValue("sid"), "agy-") {
 				problem(w, 400, "Antigravity 会在当前回复结束后发送")
 				return
 			}
 			if m.waitsForIdle() {
-				problem(w, 409, "这条命令需要等当前回复结束后再执行")
+				problem(w, 409, "这条消息需要等当前回复结束后再执行")
 				return
 			}
 			if m.Failed {
@@ -393,15 +411,53 @@ func (s *Server) dispatch(id string, v *writeSession) {
 
 // Insertion may have succeeded before the pipe failed. Require an explicit
 // retry with the original key, even when Done wins the race with Prompt.
-func (v *writeSession) failDelivery(request string) {
+func (v *writeSession) failDelivery(request string, settingsFailed bool) {
 	for i := range v.box.Items {
 		if v.box.Items[i].ID == request {
 			v.box.Items[i].Failed = true
+			v.box.Items[i].SettingsFailed = settingsFailed
 			v.box.Items[i].Attempting = false
 			_ = v.box.save()
 			return
 		}
 	}
+}
+
+// A model switch can replace the other choices. Apply approval last, then
+// verify the whole selection before admitting the prompt under that policy.
+var promptSettingOrder = []string{"model", "reasoning_effort", "fast-mode", "mode"}
+
+func (v *writeSession) applyPromptSettings(settings map[string]string) error {
+	client, ok := v.client.(liveWriter)
+	if !ok || v.client.Busy() {
+		return errors.New("session settings unavailable")
+	}
+	snapshot, _ := client.Snapshot()
+	for _, id := range promptSettingOrder {
+		value, selected := settings[id]
+		if !selected {
+			continue
+		}
+		current, supported := optionValue(snapshot, id, value)
+		if !supported {
+			return errors.New("unsupported session setting")
+		}
+		if current != value {
+			if err := client.Configure(id, value); err != nil {
+				return err
+			}
+			snapshot, _ = client.Snapshot()
+			if applied, ok := optionValue(snapshot, id, value); !ok || applied != value {
+				return errors.New("session setting not confirmed")
+			}
+		}
+	}
+	for id, value := range settings {
+		if current, supported := optionValue(snapshot, id, value); !supported || current != value {
+			return errors.New("session setting not confirmed")
+		}
+	}
+	return nil
 }
 
 func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
@@ -410,9 +466,13 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	var receipt string
 	var err error
 	ids := m.imageIDs()
-	if len(ids) == 0 && len(m.Files) == 0 {
+	if len(m.Settings) != 0 {
+		err = v.applyPromptSettings(m.Settings)
+	}
+	settingsFailed := err != nil
+	if err == nil && len(ids) == 0 && len(m.Files) == 0 {
 		receipt, err = v.client.Prompt(m.Text, key)
-	} else {
+	} else if err == nil {
 		blocks := make([]media.Block, 0, 1+len(ids)+len(m.Files))
 		if strings.TrimSpace(m.Text) != "" {
 			blocks = append(blocks, media.Block{Type: "text", Text: m.Text})
@@ -459,7 +519,7 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		return
 	}
 	if err != nil {
-		v.failDelivery(m.ID)
+		v.failDelivery(m.ID, settingsFailed)
 		var protocol acp.ProtocolError
 		if errors.As(err, &protocol) {
 			s.stopWriter(id, v)

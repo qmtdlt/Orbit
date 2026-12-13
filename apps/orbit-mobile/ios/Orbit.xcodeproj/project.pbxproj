@@ -15,6 +15,9 @@
 		FE90BB1F1A074F4890000030 /* ConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE90BB1F1A074F4890000031 /* ConnectionTests.swift */; };
 		3545BFA3625A42D657A282CC /* RecentHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 125BDB70EC9EFE06E1F6AACF /* RecentHistoryTests.swift */; };
 		355625C5290682D41BE1F963 /* Connection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 972FD2D2EFAA9556198DF982 /* Connection.swift */; };
+		C3898B1DBDA771A747064846 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0400E7606730DC7193ADE4A0 /* WorkspaceView.swift */; };
+		F7BABD8042426A92370AAB3A /* WorkspaceLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7886C4B17014AACFF892289 /* WorkspaceLink.swift */; };
+		A1F92353D4A12F7B0F6A470A /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87795CDB29AC46E513D68778 /* Workspace.swift */; };
 		61F59B7BD0644B9EA1234000 /* ConnectionRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */; };
 		61F59B7BD0644B9EA1234001 /* LANDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */; };
 		3A225FAB0F64D6448B638801 /* silence.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 7D222E24C75738A15EBE73AE /* silence.mp3 */; };
@@ -95,6 +98,9 @@
 		876A4155C011E08FEBBD1DE7 /* OrbitTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = OrbitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		93E43D9E19F5EF7D480B0771 /* Orbit.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Orbit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		972FD2D2EFAA9556198DF982 /* Connection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connection.swift; sourceTree = "<group>"; };
+		0400E7606730DC7193ADE4A0 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
+		C7886C4B17014AACFF892289 /* WorkspaceLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLink.swift; sourceTree = "<group>"; };
+		87795CDB29AC46E513D68778 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
 		61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionRouting.swift; sourceTree = "<group>"; };
 		61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANDiscovery.swift; sourceTree = "<group>"; };
 		AA0E97AE18D6AF113D5ECCC8 /* Orbit.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Orbit.entitlements; sourceTree = "<group>"; };
@@ -138,6 +144,9 @@
 				C74707CDE243302D7BAB1992 /* ChatPlugins.swift */,
 				8749EDDC61CCE2C19ADA3C2E /* CompletionNotifications.swift */,
 				972FD2D2EFAA9556198DF982 /* Connection.swift */,
+				0400E7606730DC7193ADE4A0 /* WorkspaceView.swift */,
+				C7886C4B17014AACFF892289 /* WorkspaceLink.swift */,
+				87795CDB29AC46E513D68778 /* Workspace.swift */,
 				61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */,
 				61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */,
 				ACADFBB322671BB69A938C61 /* Conversations.swift */,
@@ -339,6 +348,9 @@
 				23503473F7296AFCC6199AA5 /* ChatPlugins.swift in Sources */,
 				73FACAD4C5A85DCA5709958A /* CompletionNotifications.swift in Sources */,
 				355625C5290682D41BE1F963 /* Connection.swift in Sources */,
+				C3898B1DBDA771A747064846 /* WorkspaceView.swift in Sources */,
+				F7BABD8042426A92370AAB3A /* WorkspaceLink.swift in Sources */,
+				A1F92353D4A12F7B0F6A470A /* Workspace.swift in Sources */,
 				61F59B7BD0644B9EA1234000 /* ConnectionRouting.swift in Sources */,
 				61F59B7BD0644B9EA1234001 /* LANDiscovery.swift in Sources */,
 				3447A3B681A36436E8CC5D77 /* Conversations.swift in Sources */,
@@ -405,7 +417,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑管理页上的 Orbit 配对二维码。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑配对和工作空间加入二维码。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "点话筒开始录音。确认转写后，录音可经已配对的电脑交给 OpenAI 转成文字。";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "电脑不可用或选择本机识别时，在此设备上将录音转成文字。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中查找最近两分钟的截图，方便你将它添加到消息中。";
@@ -492,7 +504,7 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_KEY_CFBundleDisplayName = Orbit;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑管理页上的 Orbit 配对二维码。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "在聊天中拍照并添加到消息，或扫描电脑配对和工作空间加入二维码。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "点话筒开始录音。确认转写后，录音可经已配对的电脑交给 OpenAI 转成文字。";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "电脑不可用或选择本机识别时，在此设备上将录音转成文字。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "在聊天中查找最近两分钟的截图，方便你将它添加到消息中。";

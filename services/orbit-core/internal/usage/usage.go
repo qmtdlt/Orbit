@@ -1,4 +1,4 @@
-// Package usage reads account quota from the provider CLI on the paired host.
+// Package usage reads account quota and redeems selected Codex reset credits.
 package usage
 
 import (
@@ -15,11 +15,12 @@ import (
 )
 
 type Window struct {
-	Group            string   `json:"group"`
-	Label            string   `json:"label"`
-	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
-	RemainingAmount  *int64   `json:"remainingAmount,omitempty"`
-	ResetsAt         *int64   `json:"resetsAt,omitempty"`
+	Group              string   `json:"group"`
+	Label              string   `json:"label"`
+	RemainingPercent   *float64 `json:"remainingPercent,omitempty"`
+	RemainingAmount    *int64   `json:"remainingAmount,omitempty"`
+	WindowDurationMins *int     `json:"windowDurationMins,omitempty"`
+	ResetsAt           *int64   `json:"resetsAt,omitempty"`
 }
 type Credit struct {
 	Group     string  `json:"group"`
@@ -27,13 +28,23 @@ type Credit struct {
 	Unlimited bool    `json:"unlimited"`
 }
 type Reset struct {
+	ID        string `json:"id,omitempty"`
+	Status    string `json:"status,omitempty"`
+	ResetType string `json:"resetType,omitempty"`
 	Title     string `json:"title"`
 	ExpiresAt *int64 `json:"expiresAt,omitempty"`
 }
 type Resets struct {
 	AvailableCount int     `json:"availableCount"`
 	Credits        []Reset `json:"credits,omitempty"`
+	CanReset       bool    `json:"canReset"`
 }
+
+func (c Reset) Available(now int64) bool {
+	return c.ID != "" && c.Status == "available" && c.ResetType == "codexRateLimits" &&
+		(c.ExpiresAt == nil || *c.ExpiresAt > now)
+}
+
 type Report struct {
 	Windows   []Window `json:"windows,omitempty"`
 	Plan      string   `json:"plan,omitempty"`
@@ -111,7 +122,10 @@ func (r codexLimits) report() Report {
 			if w == nil {
 				continue
 			}
-			out := Window{Group: group, Label: windowName(w.WindowDurationMins), ResetsAt: w.ResetsAt}
+			out := Window{
+				Group: group, Label: windowName(w.WindowDurationMins),
+				WindowDurationMins: w.WindowDurationMins, ResetsAt: w.ResetsAt,
+			}
 			if w.UsedPercent != nil {
 				remaining := max(0, min(100, 100-*w.UsedPercent))
 				out.RemainingPercent = &remaining
@@ -131,6 +145,24 @@ func Codex(ctx context.Context) (Report, error) {
 		return Report{}, err
 	}
 	return limits.report(), nil
+}
+
+// Never omit creditId: letting Codex choose could spend a different credit.
+func ConsumeCodexReset(ctx context.Context, creditID, key string) (string, error) {
+	if creditID == "" || key == "" {
+		return "", errors.New("missing reset credit or idempotency key")
+	}
+	var result struct{ Outcome string }
+	params := map[string]string{"creditId": creditID, "idempotencyKey": key}
+	if err := codexapp.Call(ctx, "account/rateLimitResetCredit/consume", params, &result); err != nil {
+		return "", err
+	}
+	switch result.Outcome {
+	case "reset", "alreadyRedeemed", "nothingToReset", "noCredit":
+		return result.Outcome, nil
+	default:
+		return "", errors.New("unknown Codex reset outcome")
+	}
 }
 
 func Antigravity(ctx context.Context, path string) (Report, error) {
@@ -166,14 +198,18 @@ func Antigravity(ctx context.Context, path string) (Report, error) {
 	report := Report{UpdatedAt: time.Now().Unix()}
 	for _, g := range response.Command.Data.Groups {
 		for _, b := range g.Buckets {
-			label := b.Name
+			w := Window{Group: g.Name, Label: b.Name}
+			var minutes int
 			switch b.Window {
 			case "weekly":
-				label = "每周使用限额"
+				minutes = 7 * 24 * 60
 			case "5h":
-				label = "5 小时使用限额"
+				minutes = 5 * 60
 			}
-			w := Window{Group: g.Name, Label: label}
+			if minutes > 0 {
+				w.WindowDurationMins = &minutes
+				w.Label = windowName(&minutes)
+			}
 			if b.RemainingAmount != nil {
 				if amount, err := b.RemainingAmount.Int64(); err == nil {
 					w.RemainingAmount = &amount

@@ -3,6 +3,7 @@ import Observation
 import Network
 import Security
 import OSLog
+import CryptoKit
 
 struct OrbitFailure: LocalizedError {
     let message: String
@@ -264,6 +265,7 @@ struct PairedHost: Codable, Equatable {
     var pushRegistered: Bool?
     var policy: ConnectionPolicy?
     var lan: LANIdentity?
+    var workspaceHost: String?
 
     var originKey: String {
         let url = credentials.origin
@@ -271,15 +273,55 @@ struct PairedHost: Codable, Equatable {
     }
 }
 
+struct SessionPreferences {
+    private let prefix: String
+    private let modeKey: String
+    private let defaults: UserDefaults
+
+    init(host: PairedHost, agent: ProjectAgent, defaults: UserDefaults = .standard) {
+        // Preserve existing model and effort keys. Approval belongs to one pairing only.
+        let prefix = agent == .antigravity ? "orbit.last.agy." : "orbit.last."
+        let scope = Data((host.originKey + "/" + host.credentials.ticket).utf8)
+        self.prefix = prefix
+        modeKey = prefix + "mode." + Data(SHA256.hash(data: scope)).base64EncodedString()
+        self.defaults = defaults
+    }
+
+    func remember(_ key: String, value: String) {
+        switch key {
+        case "model", "reasoning_effort": defaults.set(value, forKey: prefix + key)
+        case "mode": defaults.set(value, forKey: modeKey)
+        default: break
+        }
+    }
+
+    func discardApproval() { defaults.removeObject(forKey: modeKey) }
+
+    var creationFields: [String: String] {
+        var fields: [String: String] = [:]
+        for key in ["model", "reasoning_effort"] {
+            fields[key] = defaults.string(forKey: prefix + key)
+        }
+        return fields
+    }
+
+    var selections: [String: String] {
+        var fields = creationFields
+        fields["mode"] = defaults.string(forKey: modeKey)
+        return fields
+    }
+}
+
 @MainActor @Observable final class DeviceStore {
     let history = RecentHistory()
+    let workspace = Workspace()
     private(set) var devices: [Connection] = []
     private(set) var loaded = false
     var notice: String?
 
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var previousPath: NWPath?
-    @ObservationIgnored fileprivate private(set) var backgrounded = false
+    @ObservationIgnored private(set) var backgrounded = false
     @ObservationIgnored private var recovery: Task<Void, Never>?
 
     init() {
@@ -323,6 +365,7 @@ struct PairedHost: Codable, Equatable {
         recovery = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             for device in self?.devices ?? [] { device.recoverConnection() }
+            if let self { self.workspace.schedule(self) }
         }
     }
 
@@ -342,6 +385,8 @@ struct PairedHost: Codable, Equatable {
             devices = records.map { Connection(record: $0, store: self) }
             loaded = true
             notice = nil
+            do { try workspace.restore() }
+            catch { workspace.error = error.localizedDescription }
         } catch { notice = error.localizedDescription }
     }
 
@@ -367,6 +412,7 @@ struct PairedHost: Codable, Equatable {
         devices = next
         replaced?.discardCache()
         notice = nil
+        workspace.schedule(self, enroll: workspace.owner)
     }
 
     func remove(_ device: Connection, reason: String? = nil) {
@@ -374,6 +420,9 @@ struct PairedHost: Codable, Equatable {
         let record = device.record
         let next = devices.filter { $0 !== device }
         do {
+            if reason == nil, let id = record.workspaceHost {
+                try workspace.pause(id, paused: true, store: self)
+            }
             try Vault.save(next.map(\.record), key: "paired-hosts")
             devices = next
             device.discardCache()
@@ -386,7 +435,8 @@ struct PairedHost: Codable, Equatable {
     }
 
     func update(_ device: Connection, name: String? = nil, os: String? = nil, pushRegistered: Bool? = nil,
-                nickname: String? = nil, policy: ConnectionPolicy? = nil, lan: LANIdentity? = nil) throws {
+                nickname: String? = nil, policy: ConnectionPolicy? = nil, lan: LANIdentity? = nil,
+                workspaceHost: String? = nil) throws {
         guard let index = devices.firstIndex(where: { $0 === device }) else { throw CancellationError() }
         var record = device.record
         record.name = name?.isEmpty == false ? name : record.name
@@ -394,6 +444,7 @@ struct PairedHost: Codable, Equatable {
         record.pushRegistered = pushRegistered ?? record.pushRegistered
         record.policy = policy ?? record.policy
         record.lan = lan ?? record.lan
+        record.workspaceHost = workspaceHost ?? record.workspaceHost
         if let nickname {
             let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
             record.nickname = trimmed.isEmpty ? nil : trimmed
@@ -403,6 +454,7 @@ struct PairedHost: Codable, Equatable {
         records[index] = record
         try Vault.save(records, key: "paired-hosts")
         device.record = record
+        if workspace.owner && (nickname != nil || policy != nil) { workspace.schedule(self) }
     }
 }
 
@@ -411,6 +463,7 @@ struct PairedHost: Codable, Equatable {
     fileprivate(set) var record: PairedHost
     @ObservationIgnored private weak var store: DeviceStore?
     var name: String {
+        if let space = store?.workspace, let host = space.computer(for: self) { return space.title(host) }
         if let nickname = record.nickname, !nickname.isEmpty { return nickname }
         if let name = record.name, !name.isEmpty { return name }
         return record.credentials.origin.host ?? "电脑"
@@ -430,11 +483,18 @@ struct PairedHost: Codable, Equatable {
     // Reopening a chat must not reconcile an edit before the remove completes.
     @ObservationIgnored var queueEditsInFlight = Set<String>()
     @ObservationIgnored var pendingRequestIDs = [String: String]()
+    // Keep unsent choices across navigation, scoped to the current writer lease.
+    var nextTurnSettings: [String: (lease: String, values: [String: String])] = [:]
     // Keep polling separate from uploads and commands. A bad connection to one
     // computer must not interrupt a send, or the connection to another computer.
     private let router = HostRouter()
     var policy: ConnectionPolicy { record.policy ?? .automatic }
     var lanReady: Bool { record.lan != nil }
+    var workspaceSSH: SpaceSSH? {
+        store?.workspace.roster?.hosts.first {
+            !$0.removed && $0.origin == record.credentials.origin
+        }?.ssh
+    }
     var routeLabel: String? { router.label }
     var connectedLANAddress: String? {
         guard router.label != nil, let endpoint = router.active?.endpoint, endpoint.isLAN else { return nil }
@@ -462,6 +522,9 @@ struct PairedHost: Codable, Equatable {
 
     func discardCache() {
         Vault.remove(record.sshKey)
+        for agent in ProjectAgent.allCases {
+            SessionPreferences(host: record, agent: agent).discardApproval()
+        }
         activity.discard()
         let visits = store?.history.conversations.ids.filter { $0.host == record.originKey }.map(\.item) ?? []
         let sessions = Set(visits).union(cachedLibrary?.index.sessions.map(\.id) ?? [])
@@ -470,6 +533,7 @@ struct PairedHost: Codable, Equatable {
         chatImages.invalidate()
         queueEditsInFlight.removeAll()
         pendingRequestIDs.removeAll()
+        nextTurnSettings.removeAll()
         libraryRequest?.cancel()
         hostRequest?.cancel()
         router.reset()
@@ -579,17 +643,9 @@ struct PairedHost: Codable, Equatable {
         return info
     }
 
-    static func sessionDefaultKey(_ key: String, agent: ProjectAgent) -> String {
-        agent == .antigravity ? "orbit.last.agy." + key : "orbit.last." + key
-    }
-
     func newSessionFields(id: String = UUID().uuidString, agent: ProjectAgent = .codex) -> [String: String] {
-        var fields = ["requestId": id]
-        if hostInfo["sessionDefaults"] == "1" {
-            for key in ["model", "reasoning_effort"] {
-                fields[key] = UserDefaults.standard.string(forKey: Self.sessionDefaultKey(key, agent: agent))
-            }
-        }
+        var fields = hostInfo["sessionDefaults"] == "1" ? SessionPreferences(host: record, agent: agent).creationFields : [:]
+        fields["requestId"] = id
         return fields
     }
 
@@ -644,7 +700,7 @@ struct PairedHost: Codable, Equatable {
         // normal paired transfer channel, never the automatic read retry.
         let readTimeout = audio == nil ? OrbitHTTP.readTimeout(path, body: body) : nil
         let channel = HostSessions.Channel(path)
-        var timeout = readTimeout ?? 105
+        var timeout = readTimeout ?? (["v1/workspace", "v1/workspace/invite", "v1/access", "v1/access/policy"].contains(path) ? 10 : 105)
         var retry = false
         var reselected = false
         while true {
@@ -689,7 +745,12 @@ struct PairedHost: Codable, Equatable {
                     retry = true
                     continue
                 } else if error.status == 401 {
-                    store?.remove(self, reason: "这台电脑需要重新配对。")
+                    if record.workspaceHost != nil, let store {
+                        store.remove(self, reason: "正在重新确认电脑访问权限。")
+                        store.workspace.schedule(store)
+                    } else {
+                        store?.remove(self, reason: "这台电脑需要重新配对。")
+                    }
                 }
                 throw error
             } catch let error as URLError {

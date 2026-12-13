@@ -145,6 +145,10 @@ paths:
                     description: 已移除的项目，仅用于关联历史对话。
                     type: array
                     items: {$ref: '#/components/schemas/Project'}
+                  unavailableAgents:
+                    description: 暂时无法列出会话的助手。保留手动添加的项目，会话数量可能不完整。
+                    type: array
+                    items: {type: string, enum: [Codex, Antigravity]}
                   sessions:
                     type: array
                     items: {$ref: '#/components/schemas/Session'}

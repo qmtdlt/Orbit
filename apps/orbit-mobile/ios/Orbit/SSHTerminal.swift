@@ -232,8 +232,8 @@ private struct SSHSettings: View {
         self.forget = forget
         let profile = previous ?? saved
         _lanAddress = State(initialValue: profile?.lanAddress ?? "")
-        _port = State(initialValue: String(profile?.port ?? 22))
-        _username = State(initialValue: profile?.username ?? "")
+        _port = State(initialValue: String(profile?.port ?? core.workspaceSSH?.port ?? 22))
+        _username = State(initialValue: profile?.username ?? core.workspaceSSH?.username ?? "")
     }
 
     private var address: String { lanAddress.trimmingCharacters(in: .whitespacesAndNewlines) }

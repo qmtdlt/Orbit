@@ -32,8 +32,9 @@ type Session struct {
 	Updated string `json:"updatedAt"`
 }
 type Catalog struct {
-	Projects []Project
-	Sessions map[string]Session
+	Projects          []Project
+	Sessions          map[string]Session
+	UnavailableAgents []string
 }
 type Message struct {
 	Role   string   `json:"role"`
@@ -281,19 +282,28 @@ func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalo
 	return catalog, nil
 }
 
-// Each attempt builds a new snapshot. Never merge pages from a failed listing.
-func (r *Reader) readCatalog(c *acp.Client, saved map[string]string) (*Catalog, error) {
-	catalog := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
+// Explicit folders belong to Orbit, even when the agent cannot list sessions.
+// Keep native IDs here. Agents.Catalog adds the Antigravity prefix once.
+func (r *Reader) savedProjects(saved map[string]string) map[string]Project {
 	projects := map[string]Project{}
-	var hidden map[string]bool
-	if !r.antigravity {
-		hidden = projectlessWorkspaces()
-	}
 	for id, path := range saved {
 		if strings.HasPrefix(id, agyPrefix) == r.antigravity {
 			p := folderProject(path)
 			projects[p.ID] = p
-			delete(hidden, projectPathKey(path))
+		}
+	}
+	return projects
+}
+
+// Each attempt builds a new snapshot. Never merge pages from a failed listing.
+func (r *Reader) readCatalog(c *acp.Client, saved map[string]string) (*Catalog, error) {
+	catalog := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
+	projects := r.savedProjects(saved)
+	var hidden map[string]bool
+	if !r.antigravity {
+		hidden = projectlessWorkspaces()
+		for _, p := range projects {
+			delete(hidden, projectPathKey(p.Path))
 		}
 	}
 	err := c.ListSessions("", func(page []acp.SessionInfo) {

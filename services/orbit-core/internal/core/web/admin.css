@@ -81,6 +81,10 @@ button:active { opacity: .72; }
 .row button:not(.quiet):hover { background: #e5e5ea; }
 #approval .actions { justify-content: center; }
 #allow { flex: 1 1 auto; }
+.permissions { text-align: left; margin-bottom: 16px; }
+.permissions label:not([hidden]) { display: flex; gap: 10px; align-items: center; min-height: 44px; cursor: pointer; }
+.permissions input { width: 19px; height: 19px; margin: 0; accent-color: #111114; }
+.permissions p:not(:empty) { margin: 4px 0 8px 29px; font-size: .875rem; }
 
 @media (max-width: 480px) {
   .mark { width: 56px; height: 56px; }
@@ -88,3 +92,6 @@ button:active { opacity: .72; }
   .row strong { flex-basis: 100%; }
   .row .actions { width: 100%; justify-content: space-between; }
 }
+#workspace .actions { margin-top: 16px; }
+#workspace p { margin: 8px 0; }
+#workspace label { font-size: .9rem; }

@@ -40,6 +40,7 @@ type Archive interface {
 }
 type Server struct {
 	usageSlots   chan struct{}
+	resetMu      sync.Mutex
 	projects     *history.ProjectStore
 	push         *pushProvider
 	transcriber  *transcriptionProvider
@@ -66,6 +67,9 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 	}
 	p, err := loadPairs(stateFile)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.loadWorkspace(); err != nil {
 		return nil, err
 	}
 	dir := filepath.Dir(stateFile)
@@ -144,8 +148,9 @@ func (s *Server) Admin() http.Handler {
 	m.HandleFunc("GET /admin.js", asset("admin.js", "text/javascript"))
 	m.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		devices, pending := s.p.state()
-		send(w, 200, map[string]any{"devices": devices, "pending": pending, "public": s.public})
+		send(w, 200, map[string]any{"devices": devices, "pending": pending, "public": s.public, "workspace": s.p.workspaceStatus()})
 	})
+	m.HandleFunc("POST /workspace", s.workspaceDecision)
 	m.HandleFunc("POST /invite", func(w http.ResponseWriter, r *http.Request) {
 		// Clients send either an empty POST or an empty JSON object.
 		if r.ContentLength != 0 && !body(w, r, &struct{}{}) {
@@ -161,13 +166,14 @@ func (s *Server) Admin() http.Handler {
 	})
 	m.HandleFunc("POST /decision", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			ID      string
-			Approve bool
+			ID             string
+			Approve        bool
+			Prompt, Manage bool
 		}
 		if !body(w, r, &b) {
 			return
 		}
-		if err := s.p.decide(b.ID, b.Approve); err != nil {
+		if err := s.p.decideWithPermissions(b.ID, b.Approve, b.Prompt, b.Manage); err != nil {
 			problem(w, 409, "确认失败，请刷新后重试")
 			return
 		}
@@ -185,9 +191,11 @@ func (s *Server) Admin() http.Handler {
 			return
 		}
 		s.dropDeviceWriters(b.ID)
+		s.stopInactiveWriters()
 		send(w, 200, true)
 	})
 	m.HandleFunc("POST /prompt-permission", s.promptPermission)
+	m.HandleFunc("POST /management", s.managementPermission)
 	return secure(m, "http://"+s.adminHost, s.adminHost)
 }
 func (s *Server) Public() http.Handler {
@@ -235,7 +243,15 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 	m.HandleFunc("GET /orbit/ready", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	m.HandleFunc("POST /workspace/claim", s.workspaceClaim)
+	m.HandleFunc("POST /workspace/invite", s.receiveInvitation)
 	api := http.NewServeMux()
+	api.HandleFunc("POST /v1/workspace/invite", s.manageInvitation)
+	api.HandleFunc("GET /v1/access", s.remoteAccess)
+	api.HandleFunc("GET /v1/access/policy", s.remoteAccess)
+	api.HandleFunc("POST /v1/access", s.remoteAccess)
+	api.HandleFunc("GET /v1/workspace", s.workspaceRevision)
+	api.HandleFunc("POST /v1/workspace", s.syncWorkspace)
 	api.HandleFunc("GET /v1/host", func(w http.ResponseWriter, r *http.Request) {
 		name, _ := os.Hostname()
 		cookie, _ := r.Cookie(cookieName)
@@ -252,7 +268,21 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		if _, ok := s.archive.(*history.Agents); ok {
 			agent = "Codex · Antigravity"
 		}
-		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
+		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "queuedSettings": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
+		info["workspaceHost"] = s.p.space.hostID
+		info["workspaceNames"] = "1"
+		info["workspaceInvite"] = "1"
+		info["unifiedAccess"] = "1"
+		if status := s.p.workspaceStatus(); status["trusted"] == true && status["id"] == d.ID {
+			info["workspaceOwner"] = "1"
+			info["manageAccess"] = "workspace"
+		}
+		if d.CanManage {
+			info["manageAccess"] = "1"
+		}
+		if d.CanShare {
+			info["workspaceEnroll"] = "1"
+		}
 		info["pushDetails"] = "1"
 		info["archiveCodexSession"] = "1"
 		if s.transcriber != nil && d.CanPrompt {
@@ -264,6 +294,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 	api.HandleFunc("POST /v1/push", s.registerPush)
 	api.HandleFunc("POST /v1/transcriptions", s.transcribe)
 	api.HandleFunc("GET /v1/usage/{provider}", s.accountUsage)
+	api.HandleFunc("POST /v1/usage/codex/reset", s.resetCodexUsage)
 	api.HandleFunc("GET /v1/conversations", s.library)
 	api.HandleFunc("POST /v1/folders", s.browseFolders)
 	api.HandleFunc("POST /v1/projects", s.addProject)
@@ -380,10 +411,23 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, row)
 		}
 		listed, removed := s.projects.SplitByVisibility(cat.Projects)
-		send(w, 200, map[string]any{"projects": listed, "removedProjects": removed, "sessions": s.includeNewRows(rows, "", cat)})
+		index := map[string]any{"projects": listed, "removedProjects": removed, "sessions": s.includeNewRows(rows, "", cat)}
+		if len(cat.UnavailableAgents) > 0 {
+			index["unavailableAgents"] = cat.UnavailableAgents
+		}
+		send(w, 200, index)
 		return
 	}
 	if id := r.PathValue("id"); id != "" {
+		// This endpoint returns a bare array and cannot flag a partial listing.
+		agent := "Codex"
+		if strings.HasPrefix(id, "agy-") {
+			agent = "Antigravity"
+		}
+		if slices.Contains(cat.UnavailableAgents, agent) {
+			problem(w, 502, "暂时无法读取 "+agent+" 的对话列表，请稍后重试")
+			return
+		}
 		rows := []history.Session{}
 		for _, row := range cat.Sessions {
 			if row.Project == id {

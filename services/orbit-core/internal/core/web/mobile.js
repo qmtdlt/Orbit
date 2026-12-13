@@ -27,7 +27,7 @@ function row(title, detail, hash) {
   return a;
 }
 async function poll(ticket, code) {
-  show("请在电脑上核对确认码 " + code + "，点击「允许读取聊天」。");
+  show("请在电脑上核对确认码 " + code + "，勾选权限后点击「确认配对」。");
   while (true) {
     const r = await api("/pair/status", {ticket});
     if (r.status === "paired") {

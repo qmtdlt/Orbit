@@ -5,6 +5,20 @@ private struct UsageReport: Decodable {
         let group, label: String
         let remainingPercent: Double?
         let remainingAmount, resetsAt: Int64?
+        let windowDurationMins: Int?
+
+        var duration: TimeInterval? {
+            if let minutes = windowDurationMins {
+                return minutes > 0 ? TimeInterval(minutes) * 60 : nil
+            }
+            // Older Core versions only sent the formatted window label.
+            switch label {
+            case "每周使用限额": return 7 * 24 * 3600
+            case "每日使用限额": return 24 * 3600
+            case "5 小时使用限额": return 5 * 3600
+            default: return nil
+            }
+        }
     }
     struct Credit: Decodable {
         let group: String
@@ -19,15 +33,36 @@ private struct UsageReport: Decodable {
         }
     }
     struct Resets: Decodable {
-        struct Credit: Decodable { let title: String; let expiresAt: Int64? }
+        struct Credit: Decodable {
+            let id: String?
+            let title: String
+            let expiresAt: Int64?
+
+            var name: String { title.isEmpty ? "限额重置" : title }
+            var expired: Bool { expiresAt.map { TimeInterval($0) <= Date.now.timeIntervalSince1970 } ?? false }
+        }
         let availableCount: Int
         let credits: [Credit]?
+        let canReset: Bool?
     }
     let plan: String?
     let windows: [Window]?
     let resets: Resets?
     let credits: [Credit]?
     let updatedAt: Int64
+}
+
+private struct ResetChoice {
+    let creditID: String
+    let title: String
+    let count: Int
+    let generation: UUID
+    let key = UUID()
+}
+
+private struct ResetResult: Decodable {
+    enum Outcome: String, Decodable { case reset, alreadyRedeemed, nothingToReset, noCredit }
+    let outcome: Outcome
 }
 
 struct UsageSettingsView: View {
@@ -66,6 +101,10 @@ private struct HostUsageView<HostPicker: View>: View {
     @State private var notice: String?
     @State private var loading = true
     @State private var generation = UUID()
+    @State private var resetChoice: ResetChoice?
+    @State private var resettingID: String?
+    @State private var redeemedIDs = Set<String>()
+    @State private var resetMessage: String?
 
     var body: some View {
         List {
@@ -93,20 +132,12 @@ private struct HostUsageView<HostPicker: View>: View {
                 ForEach(groups, id: \.self) { group in
                     Section(group) {
                         ForEach(Array(windows.filter { $0.group == group }.enumerated()), id: \.offset) { _, window in
-                            quotaRow(window)
+                            QuotaRow(window: window)
                         }
                     }
                 }
-                if let resets = report.resets {
-                    Section("用量限额重置") {
-                        LabeledContent("可用重置次数", value: resets.availableCount.formatted())
-                        ForEach(Array((resets.credits ?? []).enumerated()), id: \.offset) { _, credit in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(credit.title.isEmpty ? "限额重置" : credit.title)
-                                if let time = credit.expiresAt { Text("于 \(date(time)) 到期").font(.footnote).foregroundStyle(.secondary) }
-                            }
-                        }
-                    }
+                if agent == .codex, let resets = report.resets {
+                    resetSection(resets)
                 }
                 if let credits = report.credits {
                     Section("额度") {
@@ -121,34 +152,117 @@ private struct HostUsageView<HostPicker: View>: View {
                 Text("更新于 \(date(report.updatedAt))").font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .disabled(resettingID != nil)
+        .alert("确认重置 Codex 用量限额？", isPresented: Binding(
+            get: { resetChoice != nil }, set: { if !$0 { resetChoice = nil } }
+        ), presenting: resetChoice) { choice in
+            Button("取消", role: .cancel) {}
+            Button("确认重置", role: .destructive) {
+                Task { await redeem(choice) }
+            }
+        } message: { choice in
+            Text("将使用「\(core.name)」上 Codex 账户的「\(choice.title)」。\n\n将消耗 1 次重置机会，使用后剩余 \(choice.count - 1) 次。此操作不可撤销。")
+        }
+        .alert("Codex 用量重置", isPresented: Binding(
+            get: { resetMessage != nil }, set: { if !$0 { resetMessage = nil } }
+        )) {
+            Button("好") {}
+        } message: {
+            Text(resetMessage ?? "")
+        }
         .task(id: agent) {
+            resetChoice = nil
             report = nil
             await load()
         }
-        .refreshable { await load() }
+        .refreshable {
+            if resettingID == nil && resetChoice == nil { await load() }
+        }
+    }
+
+    private func resetSection(_ resets: UsageReport.Resets) -> some View {
+        Section {
+            LabeledContent("可用重置次数", value: resets.availableCount.formatted())
+            ForEach(Array((resets.credits ?? []).enumerated()), id: \.offset) { _, credit in
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(credit.name)
+                        if let time = credit.expiresAt {
+                            Text("于 \(date(time)) 到期").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if resets.canReset == true, resets.availableCount > 0,
+                       let id = credit.id, !id.isEmpty {
+                        if resettingID == id {
+                            ProgressView().accessibilityLabel("正在重置")
+                        } else if redeemedIDs.contains(id) {
+                            Text("已使用").foregroundStyle(.secondary)
+                        } else if !credit.expired {
+                            Button("立即重置") {
+                                resetChoice = ResetChoice(creditID: id, title: credit.name,
+                                                          count: resets.availableCount, generation: generation)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(loading || notice != nil)
+                            .accessibilityLabel("使用 \(credit.name) 重置 Codex 用量")
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("用量限额重置")
+        } footer: {
+            if resets.availableCount > 0 {
+                if resets.canReset == nil {
+                    Text("更新这台电脑的 Orbit Core 后可在手机上重置。")
+                } else if resets.canReset == false {
+                    Text("重置需要管理设备或工作空间所有者身份，并已获准提问。")
+                } else if !(resets.credits ?? []).contains(where: { $0.id != nil && !$0.expired }) {
+                    Text("暂无可用的重置明细，请下拉刷新。")
+                }
+            }
+        }
+    }
+
+    @MainActor private func redeem(_ choice: ResetChoice) async {
+        guard resettingID == nil else { return }
+        guard agent == .codex, generation == choice.generation,
+              !loading, notice == nil, !redeemedIDs.contains(choice.creditID),
+              let resets = report?.resets, resets.canReset == true, resets.availableCount == choice.count,
+              resets.credits?.contains(where: { $0.id == choice.creditID && !$0.expired }) == true else {
+            resetMessage = "额度信息已变化，未提交重置。请刷新后重新确认。"
+            return
+        }
+        resettingID = choice.creditID
+        defer { resettingID = nil }
+        let message: String
+        do {
+            let result: ResetResult = try await core.request("v1/usage/codex/reset", [
+                "confirmed": true, "creditId": choice.creditID,
+                "availableCount": choice.count, "idempotencyKey": choice.key.uuidString
+            ])
+            switch result.outcome {
+            case .reset, .alreadyRedeemed:
+                redeemedIDs.insert(choice.creditID)
+                message = "重置已完成。额度和剩余次数可能需要一点时间才会更新。"
+            case .nothingToReset:
+                message = "当前没有符合条件的限额，未消耗重置次数。"
+            case .noCredit:
+                message = "当前账户没有可用的重置次数。"
+            }
+        } catch let failure as OrbitFailure where (400...499).contains(failure.status) || failure.status == 503 {
+            message = failure.localizedDescription
+        } catch {
+            message = "重置结果待确认，请核对额度和剩余次数，勿重复提交。"
+        }
+        resetMessage = message
+        // A lost response may mean the credit was already consumed. Only re-read.
+        await load()
     }
 
     private func date(_ seconds: Int64) -> String {
         Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
-    }
-
-    private func quotaRow(_ window: UsageReport.Window) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LabeledContent(window.label) {
-                if let percent = window.remainingPercent {
-                    Text("剩余 \((percent / 100).formatted(.percent.precision(.fractionLength(0...1))))")
-                } else if let amount = window.remainingAmount {
-                    Text("剩余 \(amount.formatted())")
-                } else { Text("暂无数据") }
-            }
-            if let percent = window.remainingPercent {
-                ProgressView(value: percent, total: 100).tint(percent == 0 ? .orange : .accentColor)
-                if let amount = window.remainingAmount { Text("剩余 \(amount.formatted())").font(.footnote) }
-            }
-            if let reset = window.resetsAt {
-                Text("于 \(date(reset)) 重置").font(.footnote).foregroundStyle(.secondary)
-            }
-        }.padding(.vertical, 4)
     }
 
     @MainActor private func load() async {
@@ -169,5 +283,101 @@ private struct HostUsageView<HostPicker: View>: View {
                 notice = error.localizedDescription
             }
         }
+    }
+}
+
+private struct QuotaRow: View {
+    let window: UsageReport.Window
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(window.label).font(.body.weight(.medium))
+            if let reset = window.resetsAt {
+                TimelineView(.everyMinute) { context in
+                    let remaining = TimeInterval(reset) - context.date.timeIntervalSince1970
+                    VStack(alignment: .leading, spacing: 12) {
+                        if remaining > 0 {
+                            usage
+                            let countdown = "\(timeLeft(remaining))后重置"
+                            if let duration = window.duration {
+                                let elapsed = max(0, 1 - remaining / duration)
+                                meter("已过 \(Int(elapsed * 100))%", countdown, fraction: elapsed, color: .teal)
+                            } else {
+                                Text(countdown).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("已到重置时间，下拉刷新额度").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else {
+                usage
+            }
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var usage: some View {
+        if let percent = window.remainingPercent {
+            let remaining = min(1, max(0, percent / 100))
+            let format = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0...1))
+            meter("已用 \((1 - remaining).formatted(format))", "剩余 \(remaining.formatted(format))",
+                  fraction: 1 - remaining, color: remaining == 0 ? .orange : .blue)
+        }
+        if let amount = window.remainingAmount {
+            Text("剩余 \(amount.formatted())").font(.subheadline).foregroundStyle(.secondary)
+        } else if window.remainingPercent == nil {
+            Text("暂无额度数据").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private func meter(_ leading: String, _ trailing: String, fraction: Double, color: Color) -> some View {
+        VStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(leading).fontWeight(.medium)
+                Spacer(minLength: 8)
+                Text(trailing).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            }
+            .font(.subheadline)
+            .monospacedDigit()
+
+            GeometryReader { geometry in
+                color.opacity(0.2)
+                    .overlay(alignment: .leading) {
+                        color.frame(width: geometry.size.width * fraction)
+                    }
+                    .clipShape(Capsule())
+            }
+            .frame(height: 7)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func timeLeft(_ seconds: TimeInterval) -> String {
+        let minutes = Int(ceil(seconds / 60))
+        let hours = minutes / 60
+        if hours >= 24 {
+            let days = "\(hours / 24) 天"
+            return hours % 24 == 0 ? days : "\(days) \(hours % 24) 小时"
+        }
+        if hours > 0 {
+            return minutes % 60 == 0 ? "\(hours) 小时" : "\(hours) 小时 \(minutes % 60) 分钟"
+        }
+        return seconds < 60 ? "不到 1 分钟" : "\(minutes) 分钟"
+    }
+}
+
+#Preview("用量与重置进度") {
+    let now = Int64(Date.now.timeIntervalSince1970)
+    List {
+        Section("Codex") {
+            QuotaRow(window: .init(group: "Codex", label: "每周使用限额", remainingPercent: 49,
+                                   remainingAmount: nil, resetsAt: now + 143 * 3600, windowDurationMins: nil))
+            QuotaRow(window: .init(group: "Codex", label: "5 小时使用限额", remainingPercent: 72,
+                                   remainingAmount: nil, resetsAt: now + 95 * 60, windowDurationMins: 300))
+        }
+        QuotaRow(window: .init(group: "Codex", label: "每周使用限额", remainingPercent: 0,
+                               remainingAmount: nil, resetsAt: now - 60, windowDurationMins: 10080))
     }
 }

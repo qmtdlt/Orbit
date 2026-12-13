@@ -9,7 +9,7 @@
 | 名称 | 计划路径（相对仓库根） | 边界 |
 | --- | --- | --- |
 | Orbit Core | `services/orbit-core/` | 主机上的 Go 服务，使用本机已有的 Agent 登录状态，管理会话并写入 SQLite 事件日志。入口为 `cmd/orbit-core/`。 |
-| Orbit Desktop | `apps/orbit-desktop/` | Windows、macOS 桌面客户端。Vue 负责界面，Tauri 负责系统集成。 |
+| Orbit Desktop | `apps/orbit-desktop/` | Windows、macOS 桌面客户端。Vue 负责界面，Tauri 负责系统集成。[开发、配对和终端说明](../apps/orbit-desktop/README.md) |
 | Orbit Mobile | `apps/orbit-mobile/ios/`、`apps/orbit-mobile/android/` | iPhone 与 iPad 共用 SwiftUI 工程，Android 使用 Compose 工程。两端分别管理导航、凭据、输入及重连。 |
 | Orbit Renderer | `packages/orbit-renderer/` | 将会话内容渲染为 Markdown、代码和 Diff 等视图。桌面嵌入组件，移动端加载本地 Web 资源。 |
 | Orbit Contracts | `packages/orbit-contracts/` | 跨端契约的权威定义。`openapi/` 存 Orbit API 的 HTTP 定义，`schemas/` 存 WSS 事件和渲染桥消息，`fixtures/` 存共享样例。 |

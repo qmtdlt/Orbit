@@ -111,6 +111,7 @@ private struct OrbitHome: View {
     @State private var pairing = false
     @State private var sidebarCollapsed = false
     @State private var settingsPresented = false
+    @State private var openWorkspace = false
     @AppStorage("orbit.pushDetails") private var pushDetails = false
     @Namespace private var tabHighlight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -164,6 +165,30 @@ private struct OrbitHome: View {
         .task(id: "\(phase == .active)-\(notifications.denied)-\(notifications.token ?? "")-\(pushDetails)-\(store.devices.map(\.id))") {
             if phase == .active { await notifications.sync(store.devices, showDetails: pushDetails) }
         }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            store.restore()
+            while !Task.isCancelled {
+                await store.workspace.sync(store)
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
+        .onOpenURL { url in
+            let link = url.absoluteString
+            guard link.hasPrefix(SpaceInvite.prefix) || link.hasPrefix(JoinLink.request) || link.hasPrefix(JoinLink.response) else { return }
+            store.restore()
+            store.workspace.routedLink = link
+            if !store.workspace.visible {
+                if settingsPresented || pairing { store.workspace.presentInSheet = true }
+                else { openWorkspace = true }
+            }
+        }
+        .sheet(isPresented: $openWorkspace) {
+            NavigationStack {
+                WorkspaceView(store: store)
+                    .toolbar { Button("完成") { openWorkspace = false } }
+            }
+        }
         .task(id: notifications.destination) {
             guard let route = notifications.destination else { return }
             store.restore()
@@ -191,7 +216,10 @@ private struct OrbitHome: View {
             if let route = devicePath.first, !ids.contains(route.deviceID) { devicePath = [] }
             if let link = activeConversation, !ids.contains(link.deviceID) { clearConversation() }
         }
-        .sheet(isPresented: $pairing) { NavigationStack { PairView(store: store) } }
+        .sheet(isPresented: $pairing) {
+            NavigationStack { PairView(store: store) }
+                .modifier(WorkspaceURLPresentation(store: store))
+        }
         .sheet(isPresented: $settingsPresented) {
             NavigationStack {
                 SettingsView(store: store, pushDetails: $pushDetails)
@@ -201,6 +229,7 @@ private struct OrbitHome: View {
                         }
                     }
             }
+            .modifier(WorkspaceURLPresentation(store: store))
             .presentationDragIndicator(.visible)
         }
         .onChange(of: usesSidebar) { _, regular in
@@ -552,6 +581,7 @@ private struct SettingsView: View {
             }
 
             Section {
+                NavigationLink("设备与授权") { WorkspaceView(store: store) }
                 NavigationLink("通讯方式") { ConnectionSettingsView(store: store) }
                 NavigationLink("用量与限额") { UsageSettingsView(store: store) }
             } header: {
@@ -752,7 +782,7 @@ struct PairView: View {
         Form {
             if let pending {
                 ConnectionHeader(symbol: "lock", title: "等待电脑批准",
-                                 detail: "请在电脑上核对下方确认码，一致后批准配对。")
+                                 detail: "请在电脑上核对确认码，勾选所需权限后点「确认配对」。")
                 Section {
                     Text(pending.code)
                         .font(.largeTitle.monospacedDigit().bold())
@@ -764,6 +794,11 @@ struct PairView: View {
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)
             } else {
+                if !store.workspace.hasIdentity {
+                    NavigationLink { WorkspaceView(store: store) } label: {
+                        Label("接受设备邀请", systemImage: "rectangle.connected.to.line.below")
+                    }
+                }
                 ConnectionHeader(symbol: nil, title: "连接到电脑",
                                  detail: "在电脑的 Orbit 管理页生成配对邀请，\n并在这台设备上打开 Tailscale。")
                 Section {
@@ -771,7 +806,7 @@ struct PairView: View {
                         TextField(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", text: $name)
                             .multilineTextAlignment(.trailing)
                     }
-                    LabeledContent("配对链接") {
+                    LabeledContent("配对或邀请链接") {
                         HStack(spacing: 4) {
                             TextField("粘贴链接", text: $link)
                                 .textInputAutocapitalization(.never)
@@ -796,7 +831,7 @@ struct PairView: View {
                         Task { await scan() }
                     }
                 } else {
-                    ConnectionAction(title: sending ? "正在申请…" : "申请配对") {
+                    ConnectionAction(title: sending ? "正在申请…" : (link.hasPrefix(SpaceInvite.prefix) ? "查看邀请" : "申请配对")) {
                         Task { await claim() }
                     }
                     .disabled(sending || link.isEmpty || name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -815,7 +850,9 @@ struct PairView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .sheet(isPresented: $scanning) {
+        .sheet(isPresented: $scanning, onDismiss: {
+            if !link.isEmpty && !sending { Task { await claim() } }
+        }) {
             NavigationStack { Scanner(found: { value in
                 link = value
                 error = nil
@@ -853,9 +890,18 @@ struct PairView: View {
             error = "可在系统设置中允许 Orbit 使用相机，或直接粘贴配对链接。"
             return
         }
+        link = ""
         scanning = true
     }
     private func claim() async {
+        guard !sending, pending == nil else { return }
+        let input = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        if input.hasPrefix(SpaceInvite.prefix) {
+            store.workspace.routedLink = input
+            store.workspace.presentInSheet = true
+            link = ""
+            return
+        }
         sending = true
         defer { sending = false }
         do {
@@ -869,7 +915,7 @@ struct PairView: View {
     }
 }
 
-private struct Scanner: UIViewControllerRepresentable {
+struct Scanner: UIViewControllerRepresentable {
     let found: (String) -> Void
     let failed: () -> Void
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {

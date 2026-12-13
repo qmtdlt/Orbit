@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
 )
 
@@ -19,6 +22,7 @@ type creation struct {
 	archived  bool
 	lease     string
 	project   string
+	failure   string
 	row       history.Session
 	until     time.Time
 }
@@ -76,13 +80,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if row.ID == "" {
-			problem(w, 502, "创建会话失败，请重试")
+			problem(w, 502, c.failure)
 			return
 		}
 		send(w, 200, row)
 		return
 	}
-	record := &creation{project: project, until: now.Add(15 * time.Minute), done: make(chan struct{})}
+	record := &creation{project: project, until: now.Add(15 * time.Minute), done: make(chan struct{}), failure: "创建会话失败，请重试"}
 	defer close(record.done)
 	s.creates[key] = record
 	s.writeMu.Unlock()
@@ -118,10 +122,17 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		delete(s.creates, key)
 		s.writeMu.Unlock()
 		if allowed {
+			var protocol acp.ProtocolError
+			if errors.As(err, &protocol) || errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+				record.failure = "无法连接 Codex，请检查目标电脑上的 codex-acp 安装路径和登录状态"
+				if strings.HasPrefix(project, "agy-") {
+					record.failure = "无法连接 Antigravity，请检查目标电脑上的 agy 安装路径和登录状态"
+				}
+			}
 			if errors.Is(err, history.ErrMissingProject) {
 				problem(w, 404, "找不到该项目")
 			} else {
-				archiveProblem(w, ctx, "session_create", err, "创建会话失败，请重试")
+				archiveProblem(w, ctx, "session_create", err, record.failure)
 			}
 		}
 		cancel()

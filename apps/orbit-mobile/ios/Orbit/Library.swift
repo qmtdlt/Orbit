@@ -239,7 +239,7 @@ struct ProjectsView: View {
 
     private func create(in project: Project) {
         guard core.hostInfo["mode"] == "prompt" else {
-            createError = "请先在电脑管理页为这台设备开启「允许提问」，再下拉刷新。"
+            createError = "当前只读。请在管理端的「设备与授权」检查提问权限，再下拉刷新。"
             return
         }
         let id = UUID().uuidString

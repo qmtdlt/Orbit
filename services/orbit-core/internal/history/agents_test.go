@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,6 +159,58 @@ func TestAgentsCatalogEmptyAntigravity(t *testing.T) {
 	_, _, err = agents.NewWriter(t.Context(), agyPrefix+p.ID)
 	if !errors.Is(err, ErrMissingProject) {
 		t.Fatalf("new writer for stale mirrored project: got %v, want ErrMissingProject", err)
+	}
+}
+
+func TestPartialCatalogRetainsSavedFolders(t *testing.T) {
+	for _, failed := range []string{"Codex", "Antigravity"} {
+		t.Run(failed, func(t *testing.T) {
+			root := t.TempDir()
+			store, err := LoadProjectStore(filepath.Join(root, "projects.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := store.Add(filepath.Join(root, "测试"), failed == "Antigravity")
+			if err != nil {
+				t.Fatal(err)
+			}
+			agents := NewAgents(&Reader{}, "")
+			agents.SetProjects(store)
+			healthy, unavailable := agents.agy, agents.primary
+			sessionID := "agy-live"
+			if failed == "Antigravity" {
+				healthy, unavailable = agents.primary, agents.agy
+				sessionID = "live"
+			}
+			unavailable.Command = nil
+			// Both providers use the same folder. Only the healthy one has a session.
+			p := folderProject(saved.Path)
+			p.Count = 1
+			healthy.catalog.Store(&Catalog{
+				Projects: []Project{p},
+				Sessions: map[string]Session{"live": {ID: "live", Project: p.ID}},
+			})
+			_, healthy.projectRevision = store.snapshot()
+			healthy.expires = time.Now().Add(time.Minute)
+			cat, err := agents.Catalog(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(cat.UnavailableAgents, []string{failed}) || unavailable.catalog.Load() != nil {
+				t.Fatal("partial catalog marked healthy or cached")
+			}
+			if len(cat.Projects) != 2 || !slices.Contains(cat.Projects, saved) || len(cat.Sessions) != 1 ||
+				cat.Sessions[sessionID].ID != sessionID || cat.Sessions[sessionID].Project == saved.ID {
+				t.Fatalf("incorrect partial catalog: %+v", cat)
+			}
+			if err := store.Remove(saved.ID); err != nil {
+				t.Fatal(err)
+			}
+			listed, removed := store.SplitByVisibility(cat.Projects)
+			if len(listed) != 1 || !reflect.DeepEqual(removed, []Project{saved}) {
+				t.Fatalf("removed folder became visible: %v", listed)
+			}
+		})
 	}
 }
 

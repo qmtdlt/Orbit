@@ -15,6 +15,8 @@ struct QueuedMessage: Identifiable, Decodable {
     var imageIDs: [String] { images ?? image.map { [$0] } ?? [] }
     var failed: Bool?
     var sendNow: Bool?
+    var settings: [String: String]?
+    var settingsFailed: Bool?
 
     var summary: String {
         if !text.isEmpty { return text.split(whereSeparator: \.isNewline).joined(separator: " ") }
@@ -134,6 +136,9 @@ struct ChatQueueView<Thumbnail: View>: View {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel(files.map(\.name).joined(separator: "，"))
                 }
+                if item.settingsFailed == true {
+                    Text("设置未生效，请编辑重发").font(.caption).foregroundStyle(.orange)
+                }
                 Text(verbatim: item.summary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,7 +156,7 @@ struct ChatQueueView<Thumbnail: View>: View {
                     }
                 } else if item.mode == "steer" || item.sendNow == true {
                     Text("等待插队").font(.caption)
-                } else if canGuide && !ChatSendMode.requiresIdle(item.text) {
+                } else if canGuide && item.settings == nil && !ChatSendMode.requiresIdle(item.text) {
                     Button { select(.sendNow, item) } label: {
                         HStack(spacing: 4) {
                             if !typeSize.isAccessibilitySize { Image(systemName: "arrow.turn.down.right") }

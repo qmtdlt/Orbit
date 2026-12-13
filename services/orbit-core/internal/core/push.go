@@ -95,7 +95,7 @@ func (s *Server) attachNotifications(id string, v *writeSession) {
 		s.p.mu.Lock()
 		var owner Device
 		for _, d := range s.p.devices {
-			if d.ID == v.owner && d.CanPrompt && d.Until.After(time.Now()) {
+			if d.ID == v.owner && d.CanPrompt && s.p.active(d) {
 				owner = d
 				break
 			}

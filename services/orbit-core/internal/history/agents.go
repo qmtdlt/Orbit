@@ -53,6 +53,17 @@ func (a *Agents) antigravityCatalog(ctx context.Context) (*Catalog, error) {
 	return a.agy.Catalog(bounded)
 }
 
+// A partial listing is only for display. Never cache it in the reader or
+// treat a failed session lookup as a successful empty result.
+func (r *Reader) savedCatalog() *Catalog {
+	saved, _ := r.Projects.snapshot()
+	cat := &Catalog{}
+	for _, p := range r.savedProjects(saved) {
+		cat.Projects = append(cat.Projects, p)
+	}
+	return cat
+}
+
 func (a *Agents) Catalog(ctx context.Context) (*Catalog, error) {
 	// Run independent adapters concurrently. An unavailable provider must not hide
 	// the other provider's projects.
@@ -70,15 +81,18 @@ func (a *Agents) Catalog(ctx context.Context) (*Catalog, error) {
 	if other.err != nil && err != nil {
 		return nil, errors.Join(err, other.err)
 	}
-	if other.err != nil {
-		return primary, nil
-	}
 	out := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
-	if primary != nil {
-		out.Projects = append(out.Projects, primary.Projects...)
-		for id, s := range primary.Sessions {
-			out.Sessions[id] = s
-		}
+	if err != nil {
+		primary = a.primary.savedCatalog()
+		out.UnavailableAgents = append(out.UnavailableAgents, "Codex")
+	}
+	if other.err != nil {
+		other.cat = a.agy.savedCatalog()
+		out.UnavailableAgents = append(out.UnavailableAgents, "Antigravity")
+	}
+	out.Projects = append(out.Projects, primary.Projects...)
+	for id, s := range primary.Sessions {
+		out.Sessions[id] = s
 	}
 	for _, p := range other.cat.Projects {
 		p.ID = agyPrefix + p.ID
@@ -146,6 +160,7 @@ func (a *Agents) restore(ctx context.Context, id string) (*agySession, error) {
 	}
 	return nil, ErrMissingProject
 }
+
 const agyReadCacheTTL = 15 * time.Second
 
 func (a *Agents) cacheBatchLocked(id string, batch Batch) {

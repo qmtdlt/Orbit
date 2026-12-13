@@ -1,0 +1,672 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::{
+    header::{CONTENT_TYPE, COOKIE, ORIGIN},
+    Client, Url,
+};
+use rustls::{
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{self, ring},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    DigitallySignedStruct, SignatureScheme,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    net::Ipv4Addr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tauri::State;
+use uuid::Uuid;
+use x509_parser::parse_x509_certificate;
+
+pub const ADMIN: &str = "http://127.0.0.1:47822";
+const LOCAL: &str = "http://127.0.0.1:47821";
+const VAULT_ERROR: &str = "无法读写系统凭据，请检查钥匙串或凭据管理器";
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Credential {
+    origin: String,
+    ticket: String,
+    local: bool,
+    pin: String,
+    port: u16,
+    addresses: Vec<Ipv4Addr>,
+    #[serde(default)]
+    manual: Option<Ipv4Addr>,
+}
+impl Credential {
+    fn update(&mut self, info: &Value) {
+        let Some(pin) = info["lanKey"].as_str().filter(|s| s.len() == 64) else {
+            return;
+        };
+        let Some(port) = info["lanPort"]
+            .as_str()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|n| *n > 0)
+        else {
+            return;
+        };
+        self.pin = pin.into();
+        self.port = port;
+        self.addresses = info["lanAddresses"]
+            .as_str()
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+            .filter(Ipv4Addr::is_private)
+            .take(8)
+            .collect();
+    }
+    fn save(&self, id: &str) -> Result<()> {
+        entry(id)?
+            .set_password(&serde_json::to_string(self).map_err(|_| VAULT_ERROR)?)
+            .map_err(|_| VAULT_ERROR.into())
+    }
+}
+fn entry(id: &str) -> Result<keyring::Entry> {
+    Uuid::parse_str(id).map_err(|_| "无效的设备 ID")?;
+    keyring::Entry::new("com.qmtdlt.orbit.desktop", id).map_err(|_| VAULT_ERROR.into())
+}
+
+#[derive(Default)]
+pub struct Bridge {
+    pending: Mutex<HashMap<String, (Instant, Credential)>>,
+    credentials: Mutex<HashMap<String, Credential>>,
+    routes: Mutex<HashMap<String, (Policy, Instant, Route)>>,
+}
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Policy {
+    Automatic,
+    LanOnly,
+    TailscaleOnly,
+}
+#[derive(Clone)]
+pub struct Route {
+    client: Client,
+    base: String,
+    pub label: &'static str,
+    pub host: String,
+    pub alias: String,
+}
+fn client() -> reqwest::ClientBuilder {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(115))
+}
+fn network(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        "连接超时，请检查电脑和通讯方式".into()
+    } else {
+        "无法连接 Orbit Core，请检查服务及网络".into()
+    }
+}
+async fn read(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        if bytes.len() + chunk.len() > max {
+            return Err("响应过大".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+async fn post(base: &str, origin: &str, path: &str, body: Value) -> Result<Value> {
+    let res = client()
+        .build()
+        .map_err(network)?
+        .post(format!("{base}{path}"))
+        .header(ORIGIN, origin)
+        .json(&body)
+        .send()
+        .await
+        .map_err(network)?;
+    let status = res.status();
+    let v: Value =
+        serde_json::from_slice(&read(res, 1 << 20).await?).map_err(|_| "配对响应格式错误")?;
+    if !status.is_success() {
+        return Err(v["error"].as_str().unwrap_or("配对失败").into());
+    }
+    Ok(v)
+}
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "配对缺少必要字段".into())
+}
+
+#[tauri::command]
+pub async fn pair(state: State<'_, Bridge>, link: Option<String>, name: String) -> Result<Value> {
+    let local = link.is_none();
+    let link = match link {
+        Some(value) => value,
+        None => field(&post(ADMIN, ADMIN, "/invite", json!({})).await?, "link")?.to_owned(),
+    };
+    let invalid = "请粘贴电脑管理页生成的完整 HTTPS 配对链接";
+    let url = Url::parse(link.trim()).map_err(|_| invalid)?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.path() != "/"
+    {
+        return Err(invalid.into());
+    }
+    let token = url
+        .fragment()
+        .and_then(|s| s.strip_prefix("pair="))
+        .filter(|s| !s.is_empty() && s.bytes().all(valid_char))
+        .ok_or(invalid)?;
+    let origin = url.origin().ascii_serialization();
+    let data = post(
+        if local { LOCAL } else { &origin },
+        &origin,
+        "/pair/request",
+        json!({"invite":token,"name":name}),
+    )
+    .await?;
+    let id = Uuid::new_v4().to_string();
+    let secret = Credential {
+        origin,
+        ticket: field(&data, "ticket")?.into(),
+        local,
+        pin: String::new(),
+        port: 0,
+        addresses: vec![],
+        manual: None,
+    };
+    let mut pending = state.pending.lock().unwrap();
+    pending.retain(|_, (t, _)| t.elapsed().as_secs() < 300);
+    pending.insert(id.clone(), (Instant::now(), secret));
+    Ok(json!({"id":id,"code":field(&data,"code")?}))
+}
+#[tauri::command]
+pub async fn poll_pair(state: State<'_, Bridge>, id: String) -> Result<Value> {
+    let (created, mut secret) = state
+        .pending
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .ok_or("配对已取消")?;
+    if created.elapsed().as_secs() > 300 {
+        return Err("配对已过期".into());
+    }
+    let info = post(
+        if secret.local { LOCAL } else { &secret.origin },
+        &secret.origin,
+        "/pair/status",
+        json!({"ticket":secret.ticket}),
+    )
+    .await?;
+    if info["status"] == "waiting" {
+        return Ok(Value::Null);
+    }
+    if info["status"] != "paired" {
+        return Err("配对未通过".into());
+    }
+    secret.update(&info);
+    let mut pending = state.pending.lock().unwrap();
+    if pending.remove(&id).is_none() {
+        return Err("配对已取消".into());
+    }
+    secret.save(&id)?;
+    Ok(
+        json!({"id":id,"name":info["name"],"os":info["os"],"local":secret.local,"origin":secret.origin}),
+    )
+}
+#[tauri::command]
+pub fn forget(state: State<'_, Bridge>, id: String) -> Result<()> {
+    state.pending.lock().unwrap().remove(&id);
+    let mut credentials = state.credentials.lock().unwrap();
+    match entry(&id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(_) => return Err(VAULT_ERROR.into()),
+    }
+    credentials.remove(&id);
+    state.routes.lock().unwrap().remove(&id);
+    Ok(())
+}
+
+// The paired Core pins SHA-256 of the uncompressed P-256 point, not the
+// short-lived LAN certificate. rustls still verifies proof of the private key.
+#[derive(Debug)]
+struct LanPin(String);
+impl ServerCertVerifier for LanPin {
+    fn verify_server_cert(
+        &self,
+        end: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let (_, cert) = parse_x509_certificate(end.as_ref())
+            .map_err(|_| rustls::Error::General("LAN certificate".into()))?;
+        let key = cert.public_key().subject_public_key.data.as_ref();
+        if key.len() != 65
+            || key[0] != 4
+            || !cert.validity().is_valid()
+            || format!("{:x}", Sha256::digest(key)) != self.0
+        {
+            return Err(rustls::Error::General("LAN identity mismatch".into()));
+        }
+        Ok(ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        s: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        crypto::verify_tls12_signature(
+            m,
+            c,
+            s,
+            &ring::default_provider().signature_verification_algorithms,
+        )
+    }
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        s: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        crypto::verify_tls13_signature(
+            m,
+            c,
+            s,
+            &ring::default_provider().signature_verification_algorithms,
+        )
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ECDSA_NISTP256_SHA256]
+    }
+}
+async fn choose(secret: &Credential, policy: Policy) -> Result<Route> {
+    let mut route = Route {
+        client: client().build().map_err(network)?,
+        base: secret.origin.clone(),
+        label: "Tailscale",
+        host: Url::parse(&secret.origin)
+            .map_err(|_| "电脑地址无效")?
+            .host_str()
+            .ok_or("电脑地址无效")?
+            .into(),
+        alias: format!("orbit-{:x}", Sha256::digest(secret.origin.as_bytes())),
+    };
+    if secret.local && policy == Policy::Automatic {
+        route.base = LOCAL.into();
+        route.label = "本机";
+        return Ok(route);
+    }
+    if policy != Policy::TailscaleOnly && !secret.pin.is_empty() {
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(LanPin(secret.pin.clone())))
+            .with_no_client_auth();
+        let lan = client()
+            .use_preconfigured_tls(tls)
+            .build()
+            .map_err(network)?;
+        let mut targets = vec![];
+        targets.extend(secret.manual.map(|ip| (ip, secret.port)));
+        targets.extend(discover(&secret.pin));
+        targets.extend(secret.addresses.iter().map(|ip| (*ip, secret.port)));
+        let mut seen = std::collections::HashSet::new();
+        for (addr, port) in targets.into_iter().filter(|t| seen.insert(*t)).take(12) {
+            let base = format!("https://{addr}:{port}");
+            // Probe without credentials. Never replay an actual POST on another route.
+            if lan
+                .get(format!("{base}/orbit/ready"))
+                .timeout(Duration::from_millis(850))
+                .send()
+                .await
+                .is_ok_and(|r| r.status() == 204)
+            {
+                return Ok(Route {
+                    client: lan,
+                    base,
+                    label: "局域网",
+                    host: addr.to_string(),
+                    alias: route.alias,
+                });
+            }
+        }
+    }
+    if policy == Policy::LanOnly {
+        return Err("局域网不可用。请检查同一网络下的 Core 地址和证书。".into());
+    }
+    Ok(route)
+}
+impl Bridge {
+    fn credential(&self, id: &str) -> Result<Credential> {
+        let mut cache = self.credentials.lock().unwrap();
+        if let Some(c) = cache.get(id) {
+            return Ok(c.clone());
+        }
+        let raw = entry(id)?.get_password().map_err(|_| VAULT_ERROR)?;
+        let c: Credential = serde_json::from_str(&raw).map_err(|_| VAULT_ERROR)?;
+        cache.insert(id.into(), c.clone());
+        Ok(c)
+    }
+    async fn route(&self, id: &str, c: &Credential, policy: Policy) -> Result<Route> {
+        if let Some((mode, at, r)) = self.routes.lock().unwrap().get(id) {
+            if *mode == policy && at.elapsed().as_secs() < 20 {
+                return Ok(r.clone());
+            }
+        }
+        let r = choose(c, policy).await?;
+        self.routes
+            .lock()
+            .unwrap()
+            .insert(id.into(), (policy, Instant::now(), r.clone()));
+        Ok(r)
+    }
+    pub async fn ssh_route(&self, id: &str, policy: Policy) -> Result<Route> {
+        let c = self.credential(id)?;
+        if c.local {
+            return Err("请从右上角打开本地终端".into());
+        }
+        // An explicit SSH address may be usable even while Core is offline.
+        if policy != Policy::TailscaleOnly {
+            if let Some(ip) = c.manual {
+                return Ok(Route {
+                    client: client().build().map_err(network)?,
+                    base: c.origin.clone(),
+                    label: "局域网",
+                    host: ip.to_string(),
+                    alias: format!("orbit-{:x}", Sha256::digest(c.origin.as_bytes())),
+                });
+            }
+        }
+        choose(&c, policy).await
+    }
+}
+
+fn valid_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+fn allowed(path: &str, post: bool) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|s| s.is_empty() || !s.bytes().all(valid_char))
+    {
+        return false;
+    }
+    matches!(
+        (post, parts.as_slice()),
+        (false, ["host" | "conversations" | "workspace" | "access"])
+            | (false, ["access", "policy"])
+            | (false, ["usage", "codex" | "antigravity"])
+            | (true, ["usage", "codex", "reset"])
+            | (true, ["workspace", "invite"])
+            | (true, ["sessions", _, "outbox", "file"])
+            | (true, ["folders" | "workspace" | "access"])
+            | (false, ["sessions", _, "images", _])
+            | (true, ["projects" | "transcriptions"])
+            | (
+                true,
+                ["projects", _, "sessions" | "html-preview" | "remove"]
+            )
+            | (
+                true,
+                [
+                    "sessions",
+                    _,
+                    "updates"
+                        | "live"
+                        | "takeover"
+                        | "prompts"
+                        | "stop"
+                        | "release"
+                        | "config"
+                        | "permission"
+                        | "outbox"
+                        | "archive"
+                        | "plugins"
+                ]
+            )
+    )
+}
+
+#[tauri::command]
+pub async fn request(
+    state: State<'_, Bridge>,
+    id: String,
+    policy: Policy,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value> {
+    if !allowed(&path, body.is_some()) {
+        return Err("不支持的 Orbit 接口".into());
+    }
+    let mut cred = state.credential(&id)?;
+    let route = state.route(&id, &cred, policy).await?;
+    let url = format!("{}/v1/{path}", route.base);
+    let req = match body {
+        Some(v) if path == "transcriptions" => route
+            .client
+            .post(url)
+            .header(CONTENT_TYPE, "audio/mp4")
+            .body(
+                STANDARD
+                    .decode(v.as_str().ok_or("录音无效")?)
+                    .map_err(|_| "录音无效")?,
+            ),
+        Some(v) => route.client.post(url).json(&v),
+        None => route.client.get(url),
+    };
+    let res = req
+        .header("X-Orbit-Permissions", "1")
+        .header(ORIGIN, &cred.origin)
+        .header(COOKIE, format!("__Host-orbit-device={}", cred.ticket))
+        .send()
+        .await
+        .map_err(|e| {
+            state.routes.lock().unwrap().remove(&id);
+            network(e)
+        })?;
+    let status = res.status();
+    let bytes = read(res, 64 << 20).await?;
+    let data = if status.is_success() && path.ends_with("/html-preview") {
+        Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    } else if status.is_success() && (path.contains("/images/") || path.ends_with("/outbox/file")) {
+        Value::String(STANDARD.encode(bytes))
+    } else {
+        serde_json::from_slice::<Value>(&bytes)
+            .map_err(|_| format!("Core 响应格式错误（{status}）"))?
+    };
+    if status.is_success() && path == "host" {
+        let mut cache = state.credentials.lock().unwrap();
+        if let Some(old) = cache.get_mut(&id) {
+            cred.manual = old.manual;
+            cred.update(&data);
+            if old.pin != cred.pin || old.port != cred.port || old.addresses != cred.addresses {
+                cred.save(&id)?;
+                *old = cred;
+                state.routes.lock().unwrap().remove(&id);
+            }
+        }
+    }
+    Ok(json!({"status":status.as_u16(),"route":route.label,"data":data}))
+}
+
+// Bonjour is a hint only. Every candidate still has to pass the pinned TLS probe.
+fn discover(pin: &str) -> Vec<(Ipv4Addr, u16)> {
+    use mdns_sd::{ServiceDaemon, ServiceEvent};
+    use std::sync::OnceLock;
+    type Registry = Mutex<HashMap<String, (Instant, Vec<(Ipv4Addr, u16)>)>>;
+    static FOUND: OnceLock<Registry> = OnceLock::new();
+    let Some(prefix) = pin.get(..16) else {
+        return vec![];
+    };
+    let found = FOUND.get_or_init(|| {
+        std::thread::spawn(|| {
+            let Ok(daemon) = ServiceDaemon::new() else {
+                return;
+            };
+            let Ok(events) = daemon.browse("_orbit-core._tcp.local.") else {
+                return;
+            };
+            while let Ok(event) = events.recv() {
+                let Some(registry) = FOUND.get() else {
+                    continue;
+                };
+                let mut map = registry.lock().unwrap();
+                match event {
+                    ServiceEvent::ServiceResolved(info) => {
+                        let name = info.get_fullname().to_ascii_lowercase();
+                        if name.starts_with("orbit-") && map.len() < 512 {
+                            let ips = info
+                                .get_addresses_v4()
+                                .into_iter()
+                                .filter(|ip| ip.is_private())
+                                .take(8)
+                                .map(|ip| (*ip, info.get_port()))
+                                .collect();
+                            map.insert(name, (Instant::now(), ips));
+                        }
+                    }
+                    ServiceEvent::ServiceRemoved(_, name) => {
+                        map.remove(&name.to_ascii_lowercase());
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Mutex::default()
+    });
+    let mut entries = found.lock().unwrap();
+    entries.retain(|_, (at, _)| at.elapsed().as_secs() < 300);
+    entries
+        .get(&format!("orbit-{prefix}._orbit-core._tcp.local."))
+        .map(|v| v.1.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn manual_lan(state: State<'_, Bridge>, id: String, address: String) -> Result<()> {
+    let manual = if address.trim().is_empty() {
+        None
+    } else {
+        Some(
+            address
+                .trim()
+                .parse::<Ipv4Addr>()
+                .ok()
+                .filter(Ipv4Addr::is_private)
+                .ok_or("请输入局域网 IPv4 地址")?,
+        )
+    };
+    state.credential(&id)?;
+    let mut cache = state.credentials.lock().unwrap();
+    let secret = cache.get_mut(&id).ok_or("设备已移除")?;
+    let mut next = secret.clone();
+    next.manual = manual;
+    next.save(&id)?;
+    *secret = next;
+    state.routes.lock().unwrap().remove(&id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn binding(state: State<'_, Bridge>, id: String) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(state.credential(&id)?.ticket.as_bytes())
+    ))
+}
+
+async fn on_this_machine(origin: &str) -> bool {
+    let Ok(c) = client().build() else {
+        return false;
+    };
+    let Ok(res) = c
+        .get(format!("{ADMIN}/state"))
+        .timeout(Duration::from_millis(600))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    let Ok(bytes) = read(res, 1 << 20).await else {
+        return false;
+    };
+    serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["public"] == origin)
+}
+
+// These two endpoints carry no device cookie. Never pass an issued ticket to the WebView.
+#[tauri::command]
+pub async fn exchange(
+    origin: String,
+    policy: Policy,
+    lan: Option<Value>,
+    action: String,
+    body: Value,
+) -> Result<Value> {
+    let url = Url::parse(&origin).map_err(|_| "无效的电脑地址")?;
+    if url.scheme() != "https"
+        || url.origin().ascii_serialization() != origin
+        || !matches!(action.as_str(), "claim" | "invite")
+    {
+        return Err("无效的邀请地址".into());
+    }
+    let mut cred = Credential {
+        local: policy == Policy::Automatic && on_this_machine(&origin).await,
+        origin,
+        ticket: String::new(),
+        pin: String::new(),
+        port: 0,
+        addresses: vec![],
+        manual: None,
+    };
+    if let Some(lan) = lan {
+        let ips = lan["addresses"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        cred.update(
+            &json!({"lanKey":lan["key"],"lanPort":lan["port"].to_string(),"lanAddresses":ips}),
+        );
+    }
+    let route = choose(&cred, policy).await?;
+    let res = route
+        .client
+        .post(format!("{}/workspace/{action}", route.base))
+        .header(ORIGIN, &cred.origin)
+        .timeout(Duration::from_secs(10))
+        .json(&body)
+        .send()
+        .await
+        .map_err(network)?;
+    let status = res.status();
+    let v: Value =
+        serde_json::from_slice(&read(res, 1 << 20).await?).map_err(|_| "请检查 Orbit Core 版本")?;
+    if !status.is_success() {
+        return Err(v["error"].as_str().unwrap_or("无法连接工作空间").into());
+    }
+    if action == "claim" && body.get("proof").is_some() {
+        cred.ticket = field(&v, "ticket")?.into();
+        let id = Uuid::new_v4().to_string();
+        cred.save(&id)?;
+        return Ok(
+            json!({"id":id,"local":cred.local,"envelope":v["envelope"],"computerName":v["computerName"]}),
+        );
+    }
+    Ok(json!({"nonce":v["nonce"],"host":v["host"],"reply":v["reply"]}))
+}

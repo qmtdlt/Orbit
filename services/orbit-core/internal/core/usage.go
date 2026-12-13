@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
@@ -35,7 +37,8 @@ func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "未知的服务")
 		return
 	}
-	if _, ok := s.authorized(w, r); !ok {
+	d, ok := s.authorized(w, r)
+	if !ok {
 		return
 	}
 	if err != nil {
@@ -46,5 +49,80 @@ func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
 		problem(w, 502, msg)
 		return
 	}
+	if resets := report.Resets; resets != nil {
+		resets.CanReset = s.canResetCodex(d)
+		for i, credit := range resets.Credits {
+			if !resets.CanReset || !credit.Available(report.UpdatedAt) {
+				resets.Credits[i].ID = ""
+			}
+		}
+	}
 	send(w, 200, report)
+}
+
+func (s *Server) canResetCodex(d Device) bool {
+	s.p.mu.Lock()
+	defer s.p.mu.Unlock()
+	return d.ID != "" && d.CanPrompt && d.WorkspaceKey == "" &&
+		(d.CanManage || s.p.space.trust.Owner == d.ID)
+}
+
+func (s *Server) resetCodexUsage(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.authorized(w, r)
+	if !ok {
+		return
+	}
+	if !s.canResetCodex(d) {
+		problem(w, 403, "仅允许有提问权限的管理设备或工作空间所有者重置用量。")
+		return
+	}
+	var b struct {
+		Confirmed      bool   `json:"confirmed"`
+		AvailableCount int    `json:"availableCount"`
+		CreditID       string `json:"creditId"`
+		IdempotencyKey string `json:"idempotencyKey"`
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	if !b.Confirmed || b.AvailableCount < 1 || strings.TrimSpace(b.CreditID) == "" ||
+		strings.TrimSpace(b.IdempotencyKey) == "" || len(b.IdempotencyKey) > 128 {
+		problem(w, 400, "请先选择并确认要使用的重置机会。")
+		return
+	}
+	// Do not queue a second redemption while a previous one is unresolved.
+	if !s.resetMu.TryLock() {
+		problem(w, 409, "已有重置请求正在处理，请稍后刷新额度。")
+		return
+	}
+	defer s.resetMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+	report, err := usage.Codex(ctx)
+	if err != nil {
+		problem(w, 503, "无法核对重置次数，未提交重置。")
+		return
+	}
+	resets := report.Resets
+	if resets == nil || resets.AvailableCount != b.AvailableCount ||
+		!slices.ContainsFunc(resets.Credits, func(c usage.Reset) bool {
+			return c.ID == b.CreditID && c.Available(time.Now().Unix())
+		}) {
+		problem(w, 409, "所选重置机会已不可用或次数有变化，请刷新后重新确认。")
+		return
+	}
+	fresh, ok := s.authorized(w, r)
+	if !ok {
+		return
+	}
+	if fresh.ID != d.ID || fresh.Grant != d.Grant || !s.canResetCodex(fresh) {
+		problem(w, 403, "设备授权已变化，未提交重置。")
+		return
+	}
+	outcome, err := usage.ConsumeCodexReset(ctx, b.CreditID, b.IdempotencyKey)
+	if err != nil {
+		problem(w, 502, "无法确认重置结果，请刷新额度和可用次数，勿重复提交。")
+		return
+	}
+	send(w, 200, map[string]string{"outcome": outcome})
 }

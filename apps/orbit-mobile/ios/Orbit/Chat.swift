@@ -53,6 +53,21 @@ struct Writer: Decodable {
             return blocked || item.mode == "queue"
         }
     }
+
+    func settingsForNextPrompt(_ selections: [String: String], options: [Option]) -> [String: String]? {
+        guard !selections.isEmpty else { return nil }
+        let changed = selections.contains { id, value in
+            options.first(where: { $0.id == id })?.currentValue != value
+        }
+        // Reverting to the current value may still require a change after an earlier queued prompt.
+        guard changed || outbox?.contains(where: { $0.settings != nil }) == true else { return nil }
+        var settings = selections
+        // Keep the displayed approval policy even if a model change resets it.
+        if settings["mode"] == nil {
+            settings["mode"] = options.first(where: { $0.id == "mode" })?.currentValue
+        }
+        return settings
+    }
 }
 struct Batch: Decodable { let reset: Bool; let cursor: String; let changes: [Message]; let writer: Writer }
 struct Option: Decodable, Identifiable {
@@ -80,6 +95,38 @@ struct Option: Decodable, Identifiable {
         return c.name
     }
 }
+// Apply at most one change per snapshot. A model switch can replace the other choices.
+struct SessionRestore {
+    private static let order = ["model", "reasoning_effort", "fast-mode", "mode"]
+    private var attempted: Set<String>
+    let includePreferences: Bool
+
+    init(attempted: Set<String> = [], includePreferences: Bool = true) {
+        self.attempted = attempted
+        self.includePreferences = includePreferences
+    }
+
+    var started: Bool { !attempted.isEmpty }
+
+    mutating func next(_ saved: [String: String], options: [Option]) -> (id: String, value: String)? {
+        for id in Self.order {
+            guard let value = saved[id], !attempted.contains(id),
+                  let option = options.first(where: { $0.id == id }), option.currentValue != value,
+                  option.options.contains(where: { $0.value == value }) else { continue }
+            attempted.insert(id)
+            return (id, value)
+        }
+        return nil
+    }
+
+    func missing(_ saved: [String: String], options: [Option]) -> [String] {
+        Self.order.filter { id in
+            guard let value = saved[id] else { return false }
+            return options.first(where: { $0.id == id })?.currentValue != value
+        }
+    }
+}
+
 struct Live: Decodable {
     var permissions: [ToolPermission]?
     struct Activity: Decodable, Identifiable, Equatable {
@@ -146,6 +193,7 @@ struct Live: Decodable {
 private struct Pending: Codable, Sendable {
     let requestId, text: String
     var mode: String?
+    var settings: [String: String]?
     var image: DraftImage? // Pending sends saved by older clients.
     var images: [DraftImage]?
     var files: [DraftFile]?
@@ -210,7 +258,7 @@ private struct OutgoingMessage {
     }
     @ObservationIgnored private let queueCache = NSCache<NSString, QueuedAttachments>()
     var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
-    var queueOnly: Bool { writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
+    var queueOnly: Bool { needsNewTurn || writer.serialDelivery == true || ChatSendMode.requiresIdle(draft) }
     var hasDraft: Bool { hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var canSend: Bool { hasDraft && canSubmit }
     var canSubmit: Bool {
@@ -229,6 +277,56 @@ private struct OutgoingMessage {
     var history: [Message] = []
     var writer = Writer(state: "loading")
     var live: Live?
+    private let preferences: SessionPreferences
+    private var nextSettings: [String: String] {
+        guard let pending = core.nextTurnSettings[sessionID], pending.lease == writer.lease else { return [:] }
+        return pending.values
+    }
+    var composerOptions: [Option] {
+        let selections = nextSettings
+        return (live?.options ?? []).map { option in
+            guard let value = selections[option.id] else { return option }
+            return Option(configId: option.id, currentValue: value, options: option.options)
+        }
+    }
+    var needsNewTurn: Bool {
+        writer.settingsForNextPrompt(nextSettings, options: live?.options ?? []) != nil
+    }
+    var canSelectSettings: Bool {
+        writer.lease != nil && !action && (writer.state == "ready" || writer.state == "busy")
+    }
+    var settingsHint: String? {
+        guard writer.state == "busy" || live?.running == true else { return nil }
+        if core.hostInfo["queuedSettings"] != "1" {
+            return "修改会在空闲后生效。更新电脑端 Orbit Core 后可带新设置排队发送。"
+        }
+        return "修改后，下一条消息会排队发送。当前任务和已排队的消息不受影响。"
+    }
+
+    func selectSetting(_ id: String, value: String) async {
+        guard canSelectSettings, let lease = writer.lease,
+              let option = live?.options?.first(where: { $0.id == id }),
+              option.options.contains(where: { $0.value == value }) else { return }
+        if writer.state == "ready", live?.running != true {
+            await perform("config", body: ["configId": id, "value": value])
+            return
+        }
+        var selections = nextSettings
+        selections[id] = value
+        core.nextTurnSettings[sessionID] = (lease, selections)
+        // Editing speed alone must not pull a different approval mode from another chat.
+        restoreSettings = SessionRestore(includePreferences: restoreSettings?.includePreferences ?? false)
+    }
+
+    private var restoreSettings: SessionRestore?
+    private var configuring = false
+    private(set) var settingsGeneration = 0
+    var restoringSettings: Bool {
+        if configuring { return true }
+        guard let restoreSettings, core.modern || core.hostInfo.isEmpty, live?.running != true else { return false }
+        // Core may report busy during a config write, before the next snapshot confirms it.
+        return writer.state == "ready" || (restoreSettings.started && writer.outbox?.isEmpty != false)
+    }
     private(set) var pending: Pending?
     private(set) var sending = false
     private(set) var rejected = false
@@ -284,7 +382,7 @@ private struct OutgoingMessage {
 
     var draft = ""
     private var otherAction = false
-    var action: Bool { sending || otherAction }
+    var action: Bool { sending || otherAction || restoringSettings }
     var waiting = false
     var notice: String?
     var syncError: String?
@@ -301,6 +399,7 @@ private struct OutgoingMessage {
     init(core: Connection, id: String) {
         self.core = core
         sessionID = id
+        preferences = SessionPreferences(host: core.record, agent: id.hasPrefix("agy-") ? .antigravity : .codex)
         base = "v1/sessions/\(id)/"
         let file = core.unconfirmed.file(for: id)
         pendingFile = file
@@ -520,6 +619,47 @@ private struct OutgoingMessage {
             await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
         }
     }
+    private func restoreNextSetting(lease: String, event: Live) async -> Bool {
+        guard var restore = restoreSettings, !Task.isCancelled, writer.lease == lease,
+              writer.state == "ready", !event.running,
+              permissions.isEmpty, !sending, !otherAction, !configuring else { return false }
+        let selected = nextSettings
+        let saved = restore.includePreferences ? preferences.selections.merging(selected) { _, new in new } : selected
+        let options = event.options ?? []
+        guard let change = restore.next(saved, options: options) else {
+            restoreSettings = nil
+            let missing = restore.missing(saved, options: options)
+            if !selected.isEmpty {
+                for (id, value) in selected where !missing.contains(id) {
+                    preferences.remember(id, value: value)
+                }
+                core.nextTurnSettings[sessionID] = nil
+            }
+            if !missing.isEmpty {
+                let labels = ["model": "模型", "reasoning_effort": "思考程度", "fast-mode": "速度", "mode": "操作批准"]
+                let names = missing.compactMap { labels[$0] }
+                var message = "未能应用" + names.joined(separator: "、") + "，请检查会话设置。"
+                if missing.contains("mode"), let mode = options.first(where: { $0.id == "mode" }) {
+                    message += "操作批准当前为「\(mode.currentName)」。"
+                }
+                notice = message
+            }
+            return false
+        }
+        restoreSettings = restore
+        configuring = true
+        defer { configuring = false }
+        do {
+            let _: Bool = try await core.request(base + "config", ["lease": lease, "configId": change.id, "value": change.value])
+        } catch {
+            // A lost response can still mean the change took effect. Check the actual value below.
+            guard !Task.isCancelled else { return false }
+        }
+        guard writer.lease == lease else { return false }
+        requestHistory()
+        return true
+    }
+
     func stream(lease: String) async {
         // Keep the visible fragment and byte offset across reconnects. setWriter
         // clears both when a different lease takes over.
@@ -578,9 +718,17 @@ private struct OutgoingMessage {
                 // Long polls also return unchanged snapshots while a tool is running.
                 if confirmedNetwork != core.readGeneration { confirmedNetwork = core.readGeneration }
                 if streamError != nil { streamError = nil; streamDisconnected = false }
+                if await restoreNextSetting(lease: lease, event: event) {
+                    version = 0
+                    continue
+                }
                 try await Task.sleep(for: .milliseconds(90))
             } catch {
                 guard !Task.isCancelled, core.isPaired, writer.lease == lease else { return }
+                if (error as? OrbitFailure)?.status == 501 {
+                    // A history-only adapter cannot supply settings. Keep its composer usable.
+                    restoreSettings = nil
+                }
                 if let failure = error as? OrbitFailure, [403, 409].contains(failure.status) {
                     // A rejected lease cannot recover by repeating the same live poll.
                     let wasRunning = live?.running == true
@@ -608,6 +756,11 @@ private struct OutgoingMessage {
             queueCache.removeObject(forKey: item.id as NSString)
         }
         if writer.lease != next.lease {
+            if core.nextTurnSettings[sessionID]?.lease != next.lease {
+                core.nextTurnSettings[sessionID] = nil
+            }
+            let hasSettings = !preferences.selections.isEmpty || core.nextTurnSettings[sessionID] != nil
+            restoreSettings = next.lease != nil && hasSettings ? SessionRestore() : nil
             queueCache.removeAllObjects()
             live = nil
             streamError = nil
@@ -620,6 +773,10 @@ private struct OutgoingMessage {
             if next.state == "ready" || next.outbox?.contains(where: { $0.id == id && $0.failed == true }) == true {
                 awaitingStart = nil
             }
+        }
+        // The idle event can arrive before history reports an empty queue. Wake the long poll.
+        if writer.state == "busy", next.state == "ready", restoreSettings != nil, !configuring {
+            settingsGeneration += 1
         }
         writer = next
         if next.state == "busy", next.outbox?.first?.failed != true, live == nil || !core.modern {
@@ -797,6 +954,7 @@ private struct OutgoingMessage {
                 core.activity.started(sessionID, cursor: cursor)
                 if let index = writer.outbox?.firstIndex(where: { $0.id == id }) {
                     writer.outbox?[index].failed = false
+                    writer.outbox?[index].settingsFailed = false
                 }
             }
             notice = nil
@@ -824,10 +982,15 @@ private struct OutgoingMessage {
             guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return false }
             guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return false }
         }
+        let settings = writer.settingsForNextPrompt(nextSettings, options: live?.options ?? [])
+        if settings != nil && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1") {
+            notice = "当前电脑端不支持带新设置排队，请等本轮结束后发送，或更新 Orbit Core。"
+            return false
+        }
         let mode = queueOnly ? ChatSendMode.queued : requested
         let item = Pending(requestId: UUID().uuidString, text: text,
                            mode: core.chatDelivery || core.hostInfo.isEmpty ? mode.rawValue : nil,
-                           images: images, files: files)
+                           settings: settings, images: images, files: files)
         do {
             try item.write(to: pendingFile)
         } catch {
@@ -882,6 +1045,7 @@ private struct OutgoingMessage {
             fields["text"] = item.text
             fields["requestId"] = item.requestId
             fields["mode"] = mode
+            fields["settings"] = item.settings
             let blocks = item.pictures.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }
             if blocks.count == 1 { fields["image"] = blocks[0] }
             if blocks.count > 1 { fields["images"] = blocks }
@@ -898,7 +1062,7 @@ private struct OutgoingMessage {
                     queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
                 }
                 if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
-                    writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false)]
+                    writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false, settings: item.settings)]
                 }
             }
             clearPending(accepted: true)
@@ -938,11 +1102,16 @@ private struct OutgoingMessage {
         var fields = body
         fields["lease"] = lease
         do {
-            let _: Bool = try await core.request(base + path, fields)
+            let accepted: Bool = try await core.request(base + path, fields)
             if path == "stop" { requestHistory() }
-            if path == "config", let key = body["configId"] as? String, ["model", "reasoning_effort"].contains(key), let value = body["value"] as? String {
-                let agent: ProjectAgent = sessionID.hasPrefix("agy-") ? .antigravity : .codex
-                UserDefaults.standard.set(value, forKey: Connection.sessionDefaultKey(key, agent: agent))
+            if path == "config", let key = body["configId"] as? String, let value = body["value"] as? String {
+                guard accepted else { throw OrbitFailure(message: "电脑未确认设置，请重试。") }
+                preferences.remember(key, value: value)
+                if key == "model", writer.lease == lease {
+                    // Recheck dependent choices even if the live update preceded the acknowledgement.
+                    restoreSettings = SessionRestore(attempted: ["model"])
+                    settingsGeneration += 1
+                }
             }
             if path == "release", writer.lease == lease { writeGeneration += 1; setWriter(Writer(state: "available")) }
             notice = nil
@@ -1134,7 +1303,7 @@ struct ChatView: View {
             if phase == .active, creationFields == nil { await chat.follow() }
         }
         .task(id: taking) { if taking { await chat.takeover(); taking = false } }
-        .task(id: "\(chat.writer.lease ?? "")-\(phase == .active)-\(chat.core.modern)-\(chat.core.refreshGeneration)") {
+        .task(id: "\(chat.writer.lease ?? "")-\(phase == .active)-\(chat.core.modern)-\(chat.core.refreshGeneration)-\(chat.settingsGeneration)") {
             if phase == .active, chat.core.modern, let lease = chat.writer.lease { await chat.stream(lease: lease) }
         }
         .alert("在当前项目新建会话？", isPresented: $confirmRecovery) {
@@ -1193,12 +1362,12 @@ struct ChatView: View {
     private var optionsContent: some View {
         NavigationStack {
             Form {
-                ForEach((chat.live?.options ?? []).filter { $0.id != "mode" }) { option in
+                ForEach(chat.composerOptions.filter { $0.id != "mode" }) { option in
                     Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
-                        Task { await chat.perform("config", body: ["configId": option.id, "value": value]) }
+                        Task { await chat.selectSetting(option.id, value: value) }
                     })) {
                         ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
-                    }.disabled(chat.action || chat.writer.state != "ready")
+                    }.disabled(!chat.canSelectSettings)
                 }
                 if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
                     Text("快速模式会增加用量。").font(.footnote).foregroundStyle(.secondary)
@@ -1209,6 +1378,7 @@ struct ChatView: View {
                         if let notice = chat.notice { Text(notice) }
                     }.navigationTitle("操作批准")
                 }
+                if let hint = chat.settingsHint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
                 if let notice = chat.notice { Text(notice) }
             }
             .navigationTitle("会话设置").navigationBarTitleDisplayMode(.inline)
@@ -1218,12 +1388,12 @@ struct ChatView: View {
     }
     @ViewBuilder private var permissionSettings: some View {
         let isAntigravity = projectID.hasPrefix("agy-")
-        let mode = chat.live?.options?.first(where: { $0.id == "mode" })
+        let mode = chat.composerOptions.first(where: { $0.id == "mode" })
         Section {
             if let mode {
                 ForEach(mode.options, id: \.value) { choice in
                     Button {
-                        Task { await chat.perform("config", body: ["configId": mode.id, "value": choice.value]) }
+                        Task { await chat.selectSetting(mode.id, value: choice.value) }
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -1245,7 +1415,7 @@ struct ChatView: View {
                         }
                     }
                     .tint(choice.value == "agent-full-access" ? .orange : .primary)
-                    .disabled(chat.action || chat.writer.state != "ready")
+                    .disabled(!chat.canSelectSettings)
                 }
             } else if isAntigravity {
                 Text("当前电脑端未提供可切换的模式，将遵循 Antigravity 在电脑上的权限规则。需要你决定时，聊天页会直接弹出待批准操作。")
@@ -1257,8 +1427,11 @@ struct ChatView: View {
             Text("操作批准")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                if mode != nil, chat.writer.state != "ready" {
-                    Text("请等当前回复完成后再切换模式。")
+                if mode != nil {
+                    Text("此选择会用于这台电脑上同一助手的所有项目，包括新建和重新打开的对话。")
+                }
+                if mode != nil, let hint = chat.settingsHint {
+                    Text(hint)
                 }
                 if isAntigravity {
                     Link(destination: URL(string: "https://antigravity.google/docs/ide/extensions/acp/#permissions")!) {
@@ -1376,7 +1549,7 @@ struct ChatView: View {
                     composer.disabled(chat.editingQueueID != nil)
                 }
                 .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
-            case "readOnly": Label("只读 · 可在电脑管理页开启「允许提问」", systemImage: "eye").font(.footnote)
+            case "readOnly": Label("只读 · 请在管理端的「设备与授权」检查权限", systemImage: "eye").font(.footnote)
             case "occupied": Text("其他设备正在提问，仍可跟读").font(.footnote)
             default: ProgressView(chat.writer.state == "loading" ? "正在同步会话" : "正在连接会话")
             }
@@ -1442,13 +1615,17 @@ struct ChatView: View {
     }
 
     private var sendHint: String? {
-        guard chat.pending == nil, chat.hasDraft, chat.core.chatDelivery, chat.live?.running == true else { return nil }
+        guard chat.pending == nil, chat.hasDraft, chat.core.chatDelivery else { return nil }
+        if chat.needsNewTurn {
+            return chat.core.hostInfo["queuedSettings"] == "1" ? "排队发送" : "等待空闲"
+        }
+        guard chat.live?.running == true else { return nil }
         return chat.queueOnly || sendMode == .queued ? "排队发送" : "补充当前任务"
     }
 
     private var composer: some View {
         @Bindable var chat = chat
-        let options = chat.live?.options ?? []
+        let options = chat.composerOptions
         let model = options.first { $0.id == "model" }?.currentName
         let effort = options.first { $0.id == "reasoning_effort" }?.currentName
         let stopTurn = !chat.hasDraft && !chat.action && !chat.loadingAttachment ? chat.stoppableTurn : nil
@@ -1594,7 +1771,7 @@ struct ChatView: View {
                     }
                 } label: {
                     Group {
-                        if chat.sending {
+                        if chat.sending || chat.restoringSettings {
                             ProgressView().controlSize(.small).tint(chatAccent)
                         } else {
                             Image(systemName: stopTurn == nil ? "arrow.up" : "stop.fill")
@@ -1608,7 +1785,7 @@ struct ChatView: View {
                     .contentShape(Circle())
                 }
                 .hoverEffect(.highlight)
-                .accessibilityLabel(chat.sending ? "正在发送" : (stopTurn == nil ? "发送" : "停止回复"))
+                .accessibilityLabel(chat.restoringSettings ? "正在恢复会话设置" : (chat.sending ? "正在发送" : (stopTurn == nil ? "发送" : "停止回复")))
                 .accessibilityHint(sendHint ?? "")
                 .contextMenu {
                     if chat.core.chatDelivery && !chat.queueOnly && chat.canSend {

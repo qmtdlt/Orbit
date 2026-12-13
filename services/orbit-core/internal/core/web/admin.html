@@ -15,15 +15,17 @@
     <section class="pairing" aria-labelledby="pair-title">
       <img class="mark" src="/orbit-mark.png" width="64" height="64" alt="Orbit">
       <h2 id="pair-title">连接手机</h2>
-      <p>在手机上打开 Tailscale，<br>用 Orbit 或系统相机扫描配对二维码。</p>
+      <p>在手机上打开 Tailscale，<br>在 Orbit 粘贴配对链接，或扫描二维码。</p>
       <button id="invite">
         <img src="/scan-qr-code.svg" width="20" height="20" alt="">
-        生成配对二维码
+        生成配对链接和二维码
       </button>
 
       <section id="qr" class="group" hidden>
         <img id="image" width="256" height="256" alt="Orbit 手机配对二维码">
         <p>邀请 5 分钟内有效，仅可使用一次。</p>
+        <button id="copy-link">复制配对链接</button>
+        <input id="link-text" type="text" readonly hidden aria-label="配对链接">
         <a id="link">打开手机配对页</a>
       </section>
       <p id="status" role="status"></p>
@@ -33,11 +35,30 @@
         <strong id="who" dir="auto"></strong>
         <p>请核对手机屏幕上的确认码。</p>
         <strong id="code"></strong>
+        <div class="permissions">
+          <label><input type="checkbox" checked disabled> 读取项目和对话</label>
+          <label><input type="checkbox" id="pair-prompt"> 允许提问和执行任务</label>
+          <label><input type="checkbox" id="pair-share"> 管理这台电脑的授权</label>
+          <p id="share-note"></p>
+        </div>
         <div class="actions">
-          <button id="allow">允许读取聊天</button>
+          <button id="allow">确认配对</button>
           <button id="deny" class="quiet">拒绝</button>
         </div>
       </section>
+    </section>
+
+    <section class="paired" id="workspace" hidden>
+      <h2>设备与授权</h2>
+      <div class="group">
+        <strong id="workspace-code"></strong>
+        <p id="workspace-message"></p>
+        <label id="workspace-option"><input type="checkbox" id="workspace-prompt"> 允许管理端授予提问权限</label>
+        <div class="actions">
+          <button id="workspace-allow">信任工作空间</button>
+          <button id="workspace-deny" class="quiet">拒绝</button>
+        </div>
+      </div>
     </section>
 
     <section class="paired" aria-labelledby="devices-title">

@@ -17,12 +17,16 @@ import (
 type newArchive struct {
 	Archive
 	calls            int
+	failure          error
 	writer           *defaultsWriter
 	started, proceed chan struct{}
 }
 
 func (a *newArchive) NewWriter(_ context.Context, project string) (string, history.Writer, error) {
 	a.calls++
+	if a.failure != nil {
+		return "", nil, a.failure
+	}
 	if project != "project" {
 		return "", nil, history.ErrMissingProject
 	}
@@ -62,6 +66,12 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	if post("unknown", token).Code != 404 {
 		t.Fatal("unknown project accepted")
 	}
+	a.failure = acp.ProtocolError("agent closed stdout before response")
+	if w := post("project", token); w.Code != 502 || !strings.Contains(w.Body.String(), "codex-acp") ||
+		strings.Contains(w.Body.String(), a.failure.Error()) {
+		t.Fatalf("expected a safe adapter diagnostic: %s", w.Body.String())
+	}
+	a.failure = nil
 	// Saturated history reads must not prevent a new writer from opening.
 	for range cap(s.slots) {
 		s.slots <- struct{}{}
@@ -94,7 +104,7 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &row) != nil || row.ID != "new-id" || row.Project != "project" {
 		t.Fatalf("bad session: %s", w.Body.String())
 	}
-	if dup := post("project", token); dup.Code != 200 || dup.Body.String() != w.Body.String() || a.calls != 2 {
+	if dup := post("project", token); dup.Code != 200 || dup.Body.String() != w.Body.String() || a.calls != 3 {
 		t.Fatal("duplicate session")
 	}
 	if post("different", token).Code != 409 {

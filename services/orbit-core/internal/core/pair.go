@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,13 +29,18 @@ func secret(n int) string {
 func digest(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 type Device struct {
-	PushToken   string    `json:"pushToken,omitempty"`
-	PushDetails bool      `json:"pushDetails,omitempty"`
-	Grant       string    `json:"grant,omitempty"`
-	CanPrompt   bool      `json:"canPrompt,omitempty"`
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Until       time.Time `json:"until"`
+	WorkspaceRoot string    `json:"workspaceRoot,omitempty"`
+	WorkspaceKey  string    `json:"workspaceKey,omitempty"`
+	PushToken     string    `json:"pushToken,omitempty"`
+	PushDetails   bool      `json:"pushDetails,omitempty"`
+	Grant         string    `json:"grant,omitempty"`
+	CanPrompt     bool      `json:"canPrompt,omitempty"`
+	CanShare      bool      `json:"canShare,omitempty"` // One-time permission to bind a workspace.
+	CanManage     bool      `json:"canManage,omitempty"`
+	SharePrompt   bool      `json:"sharePrompt,omitempty"`
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Until         time.Time `json:"until"`
 }
 type request struct {
 	ID    string    `json:"id"`
@@ -44,6 +50,7 @@ type request struct {
 	hash  string
 }
 type pairs struct {
+	space   workspaceStore
 	mu      sync.Mutex
 	path    string
 	devices map[string]Device // keys are hashes of browser credentials
@@ -69,7 +76,15 @@ func loadPairs(path string) (*pairs, error) {
 
 // Persist before publishing a new authorization state to concurrent requests.
 func (p *pairs) save(next map[string]Device) error {
-	dir := filepath.Dir(p.path)
+	if err := savePrivate(p.path, next); err != nil {
+		return err
+	}
+	p.devices = next
+	return nil
+}
+
+func savePrivate(path string, next any) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -89,16 +104,15 @@ func (p *pairs) save(next map[string]Device) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), p.path); err != nil {
+	if err = os.Rename(f.Name(), path); err != nil {
 		return err
 	}
-	p.devices = next
 	return nil
 }
 func (p *pairs) live() map[string]Device {
 	next := map[string]Device{}
 	for k, d := range p.devices {
-		if time.Now().Before(d.Until) {
+		if p.active(d) {
 			next[k] = d
 		}
 	}
@@ -112,15 +126,42 @@ func (p *pairs) device(token string) (Device, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	d, ok := p.devices[digest(token)]
-	return d, ok && time.Now().Before(d.Until)
+	return d, ok && p.active(d)
 }
 
 func (p *pairs) allowPrompt(id string, allow bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.allowPromptLocked(id, allow, false)
+}
+func (p *pairs) allowPromptLocked(id string, allow, remote bool) error {
 	next := p.live()
 	for key, d := range next {
 		if d.ID == id {
+			if allow && !p.space.canPrompt(d) {
+				return errors.New("workspace is read-only")
+			}
+			if d.WorkspaceKey != "" {
+				t := p.space.trust
+				if remote && allow && t.ReadOnly[d.WorkspaceKey] {
+					return errors.New("restricted on computer")
+				}
+				if !remote {
+					t.ReadOnly = maps.Clone(t.ReadOnly)
+					if t.ReadOnly == nil {
+						t.ReadOnly = map[string]bool{}
+					}
+					t.ReadOnly[d.WorkspaceKey] = !allow
+				}
+				t.ManagedReadOnly = maps.Clone(t.ManagedReadOnly)
+				if t.ManagedReadOnly == nil {
+					t.ManagedReadOnly = map[string]bool{}
+				}
+				t.ManagedReadOnly[d.WorkspaceKey] = remote && !allow
+				if err := p.saveWorkspace(t); err != nil {
+					return err
+				}
+			}
 			if allow && !d.CanPrompt {
 				d.Grant = secret(12)
 			}
@@ -170,6 +211,9 @@ func (p *pairs) state() ([]Device, *request) {
 	return list, nil
 }
 func (p *pairs) decide(id string, approve bool) error {
+	return p.decideWithPermissions(id, approve, false, false)
+}
+func (p *pairs) decideWithPermissions(id string, approve, prompt, manage bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.pending
@@ -178,7 +222,15 @@ func (p *pairs) decide(id string, approve bool) error {
 	}
 	if approve {
 		next := p.live()
-		next[r.hash] = Device{ID: r.ID, Name: r.Name, Until: time.Now().Add(lifetime)}
+		d := Device{ID: r.ID, Name: r.Name, Until: time.Now().Add(lifetime), CanPrompt: prompt, CanShare: manage, SharePrompt: manage && prompt}
+		d.CanManage = manage
+		if p.space.trust.Owner != "" {
+			d.CanShare, d.SharePrompt = false, false
+		}
+		if prompt {
+			d.Grant = secret(12)
+		}
+		next[r.hash] = d
 		if err := p.save(next); err != nil {
 			return err
 		}
@@ -194,9 +246,15 @@ func (p *pairs) waiting(token string) bool {
 func (p *pairs) revoke(id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.revokeLocked(id)
+}
+func (p *pairs) revokeLocked(id string) error {
 	next := p.live()
 	for key, d := range next {
 		if d.ID == id {
+			if err := p.blockWorkspaceDevice(d); err != nil {
+				return err
+			}
 			delete(next, key)
 			return p.save(next)
 		}

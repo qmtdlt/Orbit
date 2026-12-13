@@ -2,11 +2,23 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.qmtdlt.OrbitMobile.workspace</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>orbit</string></array>
+        </dict>
+    </array>
+    <key>NSFaceIDUsageDescription</key>
+    <string>确认是你本人在授权新客户端访问工作空间。</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>发现并直连同一局域网内已配对的电脑，读取对话和发送消息。</string>
+    <string>发现并直连已配对的电脑，或在加入工作空间时向附近的新设备发送加密配置。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_orbit-core._tcp</string>
+        <string>_orbit-join._tcp</string>
     </array>
     <key>NSAppTransportSecurity</key>
     <dict>

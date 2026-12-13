@@ -54,6 +54,8 @@ struct DevicesView: View {
     @Environment(\.orbitDevicePane) private var pane
 
     private var isVisible: Bool { phase == .active && pane.visible }
+    private var usesDeviceRows: Bool { pane.isSidebar || UIDevice.current.userInterfaceIdiom == .phone }
+    private var compactRow: Bool { usesDeviceRows && !typeSize.isAccessibilitySize }
 
     var body: some View {
         ScrollView {
@@ -72,9 +74,9 @@ struct DevicesView: View {
                 }
                 .padding(.top, 64)
             } else {
-                let columnCount = (pane.isSidebar || typeSize.isAccessibilitySize) ? 1 : 2
+                let columnCount = (usesDeviceRows || typeSize.isAccessibilitySize) ? 1 : 2
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
-                LazyVGrid(columns: columns, spacing: pane.isSidebar ? 10 : 14) {
+                LazyVGrid(columns: columns, spacing: usesDeviceRows ? 10 : 14) {
                     ForEach(store.devices) { core in
                         deviceCard(core)
                     }
@@ -88,7 +90,10 @@ struct DevicesView: View {
         .task(id: isVisible ? store.devices.map(\.id) : nil) {
             if isVisible { await libraries.load(store.devices) }
         }
-        .refreshable { await libraries.load(store.devices, force: true) }
+        .refreshable {
+            await store.workspace.sync(store)
+            await libraries.load(store.devices, force: true)
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button(action: add) { Label("添加设备", systemImage: "plus") }
@@ -103,10 +108,16 @@ struct DevicesView: View {
             TextField("设备名称", text: $nameDraft)
             Button("取消", role: .cancel) {}
             Button("保存") {
-                do { try store.update(device, nickname: nameDraft) }
+                do { try store.workspace.rename(device, to: nameDraft, store: store) }
                 catch { store.notice = error.localizedDescription }
             }
-        } message: { _ in Text("清空名称可恢复电脑原名。") }
+        } message: { device in
+            if store.workspace.computer(for: device) != nil {
+                Text("名称会同步到工作空间的其他设备。清空后恢复电脑原名。")
+            } else {
+                Text("清空名称可恢复电脑原名。")
+            }
+        }
         .confirmationDialog("断开后需要重新配对", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), presenting: removing) { device in
@@ -115,20 +126,19 @@ struct DevicesView: View {
     }
 
     private func deviceCard(_ core: Connection) -> some View {
-        let compactRow = pane.isSidebar && !typeSize.isAccessibilitySize
         let shape = RoundedRectangle(cornerRadius: compactRow ? 16 : 22, style: .continuous)
         return Group {
             if compactRow {
                 HStack(alignment: .center, spacing: 10) {
                     deviceIdentity(core, nameLines: 1)
                     Spacer(minLength: 4)
-                    deviceActions(core, compact: true)
+                    deviceActions(core)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     deviceIdentity(core, nameLines: 2)
                     Spacer(minLength: 0)
-                    deviceActions(core, compact: false)
+                    deviceActions(core)
                 }
             }
         }
@@ -152,30 +162,37 @@ struct DevicesView: View {
 
     private func deviceIdentity(_ core: Connection, nameLines: Int) -> some View {
         let platform = HostPlatform(core.record.os)
+        let iconWidth: CGFloat? = compactRow && !pane.isSidebar ? platformIconSize + 2 : nil
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 platform.icon(size: platformIconSize)
                     .font(.subheadline.weight(.semibold))
+                    .frame(width: iconWidth)
                     .accessibilityHidden(true)
                 Text(core.name).font(.headline).lineLimit(nameLines)
                     .accessibilityLabel("\(core.name)，\(platform.rawValue)")
                     .accessibilityIdentifier("device-name")
             }
-            let route = core.routeLabel ?? "未连接"
+            let pending = store.workspace.computer(for: core).map { store.workspace.namePending($0) } ?? false
+            let route = pending ? "名称待同步" : (core.routeLabel ?? "未连接")
             Text(route).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.leading, iconWidth.map { $0 + 6 } ?? 0)
                 .accessibilityLabel("当前连接，\(route)")
                 .accessibilityIdentifier("device-route")
         }
     }
 
-    private func deviceActions(_ core: Connection, compact: Bool) -> some View {
-        HStack(spacing: compact ? 2 : 0) {
+    private func deviceActions(_ core: Connection) -> some View {
+        let compact = compactRow
+        let sidebar = compact && pane.isSidebar
+        let buttonSize: CGFloat = sidebar ? 40 : 44
+        return HStack(spacing: compact ? (sidebar ? 2 : 6) : 0) {
             if let agents = core.agents, !agents.isEmpty {
                 ForEach(agents, id: \.self) { agent in
                     Button { openDevice(core.id, agent) } label: {
                         Image(agent.icon).renderingMode(.original).resizable().scaledToFit()
                             .frame(maxWidth: compact ? 32 : 40, maxHeight: compact ? 32 : 40)
-                            .frame(minWidth: compact ? 38 : 32, maxWidth: compact ? 40 : 44, minHeight: compact ? 40 : 44)
+                            .frame(minWidth: sidebar ? 38 : (compact ? 44 : 32), maxWidth: buttonSize, minHeight: buttonSize)
                             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -186,16 +203,16 @@ struct DevicesView: View {
                 }
             } else if libraries.errors[core.id] != nil {
                 Button("重试") { Task { await libraries.load(core, force: true) } }
-                    .frame(minHeight: compact ? 40 : 44)
+                    .frame(minHeight: buttonSize)
             } else {
                 ProgressView().accessibilityLabel("正在读取可用应用")
-                    .frame(height: compact ? 40 : 44)
+                    .frame(height: buttonSize)
             }
             if !compact { Spacer(minLength: 0) }
             Button { terminal = core } label: {
                 Image(systemName: "terminal.fill")
                     .font(.system(size: compact ? 19 : 23))
-                    .frame(width: compact ? 40 : 44, height: compact ? 40 : 44)
+                    .frame(width: buttonSize, height: buttonSize)
                     .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
