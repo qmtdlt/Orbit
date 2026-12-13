@@ -138,7 +138,9 @@ func asset(name, mime string) http.HandlerFunc {
 func (s *Server) Admin() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /{$}", asset("admin.html", "text/html; charset=utf-8"))
-	m.HandleFunc("GET /style.css", asset("style.css", "text/css"))
+	m.HandleFunc("GET /admin.css", asset("admin.css", "text/css"))
+	m.HandleFunc("GET /orbit-mark.png", asset("orbit-mark.png", "image/png"))
+	m.HandleFunc("GET /scan-qr-code.svg", asset("scan-qr-code.svg", "image/svg+xml"))
 	m.HandleFunc("GET /admin.js", asset("admin.js", "text/javascript"))
 	m.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		devices, pending := s.p.state()

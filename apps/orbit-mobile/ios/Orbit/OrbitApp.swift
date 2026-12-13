@@ -194,9 +194,7 @@ private struct OrbitHome: View {
         .sheet(isPresented: $pairing) { NavigationStack { PairView(store: store) } }
         .sheet(isPresented: $settingsPresented) {
             NavigationStack {
-                SettingsView(store: store, pushDetails: $pushDetails, inSheet: true)
-                    .navigationTitle("设置")
-                    .navigationBarTitleDisplayMode(.inline)
+                SettingsView(store: store, pushDetails: $pushDetails)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { settingsPresented = false }
@@ -491,64 +489,127 @@ private struct OrbitHome: View {
 private struct SettingsView: View {
     let store: DeviceStore
     @Binding var pushDetails: Bool
-    var inSheet = false
     @State private var showQuickPrompts = false
     @AppStorage(ChatSendMode.preferenceKey) private var sendMode = ChatSendMode.immediate
     @AppStorage("orbit.autoRead") private var autoRead = false
     @EnvironmentObject private var notifications: CompletionNotifications
     @Environment(\.openURL) private var openURL
+    @ScaledMetric(relativeTo: .subheadline) private var sectionIconWidth: CGFloat = 20
+
+    private var opensSystemSettings: Bool {
+        notifications.denied || notifications.token != nil
+    }
+
     var body: some View {
         Form {
             Section {
+                Button { showQuickPrompts = true } label: {
+                    HStack {
+                        Text("快捷提示词")
+                        Spacer()
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 Picker("默认发送方式", selection: $sendMode) {
                     ForEach(ChatSendMode.allCases, id: \.self) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
                 .pickerStyle(.menu)
-            } footer: {
-                Text("回复进行中时，立刻发送会补充到当前任务，排队发送会等本轮结束。仅支持排队的会话会自动排队。")
-            }
-            Section {
-                NavigationLink { ConnectionSettingsView(store: store) } label: {
-                    Label("通讯方式", systemImage: "network")
-                }
-                NavigationLink { UsageSettingsView(store: store) } label: {
-                    Label("用量与限额", systemImage: "gauge.with.dots.needle.67percent")
-                }
-                Button { showQuickPrompts = true } label: {
-                    Label("快捷提示词", systemImage: "text.quote")
-                }
-            }
-            Section {
-                Toggle("自动播报", isOn: $autoRead)
-                NavigationLink {
-                    SpeechSettingsView()
-                } label: {
-                    Label("语音朗读", systemImage: "speaker.wave.2")
-                }
-            } footer: {
-                Text("停留在对话中时，自动朗读新出现的回复文字。")
-            }
-            Section {
-                Button(notifications.denied || notifications.token != nil ? "系统通知设置" : "开启通知") {
-                    if notifications.denied || notifications.token != nil {
-                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-                    } else { Task { await notifications.refresh(request: true) } }
-                }
-                Toggle("显示任务详情", isOn: $pushDetails)
-                if !notifications.status.isEmpty { Text(notifications.status).font(.footnote) }
+                .tint(.secondary)
             } header: {
-                Text("任务完成通知")
+                sectionTitle("对话", icon: "bubble.left")
             } footer: {
-                Text("开启后，助手、项目、对话标题和回复节选会经 Apple 推送，可能显示在锁屏上。更改在各台电脑同步成功后生效。")
+                Text(sendMode == .immediate
+                     ? "回复期间，新消息会加入当前任务。部分对话只支持排队。"
+                     : "新消息会等本轮回复结束后再发送。")
             }
-            Section("关于 Orbit") {
-                LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知")
+
+            Section {
+                Toggle("自动朗读新回复", isOn: $autoRead)
+                NavigationLink("朗读方式与音色") { SpeechSettingsView() }
+                    .accessibilityLabel("语音朗读")
+            } header: {
+                sectionTitle("语音朗读", icon: "speaker.wave.2")
+            } footer: {
+                if autoRead {
+                    Text("仅在当前对话打开时朗读。")
+                }
+            }
+
+            Section {
+                notificationButton
+                Toggle("显示任务详情", isOn: $pushDetails)
+            } header: {
+                sectionTitle("任务完成通知", icon: "bell")
+            } footer: {
+                Text("显示详情时，助手、项目、对话标题和回复节选会经 Apple 推送，可能出现在锁屏上。更改在各台电脑同步后生效。")
+            }
+
+            Section {
+                NavigationLink("通讯方式") { ConnectionSettingsView(store: store) }
+                NavigationLink("用量与限额") { UsageSettingsView(store: store) }
+            } header: {
+                sectionTitle("连接与用量", icon: "network")
+            } footer: {
+                let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
+                Text("Orbit \(version)")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .accessibilityLabel("Orbit 版本 \(version)")
             }
         }
-        .toolbar(inSheet ? .visible : .hidden, for: .navigationBar)
+        .listSectionSpacing(18)
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showQuickPrompts) { QuickPromptSettings() }
+    }
+
+    private func sectionTitle(_ title: String, icon: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon)
+                .frame(width: sectionIconWidth)
+                .accessibilityHidden(true)
+            Text(title)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .textCase(nil)
+    }
+
+    private var notificationButton: some View {
+        Button {
+            if opensSystemSettings {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+            } else {
+                Task { await notifications.refresh(request: true) }
+            }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(opensSystemSettings ? "系统通知设置" : "开启通知")
+                    if !notifications.status.isEmpty {
+                        Text(notifications.status)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer()
+                Image(systemName: opensSystemSettings ? "arrow.up.right" : "bell.badge")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -619,6 +680,63 @@ private struct ConnectionSettingsView: View {
     }
 }
 
+struct ConnectionHeader: View {
+    let symbol: String?
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Group {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundStyle(Color(uiColor: .systemBackground))
+                        .frame(width: 56, height: 56)
+                        .background(Color.primary)
+                } else {
+                    Image("OrbitMark").resizable().frame(width: 56, height: 56)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityHidden(true)
+            .padding(.bottom, 4)
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Text(detail).font(.subheadline).foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+}
+
+struct ConnectionAction: View {
+    let title: String
+    var symbol: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+                Text(title)
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity, minHeight: 38)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: 16))
+        .tint(.primary)
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+}
+
 struct PairView: View {
     let store: DeviceStore
     @Environment(\.dismiss) private var dismiss
@@ -629,47 +747,80 @@ struct PairView: View {
     @State private var error: String?
     @State private var sending = false
     @State private var scanning = false
+
     var body: some View {
         Form {
-            Section {
-                VStack(alignment: .leading, spacing: 12) {
-                    Image("OrbitMark").resizable().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 15)).accessibilityHidden(true)
-                    Text("连接到电脑").font(.title.bold())
-                    Text("在电脑的 Orbit 管理页生成配对二维码，并在这台设备上打开 Tailscale。")
-                        .foregroundStyle(.secondary)
-                }.padding(.vertical, 12)
-            }.listRowBackground(Color.clear)
             if let pending {
-                Section("在电脑上核对确认码") {
-                    Text(pending.code).font(.largeTitle.monospacedDigit().bold()).textSelection(.enabled)
-                    Label("等待电脑批准", systemImage: "clock")
-                    Button("取消配对") { self.pending = nil }
+                ConnectionHeader(symbol: "lock", title: "等待电脑批准",
+                                 detail: "请在电脑上核对下方确认码，一致后批准配对。")
+                Section {
+                    Text(pending.code)
+                        .font(.largeTitle.monospacedDigit().bold())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
                 }
+                Button("取消配对") { self.pending = nil }
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
             } else {
-                Section("配对邀请") {
-                    if DataScannerViewController.isSupported {
-                        Button { Task { await scan() } } label: { Label("扫描二维码", systemImage: "qrcode.viewfinder") }
-                    }
-                    TextField("粘贴配对链接", text: $link).textInputAutocapitalization(.never)
-                        .autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("invite")
-                    LabeledContent("这台设备的名称") {
+                ConnectionHeader(symbol: nil, title: "连接到电脑",
+                                 detail: "在电脑的 Orbit 管理页生成配对邀请，\n并在这台设备上打开 Tailscale。")
+                Section {
+                    LabeledContent("设备名称") {
                         TextField(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone", text: $name)
                             .multilineTextAlignment(.trailing)
                     }
+                    LabeledContent("配对链接") {
+                        HStack(spacing: 4) {
+                            TextField("粘贴链接", text: $link)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .multilineTextAlignment(.trailing)
+                                .accessibilityIdentifier("invite")
+                            if !link.isEmpty && DataScannerViewController.isSupported {
+                                Button { Task { await scan() } } label: {
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("重新扫码")
+                            }
+                        }
+                    }
                 }
-                Button { Task { await claim() } } label: {
-                    Text(sending ? "正在申请…" : "申请配对").font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                if link.isEmpty && !sending && DataScannerViewController.isSupported {
+                    ConnectionAction(title: "扫描二维码", symbol: "qrcode.viewfinder") {
+                        Task { await scan() }
+                    }
+                } else {
+                    ConnectionAction(title: sending ? "正在申请…" : "申请配对") {
+                        Task { await claim() }
+                    }
                     .disabled(sending || link.isEmpty || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
-            if let detail = error { Text(detail).foregroundStyle(.secondary) }
+            if let error {
+                Text(error).font(.callout).foregroundStyle(.red).listRowBackground(Color.clear)
+            }
         }
+        .listSectionSpacing(20)
         .navigationTitle("添加设备")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
+            }
+        }
         .scrollDismissesKeyboard(.interactively)
         .sheet(isPresented: $scanning) {
-            NavigationStack { Scanner(found: { value in link = value; scanning = false }, failed: {
+            NavigationStack { Scanner(found: { value in
+                link = value
+                error = nil
+                scanning = false
+            }, failed: {
                 scanning = false
                 error = "相机暂时不可用，请粘贴配对链接。"
             })

@@ -1,9 +1,50 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f7f8f4"><title>设备管理 · Orbit</title><link rel="stylesheet" href="/style.css"><script defer src="/admin.js"></script></head><body>
-<header><div class="mast"><span class="mark" aria-hidden="true"></span><strong>Orbit</strong><span class="mode">设备管理</span></div></header>
-<main><h1>连接手机</h1><p>手机开启 Tailscale 后，用系统相机扫描下方二维码。</p>
-<button id="invite">生成配对二维码</button>
-<section id="qr" hidden><img id="image" width="224" height="224" alt="Orbit 手机配对二维码"><p>邀请 5 分钟内有效，可使用一次。</p><a id="link">打开手机配对页</a></section>
-<p id="status" role="status"></p>
-<section id="approval" hidden><h2>确认新设备</h2><p id="who"></p><p>请核对手机屏幕上的确认码。</p><strong id="code" class="code"></strong><div class="actions"><button id="allow">允许读取聊天</button><button id="deny" class="quiet">拒绝</button></div></section>
-<h2>已配对设备</h2><p>允许提问后，这台设备可以接手已有会话，让电脑上的 Codex 执行请求。</p><section id="devices"></section></main></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f2f2f7">
+  <title>设备管理 · Orbit</title>
+  <link rel="icon" href="/orbit-mark.png">
+  <link rel="stylesheet" href="/admin.css">
+  <script defer src="/admin.js"></script>
+</head>
+<body>
+  <header><h1>设备管理</h1></header>
+  <main>
+    <section class="pairing" aria-labelledby="pair-title">
+      <img class="mark" src="/orbit-mark.png" width="64" height="64" alt="Orbit">
+      <h2 id="pair-title">连接手机</h2>
+      <p>在手机上打开 Tailscale，<br>用 Orbit 或系统相机扫描配对二维码。</p>
+      <button id="invite">
+        <img src="/scan-qr-code.svg" width="20" height="20" alt="">
+        生成配对二维码
+      </button>
+
+      <section id="qr" class="group" hidden>
+        <img id="image" width="256" height="256" alt="Orbit 手机配对二维码">
+        <p>邀请 5 分钟内有效，仅可使用一次。</p>
+        <a id="link">打开手机配对页</a>
+      </section>
+      <p id="status" role="status"></p>
+
+      <section id="approval" class="group" hidden>
+        <h3>确认新设备</h3>
+        <strong id="who" dir="auto"></strong>
+        <p>请核对手机屏幕上的确认码。</p>
+        <strong id="code"></strong>
+        <div class="actions">
+          <button id="allow">允许读取聊天</button>
+          <button id="deny" class="quiet">拒绝</button>
+        </div>
+      </section>
+    </section>
+
+    <section class="paired" aria-labelledby="devices-title">
+      <h2 id="devices-title">已配对设备</h2>
+      <div id="devices" class="group"></div>
+      <p>允许提问后，设备可以接手已有会话，让电脑上的 Codex 执行请求。</p>
+    </section>
+  </main>
+</body>
+</html>

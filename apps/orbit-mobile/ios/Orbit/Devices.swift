@@ -1,7 +1,10 @@
 import SwiftUI
 
-private enum HostPlatform {
-    case windows, mac, linux, unknown
+private enum HostPlatform: String {
+    case windows = "Windows"
+    case mac = "macOS"
+    case linux = "Linux"
+    case unknown = "电脑"
 
     init(_ os: String?) {
         switch os {
@@ -12,12 +15,19 @@ private enum HostPlatform {
         }
     }
 
-    var icon: (symbol: String, color: Color, label: String) {
+    @ViewBuilder
+    func icon(size: CGFloat, secondary: Bool = false) -> some View {
         switch self {
-        case .windows: ("square.grid.2x2.fill", .cyan, "Windows")
-        case .mac: ("apple.logo", .blue, "macOS")
-        case .linux: ("terminal.fill", .orange, "Linux")
-        case .unknown: ("desktopcomputer", .mint, "电脑")
+        case .windows:
+            Image(systemName: "square.grid.2x2.fill").foregroundStyle(secondary ? Color.secondary : .cyan)
+        case .mac:
+            Image(systemName: "apple.logo").foregroundStyle(secondary ? Color.secondary : .blue)
+        case .linux:
+            Image("LinuxMark").renderingMode(.original).resizable()
+                .frame(width: size, height: size)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - size * 0.12 }
+        case .unknown:
+            Image(systemName: "desktopcomputer").foregroundStyle(secondary ? Color.secondary : .mint)
         }
     }
 }
@@ -33,6 +43,7 @@ struct DevicesView: View {
     let openProject: (UUID, Project) -> Void
     let openConversation: (ConversationLink) -> Void
     @ScaledMetric(relativeTo: .body) private var cardHeight: CGFloat = 112
+    @ScaledMetric(relativeTo: .subheadline) private var platformIconSize: CGFloat = 17
     @State private var terminal: Connection?
     @State private var renaming: Connection?
     @State private var nameDraft = ""
@@ -104,19 +115,18 @@ struct DevicesView: View {
     }
 
     private func deviceCard(_ core: Connection) -> some View {
-        let icon = HostPlatform(core.record.os).icon
         let compactRow = pane.isSidebar && !typeSize.isAccessibilitySize
         let shape = RoundedRectangle(cornerRadius: compactRow ? 16 : 22, style: .continuous)
         return Group {
             if compactRow {
                 HStack(alignment: .center, spacing: 10) {
-                    deviceIdentity(core, icon: icon, nameLines: 1)
+                    deviceIdentity(core, nameLines: 1)
                     Spacer(minLength: 4)
                     deviceActions(core, compact: true)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    deviceIdentity(core, icon: icon, nameLines: 2)
+                    deviceIdentity(core, nameLines: 2)
                     Spacer(minLength: 0)
                     deviceActions(core, compact: false)
                 }
@@ -140,15 +150,15 @@ struct DevicesView: View {
         }
     }
 
-    private func deviceIdentity(_ core: Connection, icon: (symbol: String, color: Color, label: String), nameLines: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func deviceIdentity(_ core: Connection, nameLines: Int) -> some View {
+        let platform = HostPlatform(core.record.os)
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: icon.symbol)
+                platform.icon(size: platformIconSize)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(icon.color)
                     .accessibilityHidden(true)
                 Text(core.name).font(.headline).lineLimit(nameLines)
-                    .accessibilityLabel("\(core.name)，\(icon.label)")
+                    .accessibilityLabel("\(core.name)，\(platform.rawValue)")
                     .accessibilityIdentifier("device-name")
             }
             let route = core.routeLabel ?? "未连接"
@@ -257,6 +267,7 @@ private struct RecentShortcut: Identifiable {
 }
 
 private struct RecentSection: View {
+    @ScaledMetric(relativeTo: .caption) private var platformIconSize: CGFloat = 13
     let title: String
     let titleWeight: Font.Weight
     let identifier: String
@@ -283,9 +294,8 @@ private struct RecentSection: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(row.title).fontWeight(titleWeight).lineLimit(2)
                                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                        let icon = row.platform.icon
-                                        Image(systemName: icon.symbol)
-                                            .accessibilityLabel(icon.label)
+                                        row.platform.icon(size: platformIconSize, secondary: true)
+                                            .accessibilityLabel(row.platform.rawValue)
                                         Text(row.detail).lineLimit(2)
                                     }
                                     .foregroundStyle(.secondary)

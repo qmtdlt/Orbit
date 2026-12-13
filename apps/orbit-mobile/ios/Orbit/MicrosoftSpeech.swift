@@ -4,10 +4,11 @@ struct SpeechVoice: Codable, Equatable, Identifiable {
     let name: String
     let shortName: String
     let locale: String
+    var gender: String?
     var id: String { shortName }
 
     enum CodingKeys: String, CodingKey {
-        case name = "LocalName", shortName = "ShortName", locale = "Locale"
+        case name = "LocalName", shortName = "ShortName", locale = "Locale", gender = "Gender"
     }
 
     static let xiaoxiao = SpeechVoice(name: "晓晓", shortName: "zh-CN-XiaoxiaoNeural", locale: "zh-CN")

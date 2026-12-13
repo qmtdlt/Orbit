@@ -65,7 +65,7 @@ struct SSHTerminalScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
                 }
                 if !editing, attempt != nil {
                     ToolbarItem(placement: .primaryAction) {
@@ -116,37 +116,41 @@ struct SSHTerminalScreen: View {
     }
 
     private func verification(_ profile: SSHProfile, destination: SSHDestination, fingerprint: String) -> some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Image(systemName: "key.fill").font(.largeTitle)
-                Text("确认主机指纹").font(.title2.bold())
-                Text("\(destination.label) · \(destination.host):\(profile.port)").font(.headline)
+        Form {
+            ConnectionHeader(symbol: "key", title: "确认主机指纹",
+                             detail: "请与电脑上的 SSH 主机指纹核对。\n确认一致后再连接，届时才会发送密码。")
+            Section {
+                LabeledContent(destination.label, value: "\(destination.host):\(profile.port)")
                 Text(fingerprint)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
-                    .padding().frame(maxWidth: .infinity)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                Text("请在电脑上核对 SSH 主机指纹。一致后再继续，密码将在确认后发送。")
-                    .font(.callout).foregroundStyle(.secondary)
-                Button("信任并连接") {
-                    var trusted = profile
-                    trusted.fingerprint = fingerprint
-                    attemptID = UUID()
-                    attempt = trusted
-                    self.fingerprint = nil
-                }
-                .buttonStyle(.borderedProminent)
-                Button("返回配置", action: edit)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6)
+            } header: {
+                Text("SSH 主机指纹").textCase(nil)
             }
-            .multilineTextAlignment(.center)
-            .padding(24)
+            ConnectionAction(title: "信任并连接") {
+                var trusted = profile
+                trusted.fingerprint = fingerprint
+                attemptID = UUID()
+                attempt = trusted
+                self.fingerprint = nil
+            }
+            Button("返回配置", action: edit)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
         }
+        .listSectionSpacing(18)
     }
 
     private func console(_ profile: SSHProfile, destination: SSHDestination, id: UUID) -> some View {
         VStack(spacing: 0) {
             if let warning {
-                Text(warning).font(.footnote).foregroundStyle(.orange).padding(8)
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.12))
             }
             SSHConsole(profile: profile, destination: destination) { event in
                 guard id == attemptID, core.isPaired else { return }
@@ -179,6 +183,8 @@ struct SSHTerminalScreen: View {
                     ProgressView("正在通过\(destination.label)连接…").tint(.white).foregroundStyle(.white)
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
             .background(.black)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -189,13 +195,18 @@ struct SSHTerminalScreen: View {
                 }
             }
             if let ended {
-                VStack(spacing: 8) {
-                    Text(ended).font(.callout).multilineTextAlignment(.center)
-                    HStack(spacing: 24) {
-                        Button("修改配置", action: edit)
+                VStack(spacing: 12) {
+                    Text(ended).font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Button("修改配置", action: edit).buttonStyle(.bordered)
                         Button("重新连接") { connect(profile) }.buttonStyle(.borderedProminent)
                     }
-                }.padding()
+                    .controlSize(.large)
+                }
+                .tint(.primary)
+                .padding(16)
+                .frame(maxWidth: .infinity)
             }
         }
     }
@@ -241,8 +252,9 @@ private struct SSHSettings: View {
 
     var body: some View {
         Form {
-            Section("电脑") {
-                LabeledContent("通讯方式", value: core.policy.title)
+            ConnectionHeader(symbol: "terminal", title: core.name,
+                             detail: "通讯方式 · " + core.policy.title)
+            Section("连接地址") {
                 if core.policy != .tailscaleOnly {
                     LabeledContent("局域网 IP") {
                         TextField("自动发现", text: $lanAddress).keyboardType(.numbersAndPunctuation)
@@ -255,21 +267,28 @@ private struct SSHSettings: View {
                     TextField("22", text: $port).keyboardType(.numberPad)
                 }
             }
+            .multilineTextAlignment(.trailing)
             Section {
                 LabeledContent("用户名") { TextField("电脑账户", text: $username) }
                 LabeledContent("密码") {
                     SecureField(canReuse ? "留空使用已保存密码" : "账户密码", text: $password)
                         .textContentType(.password)
                 }
+            } header: {
+                Text("登录账户")
             } footer: {
-                Text("沿用这台电脑的通讯方式。登录成功后，配置和密码会保存在本机钥匙串中。")
+                Text("连接成功后，配置和密码会保存在本机钥匙串中。")
+                    .multilineTextAlignment(.leading)
             }
-            Section {
-                Button("连接并记住配置") { if let profile { connect(profile) } }
-                    .disabled(profile == nil)
+            .multilineTextAlignment(.trailing)
+            ConnectionAction(title: "连接并记住配置") {
+                if let profile { connect(profile) }
             }
+            .disabled(profile == nil)
             if saved != nil {
                 Button("忘记 SSH 配置", role: .destructive) { confirmForget = true }
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
                     .confirmationDialog("删除这台电脑保存的密码和主机指纹？", isPresented: $confirmForget, titleVisibility: .visible) {
                         Button("忘记配置", role: .destructive) {
                             do {
@@ -285,9 +304,10 @@ private struct SSHSettings: View {
             }
             if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
         }
+        .listSectionSpacing(18)
+        .scrollDismissesKeyboard(.interactively)
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        .multilineTextAlignment(.trailing)
     }
 }
 
