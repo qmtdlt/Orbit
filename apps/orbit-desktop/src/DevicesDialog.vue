@@ -74,7 +74,12 @@ type Category = (typeof categories)[number]['items'][number]['id']
 type Mode = Category | 'pair' | 'settings' | 'forget'
 const dialog = ref<HTMLDialogElement>()
 const content = ref<HTMLElement>()
-onMounted(() => dialog.value?.showModal())
+onMounted(() => {
+  dialog.value?.showModal()
+  if (document.activeElement?.closest('.settings-nav')) {
+    dialog.value?.focus({ preventScroll: true })
+  }
+})
 const mode = ref<Mode>(props.accept ? 'space' : props.add ? 'pair' : props.initial ? 'settings' : 'prefs')
 const host = ref<Host>()
 const section = computed<Category>(() => {
@@ -298,6 +303,7 @@ async function forget() {
   <dialog
     class="settings-window"
     ref="dialog"
+    tabindex="-1"
     aria-labelledby="settings-heading"
     @cancel.prevent="emit('close')"
     @click.self="emit('close')"

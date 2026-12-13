@@ -213,15 +213,17 @@ private struct TextHighlight: View {
 
     var body: some View {
         GeometryReader { bounds in
-            let width = min(112, max(48, bounds.size.width * 0.62))
-            let shoulder = Color.primary.opacity(scheme == .dark ? 0.42 : 0.22)
-            LinearGradient(colors: [.clear, shoulder, .white.opacity(scheme == .dark ? 1 : 0.55), shoulder, .clear],
+            let width = min(144, max(48, bounds.size.width * 0.72))
+            let peak: Color = scheme == .dark ? .white : .black
+            let shoulder = peak.opacity(0.6)
+            LinearGradient(colors: [peak.opacity(0), shoulder, peak, peak, shoulder, peak.opacity(0)],
                            startPoint: UnitPoint(x: 0, y: 0.4), endPoint: UnitPoint(x: 1, y: 0.6))
                 .frame(width: width)
-                .offset(x: passed ? bounds.size.width + width * 0.2 : -width)
-                .animation(.linear(duration: 1.65).repeatForever(autoreverses: false), value: passed)
+                .offset(x: passed ? bounds.size.width : -width)
+                .animation(passed ? .linear(duration: 1.35).repeatForever(autoreverses: false) : nil, value: passed)
         }
         .onAppear { passed = true }
+        .onDisappear { passed = false }
     }
 }
 

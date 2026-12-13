@@ -55,6 +55,7 @@ export function overlayOutgoing(rows: Message[], items: Outgoing[], writer: Outb
   if (!items.length) return rows
   const aliases = new Map<string, string>()
   for (const item of items) {
+    if (item.waiting) continue
     const key = 'outgoing/' + item.requestId
     const queue = item.queue
     const index = item.messageId ? rows.findIndex((m) => m.role === 'user' && m.id === item.messageId) : -1

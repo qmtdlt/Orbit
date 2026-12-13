@@ -290,13 +290,14 @@ watch(
   gap: 6px;
   justify-content: flex-start;
   text-align: left;
-  font-weight: 580;
+  font-weight: 600;
   color: var(--text);
 }
 .chev {
   width: 13px;
   height: 13px;
-  color: var(--dim);
+  color: var(--second);
+  opacity: 0.78;
   transition: transform 0.14s ease;
 }
 .project-row.open .chev {
@@ -321,7 +322,8 @@ watch(
     background 0.14s;
 }
 .project-row.open .new-chat-btn {
-  opacity: 0.55;
+  color: var(--second);
+  opacity: 0.8;
 }
 .project-row:hover .new-chat-btn,
 .project-row:focus-within .new-chat-btn {
@@ -338,7 +340,7 @@ watch(
 .sessions {
   margin: 1px 0 6px 14px;
   padding-left: 8px;
-  border-left: 1px solid var(--line);
+  border-left: 1px solid var(--stroke);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -349,6 +351,7 @@ watch(
 }
 .session-row.selected {
   background: var(--on);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--purple) 16%, transparent);
 }
 .session-row.selected::before {
   content: '';
@@ -366,20 +369,24 @@ watch(
   gap: 8px;
   justify-content: flex-start;
   text-align: left;
-  color: var(--second);
+  color: var(--ink);
 }
 .session-row:hover .session-btn {
   color: var(--text);
 }
 .session-row.selected .session-btn {
   color: var(--on-text);
-  font-weight: 540;
+  font-weight: 560;
 }
 .session-row.selected .session-btn:hover {
   background: transparent;
 }
 .session-title {
   font-size: 13px;
+  font-weight: 440;
+}
+.session-row.selected .session-title {
+  font-weight: inherit;
 }
 .tree .meta {
   flex: none;

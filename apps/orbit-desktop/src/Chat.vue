@@ -14,12 +14,14 @@ import { base64, requiresIdle } from './drafts'
 import { preferences, reading, silence } from './preferences'
 import { localDictation } from './dictation'
 import ChatPicker from './ChatPicker.vue'
+import ChatProgress from './ChatProgress.vue'
+import ChatQueue from './ChatQueue.vue'
 import Modal from './Modal.vue'
 import Preferences from './Preferences.vue'
 import DraftAttachment from './DraftAttachment.vue'
 import ModelPicker from './ModelPicker.vue'
 import ApprovalPicker from './ApprovalPicker.vue'
-import { useSession, type SessionOption } from './session'
+import { useSession, type QueueEntry, type SessionOption } from './session'
 import MessageBody from './MessageBody.vue'
 import mark from './assets/orbit.png'
 
@@ -44,6 +46,7 @@ const {
   live,
   running,
   messages,
+  visibleQueue,
   approvals,
   draft,
   files,
@@ -87,6 +90,7 @@ function bottom() {
   if (history.value && props.visible && follow.value) history.value.scrollTop = history.value.scrollHeight
 }
 watch(messages, bottom, { flush: 'post' })
+watch(() => visibleQueue.value.length, bottom, { flush: 'post' })
 watch(
   () => files.value.length,
   (count, previous) => {
@@ -169,7 +173,6 @@ const status = computed(
       ready: '',
     })[writer.value.state] || '',
 )
-const activity = computed(() => live.value?.activity?.filter((x) => x.status === 'in_progress').at(-1)?.title)
 // Keep the picker in place while a config change refreshes the live snapshot.
 const engineOptions = computed<SessionOption[]>((previous) => {
   if (!writer.value.lease) return []
@@ -239,6 +242,24 @@ const progress = computed(() => {
 })
 const buttonLabel = computed(() => progress.value || (showStop.value ? '停止回复' : sendHint.value || '发送'))
 const showAlternate = computed(() => !!sendHint.value && !queueOnly.value)
+const canGuideQueue = computed(
+  () => name === 'Codex' && host.info.outboxSendNow === '1' && !writer.value.serialDelivery,
+)
+function queueRetry(entry: QueueEntry) {
+  if (entry.local) retrySend(entry.id)
+  else void action('outbox', { id: entry.id, action: 'retry' })
+}
+async function queueEdit(entry: QueueEntry) {
+  if (entry.local) await editFailed(entry.id)
+  else if (entry.queue) await editQueue(entry.queue)
+  input.value?.focus()
+}
+function queueRemove(entry: QueueEntry) {
+  void action('outbox', { id: entry.id, action: 'remove' })
+}
+function queueSendNow(entry: QueueEntry) {
+  void action('outbox', { id: entry.id, action: 'sendNow' })
+}
 let recorder: MediaRecorder | undefined
 let generation = 0,
   limit = 0
@@ -412,16 +433,14 @@ onBeforeUnmount(() => {
             {{ step.content }}
           </div>
         </div>
-        <details v-if="live?.activity?.length" class="steps">
-          <summary>
-            {{ running ? activity || '处理中' : '活动记录' }} · {{ live.activity.length }} 项
-            {{ live.elapsedMs ? ' · ' + Math.round(live.elapsedMs / 1000) + ' 秒' : '' }}
-          </summary>
-          <div v-for="a in live.activity" :key="a.id">
-            {{ a.status === 'completed' ? '✓' : a.status === 'failed' ? '×' : '·' }} {{ a.title }}
-          </div>
-        </details>
-        <small v-else-if="running">正在回复…</small>
+        <ChatProgress
+          v-if="live && (running || live.activity?.length)"
+          :key="live.turnId ?? live.activeTurn"
+          :live="live"
+          :running="running"
+          :stopping="!!stoppingTurn"
+          :antigravity="name === 'Antigravity'"
+        />
       </div>
     </div>
     <div class="compose">
@@ -453,6 +472,19 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      <ChatQueue
+        v-if="visibleQueue.length"
+        :host="host"
+        :path="path"
+        :items="visibleQueue"
+        :can-guide="canGuideQueue"
+        :disabled="working"
+        :can-retry-local="canSubmit"
+        @send-now="queueSendNow"
+        @retry="queueRetry"
+        @edit="queueEdit"
+        @remove="queueRemove"
+      />
       <div class="composer">
         <div v-if="showAlternate || live?.planMode || Object.keys(nextSettings).length" class="row hints">
           <small v-if="live?.planMode">计划模式</small>

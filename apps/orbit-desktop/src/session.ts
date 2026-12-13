@@ -28,6 +28,25 @@ import {
   cacheLibrary,
 } from './workspace'
 
+export interface QueueEntry {
+  id: string
+  text: string
+  mode: string
+  failed?: boolean
+  uncertain?: boolean
+  failure?: string
+  settingsFailed?: boolean
+  sendNow?: boolean
+  settings?: Settings
+  imageSources: (string | File)[]
+  fileNames: string[]
+  delivering?: boolean
+  uploading?: boolean
+  editing?: boolean
+  local?: boolean
+  queue?: QueueItem
+}
+
 export interface Message {
   id: string
   role: string
@@ -63,7 +82,14 @@ export interface SessionOption {
   currentValue: string
   options: { value: string; name: string; description?: string }[]
 }
-interface Live {
+export interface Activity {
+  id: string
+  title: string
+  status: string
+  kind?: string
+  beforeMessageId?: string
+}
+export interface Live {
   version: number
   phase: string
   planMode?: boolean
@@ -79,7 +105,8 @@ interface Live {
   epoch: number
   append?: boolean
   permissions?: Approval[]
-  activity?: { id: string; title: string; status: string }[]
+  activity?: Activity[]
+  thought?: string
   options?: SessionOption[]
 }
 function recentHistory(rows: Message[]) {
@@ -115,6 +142,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const sending = ref(false)
   const stoppingTurn = ref<number>()
   const outgoing = reactive<Outgoing[]>([])
+  const queuePreviews = reactive(new Map<string, File[]>())
+  const editingQueueId = ref<string>()
   const unconfirmed = computed(() => outgoing.flatMap((m) => (m.local ? [m.local] : [])))
   const draftLocked = computed(() => !loaded.value || (working.value && !sending.value))
   const reload = ref(0)
@@ -196,6 +225,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
             local,
             after: messages.value.at(-1)?.id,
             historyAnchor: history.value.at(-1)?.id,
+            waiting: local.mode === 'queue',
           })
         }
         editingId = item.edit
@@ -216,6 +246,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   onBeforeUnmount(() => {
     disposed = true
+    queuePreviews.clear()
     beforeClose.delete(flushDraft)
     flushDraft()
   })
@@ -233,6 +264,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     return !draft.value &&
       !files.value.length &&
       !outgoing.length &&
+      !writer.value.outbox?.length &&
       !working.value &&
       writer.value.state === 'ready' &&
       live.value?.phase === 'idle' &&
@@ -266,6 +298,59 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const approvals = computed(() =>
     live.value && !streamError.value ? live.value.permissions || [] : writer.value.permissions || [],
   )
+  const visibleQueue = computed<QueueEntry[]>(() => {
+    const state = writer.value
+    const inTranscript = new Set(outgoing.filter((o) => !o.waiting).map((o) => o.requestId))
+    const seenUserIds = new Set(history.value.filter((m) => m.role === 'user').map((m) => m.id))
+    const outboxIds = new Set<string>()
+    const entries: QueueEntry[] = []
+    for (const item of state.outbox ?? []) {
+      outboxIds.add(item.id)
+      if (inTranscript.has(item.id)) continue
+      if (
+        !item.failed &&
+        item.id === state.delivering &&
+        state.deliveringMessageId &&
+        seenUserIds.has(state.deliveringMessageId)
+      ) {
+        continue
+      }
+      const cachedImages = queuePreviews.get(item.id)
+      const serverImages = item.images ?? (item.image ? [item.image] : [])
+      entries.push({
+        id: item.id,
+        text: item.text,
+        mode: item.mode,
+        failed: !!item.failed,
+        settingsFailed: !!item.settingsFailed,
+        sendNow: !!item.sendNow,
+        settings: item.settings,
+        imageSources: cachedImages?.length ? cachedImages : serverImages,
+        fileNames: (item.files ?? []).map((f) => f.name),
+        delivering: state.delivering === item.id || !!item.attempting,
+        editing: editingQueueId.value === item.id,
+        queue: item,
+      })
+    }
+    for (const item of outgoing) {
+      if (!item.waiting || outboxIds.has(item.requestId)) continue
+      const localFiles = item.local?.files ?? item.uploads ?? []
+      entries.push({
+        id: item.requestId,
+        text: item.text,
+        mode: item.local?.mode ?? 'queue',
+        failed: !!item.local?.failure,
+        uncertain: !!item.local?.uncertain,
+        failure: item.local?.failure,
+        settings: item.local?.settings,
+        imageSources: localFiles.filter(isImageUpload),
+        fileNames: localFiles.filter((f) => !isImageUpload(f)).map((f) => f.name),
+        uploading: !item.local?.failure,
+        local: true,
+      })
+    }
+    return entries
+  })
   const messages = computed(() => {
     const rows = history.value.slice()
     const tip = live.value
@@ -457,16 +542,21 @@ export function useSession(tab: Tab, visible: () => boolean) {
     const index = outgoing.indexOf(item)
     if (index >= 0) outgoing.splice(index, 1)
   }
+  function cacheQueuePreview(id: string, list?: File[]) {
+    const pics = list?.filter(isImageUpload)
+    if (pics?.length) queuePreviews.set(id, pics)
+  }
   function reconcile(state: Writer, added: Message[]) {
-    if (!state.lease || (!outgoing.length && !state.outbox?.length)) return
     const queue = new Map((state.outbox ?? []).map((m) => [m.id, m]))
+    for (const id of [...queuePreviews.keys()]) {
+      if (!queue.has(id) && !outgoing.some((o) => o.requestId === id)) queuePreviews.delete(id)
+    }
+    if (!state.lease || (!outgoing.length && !state.outbox?.length)) return
     let blocked = false
+    const blockedIds = new Set<string>()
     for (const m of queue.values()) {
-      const existing = outgoing.find((o) => o.requestId === m.id)
-      if (!existing) {
-        outgoing.push({ requestId: m.id, text: m.text, after: history.value.at(-1)?.id, waiting: true })
-      } else if (blocked || (m.mode === 'queue' && state.delivering && state.delivering !== m.id)) {
-        existing.waiting = true
+      if (blocked || (m.mode === 'queue' && state.delivering && state.delivering !== m.id)) {
+        blockedIds.add(m.id)
       }
       blocked ||= !!m.failed
     }
@@ -478,18 +568,31 @@ export function useSession(tab: Tab, visible: () => boolean) {
         item.confirmed = true
         item.messageId = receipt
         item.waiting = false
+        accepted(item)
       } else if (queued) {
         item.queue = queued
+        const stayInQueue =
+          item.waiting ||
+          (!item.messageId &&
+            state.delivering !== id &&
+            !queued.attempting &&
+            (blockedIds.has(id) || queued.mode === 'queue'))
+        if (stayInQueue) {
+          cacheQueuePreview(id, item.local?.files ?? item.uploads)
+          accepted(item)
+          forgetOutgoing(item)
+          continue
+        }
         if (state.delivering === id || queued.attempting) {
           if (state.delivering === id && state.deliveringMessageId) item.messageId = state.deliveringMessageId
           item.waiting = false
         }
+        accepted(item)
       } else if (item.queue && !item.confirmed && state.receipts) {
         // Removed or taken back for editing while the transcript was open.
         forgetOutgoing(item)
         continue
       }
-      if (receipt || queued) accepted(item)
     }
     if (added.length && outgoing.length) matchEchoes(outgoing, added, state)
     if (!outgoing.some((item) => item.confirmed || (!state.receipts && item.messageId))) return
@@ -604,6 +707,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     const key = lease.value
     if (!key || working.value || !loaded.value) return
     working.value = true
+    editingQueueId.value = item.id
     try {
       if (
         (draft.value || files.value.length) &&
@@ -633,12 +737,14 @@ export function useSession(tab: Tab, visible: () => boolean) {
       files.value = attachments
       nextSettings.value = item.settings || {}
       writer.value.outbox = writer.value.outbox?.filter((m) => m.id !== item.id)
+      queuePreviews.delete(item.id)
       const edited = outgoing.find((m) => m.requestId === item.id)
       if (edited) forgetOutgoing(edited)
       await snapshot()
     } catch (e) {
       notify(e)
     } finally {
+      editingQueueId.value = undefined
       working.value = false
       refresh()
     }
@@ -742,7 +848,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
       if ('messageId' in result) {
         item.confirmed = true
         item.messageId = result.messageId
+        item.waiting = false
       } else {
+        cacheQueuePreview(requestId, local.files)
         item.queue = result
         if (!writer.value.outbox?.some((m) => m.id === requestId))
           writer.value.outbox = [...(writer.value.outbox || []), result]
@@ -789,6 +897,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     live,
     running,
     messages,
+    visibleQueue,
     approvals,
     draft,
     files,
