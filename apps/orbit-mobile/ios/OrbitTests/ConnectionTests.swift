@@ -3,6 +3,28 @@ import XCTest
 @testable import Orbit
 
 final class ConnectionTests: XCTestCase {
+    func testDeviceCardMovesRespectInsertionAndDropPositions() {
+        let mac = UUID(), linux = UUID(), win = UUID()
+        let ids = [mac, linux, win]
+        XCTAssertEqual(DeviceCardDestination.before(win).moving([mac], in: ids), [linux, mac, win])
+        XCTAssertEqual(DeviceCardDestination.end.moving([mac], in: ids), [linux, win, mac])
+        XCTAssertEqual(DeviceCardDestination.before(mac).moving([win], in: ids), [win, mac, linux])
+        XCTAssertEqual(DeviceCardDestination.slot(linux).moving([mac], in: ids), [linux, mac, win])
+        XCTAssertEqual(DeviceCardDestination.slot(mac).moving([win], in: ids), [win, mac, linux])
+        XCTAssertEqual(DeviceCardDestination.slot(win).moving([mac], in: ids), [linux, win, mac])
+    }
+
+    func testDeviceCardMovesUseCurrentDevicesAndIgnoreInvalidDrops() {
+        let mac = UUID(), linux = UUID(), win = UUID(), missing = UUID()
+        let ids = [mac, linux, win]
+        XCTAssertEqual(DeviceCardDestination.slot(linux).moving([linux], in: ids), ids)
+        XCTAssertEqual(DeviceCardDestination.before(linux).moving([mac], in: ids), ids)
+        XCTAssertEqual(DeviceCardDestination.before(missing).moving([win], in: ids), ids)
+        XCTAssertEqual(DeviceCardDestination.slot(missing).moving([mac], in: ids), ids)
+        XCTAssertEqual(DeviceCardDestination.end.moving([mac, missing], in: ids), ids)
+        XCTAssertEqual(DeviceCardDestination.end.moving([mac, win], in: ids), [linux, mac, win])
+    }
+
     func testWorkspaceNameSurvivesOfflineEditsAndDelayedReplies() throws {
         let host = try JSONDecoder().decode(SpaceHost.self, from: Data(
             #"{"id":"pc","origin":"https://orbit.example","name":"qmtdlt","nickname":"旧名称","policy":"automatic","removed":false}"#.utf8

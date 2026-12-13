@@ -1,5 +1,5 @@
 import { load, save, purge } from './store'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import codex from './assets/codex.png'
 import agy from './assets/antigravity.png'
@@ -60,6 +60,8 @@ export interface Place {
 export interface Tab extends Place {
   key: string
   session: Session
+  // Keep the editor mounted when Core assigns the real session ID.
+  creation?: { editorId: string; error: string; hasDraft?: boolean }
 }
 export const agent = (p: Project): Agent => (p.id.startsWith('agy-') ? 'Antigravity' : 'Codex')
 export const folder = (p: Project) =>
@@ -202,14 +204,16 @@ export async function refresh(h: Host) {
     if (retry) void refresh(h)
   }
 }
-export const places = computed<Place[]>(() =>
+const allPlaces = computed<Place[]>(() =>
   hosts.value.flatMap((host) => host.projects.map((project) => ({ host, project }))),
 )
 export function tabFor({ host, project }: Place, session: Session): Tab {
   return { host, project, session, key: host.id + '/' + session.id }
 }
+export const tabs = ref<Tab[]>([])
 export const conversations = computed(() => {
-  const rows: Tab[] = []
+  // Local rows stay outside the cached index and survive a concurrent refresh.
+  const rows = tabs.value.filter((t) => !t.session.id)
   for (const host of hosts.value) {
     const lookup = new Map(host.projects.map((p) => [p.id, p]))
     for (const session of host.sessions) {
@@ -219,11 +223,12 @@ export const conversations = computed(() => {
   }
   return rows.sort((a, b) => (Date.parse(b.session.updatedAt) || 0) - (Date.parse(a.session.updatedAt) || 0))
 })
-export const tabs = ref<Tab[]>([])
 export const selection = ref('')
 export const active = computed(() => tabs.value.find((t) => t.key === selection.value))
 export function openChat(t: Tab) {
   if (!tabs.value.some((item) => item.key === t.key)) tabs.value.push(t)
+  // Reopening the active chat after browsing another project won't trigger the active watcher.
+  if (selection.value === t.key) visit(t)
   selection.value = t.key
 }
 export function closeChat(key: string) {
@@ -233,21 +238,67 @@ export function closeChat(key: string) {
   if (selection.value === key) selection.value = tabs.value[Math.min(i, tabs.value.length - 1)]?.key || ''
 }
 const creations = new Map<string, string>()
-export async function newChat(place: Place) {
-  const { host, project } = place
-  const key = host.id + '/' + project.id
+export function newChat({ host, project }: Place) {
+  const key = host.id + '/new/' + project.id
+  const pending = tabs.value.find((t) => t.key === key)
+  if (pending) {
+    openChat(pending)
+    if (pending.creation?.error) void createSession(pending)
+    return
+  }
+  const tab = reactive<Tab>({
+    host,
+    project,
+    key,
+    session: { id: '', projectId: project.id, title: '新会话', updatedAt: new Date().toISOString() },
+    creation: { editorId: crypto.randomUUID(), error: '' },
+  })
+  openChat(tab)
+  void createSession(tab)
+}
+async function createSession(tab: Tab) {
+  const { host, project, key, creation } = tab
+  if (!creation || tab.session.id) return
+  creation.error = ''
+  await nextTick()
+  if (!tabs.value.includes(tab) || host.revoked) return
   const requestId = creations.get(key) || crypto.randomUUID()
   creations.set(key, requestId)
-  const { model, reasoning_effort } = defaults(place)
-  const session = await api<Session>(host, 'projects/' + project.id + '/sessions', {
-    requestId,
-    ...(host.info.sessionDefaults === '1' ? { model, reasoning_effort } : {}),
-  })
-  creations.delete(key)
+  let session: Session
+  try {
+    const { model, reasoning_effort } = defaults(tab)
+    session = await api<Session>(host, 'projects/' + project.id + '/sessions', {
+      requestId,
+      ...(host.info.sessionDefaults === '1' ? { model, reasoning_effort } : {}),
+    })
+    if (!session.id || session.projectId !== project.id) throw Error('电脑返回的会话信息无效')
+  } catch (e) {
+    creation.error = (e instanceof Error ? e.message : String(e)) || '请重试'
+    return
+  }
+  if (creations.get(key) === requestId) creations.delete(key)
   if (!hosts.value.includes(host)) return
+  const open = tabs.value.includes(tab)
+  if (!open && !host.projects.some((p) => p.id === project.id)) return
   if (!host.sessions.some((s) => s.id === session.id)) host.sessions = [session, ...host.sessions]
+  if (open) {
+    const realKey = host.id + '/' + session.id
+    // After a lost response the user may have opened the session from a refreshed index.
+    if (tabs.value.some((t) => t.key === realKey) || visits.chats.includes(realKey)) {
+      creation.error = '该对话已单独打开。重试会为当前草稿新建另一条对话。'
+      return
+    }
+    Object.assign(tab.session, session)
+    tab.key = realKey
+    if (selection.value === key) selection.value = realKey
+    // Keep the visit order even if another chat is now active.
+    const index = visits.chats.indexOf(key)
+    if (index >= 0) {
+      visits.chats[index] = realKey
+      persistVisits()
+    }
+  }
   cacheLibrary(host)
-  openChat(tabFor(place, session))
 }
 export function relative(date: string) {
   const minutes = (Date.now() - Date.parse(date)) / 60000
@@ -258,10 +309,12 @@ export function relative(date: string) {
   return new Date(date).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
 export const panel = ref<'diff' | 'preview' | 'shell' | ''>('')
-export const shellTabs = ref<{ id: string; name: string; remote?: Device }[]>([])
+export const shellTabs = ref<{ id: string; name: string; remote?: Device; cwd?: string }[]>([])
 export const shellId = ref('')
 export function openShell(host?: Host) {
-  const id = host?.id || 'local'
+  const project = !host && active.value?.host.local ? active.value.project : undefined
+  const cwd = project?.path
+  const id = host?.id ?? (cwd ? `local:${cwd}` : 'local')
   if (!shellTabs.value.some((t) => t.id === id)) {
     const remote = host
       ? {
@@ -279,8 +332,10 @@ export function openShell(host?: Host) {
       : undefined
     shellTabs.value.push({
       id,
+      cwd,
       get name() {
-        return remote ? remote.name + ' · SSH' : '本地终端'
+        if (remote) return remote.name + ' · SSH'
+        return project ? '本地终端 · ' + folder(project) : '本地终端'
       },
       remote,
     })
@@ -339,6 +394,15 @@ export async function removeHost(h: Host) {
 export const indicators = reactive<Record<string, 'busy' | 'unread' | 'pending'>>(
   JSON.parse(localStorage.orbitIndicators || '{}'),
 )
+const activityLabels = { busy: '进行中', pending: '待确认', unread: '● 未读' }
+export const activityLabel = (t: Tab) => activityLabels[indicators[t.key]]
+export const supportsArchive = (t: Tab) =>
+  !!t.session.id && agent(t.project) === 'Codex' && t.host.info.archiveCodexSession === '1'
+export function archiveBlockReason(t: Tab) {
+  if (indicators[t.key] === 'busy') return '对话正在进行，请在完成后归档。'
+  if (indicators[t.key] === 'pending') return '请先打开对话，确认待发送消息的状态。'
+  return ''
+}
 watch(indicators, (v) => (localStorage.orbitIndicators = JSON.stringify(v)))
 const visits = reactive<{ projects: string[]; chats: string[] }>(
   JSON.parse(localStorage.orbitVisits || '{"projects":[],"chats":[]}'),
@@ -350,9 +414,13 @@ function bump(list: string[], id: string) {
   list.splice(128)
 }
 const placeKey = (p: Place) => [p.host.id, agent(p.project), p.project.id].join('/')
+function persistVisits() {
+  const chats = visits.chats.filter((key) => !key.includes('/new/'))
+  localStorage.orbitVisits = JSON.stringify({ projects: visits.projects, chats })
+}
 export function visit(p: Place) {
   bump(visits.projects, placeKey(p))
-  localStorage.orbitVisits = JSON.stringify(visits)
+  persistVisits()
 }
 function read() {
   if (document.hasFocus() && indicators[selection.value] === 'unread') delete indicators[selection.value]
@@ -364,9 +432,27 @@ watch(active, (t) => {
   visit(t)
   read()
 })
-function recent<T>(list: string[], source: T[], key: (t: T) => string, n: number) {
-  const lookup = new Map(source.map((t) => [key(t), t]))
-  return list.flatMap((id) => (lookup.has(id) ? [lookup.get(id)!] : [])).slice(0, n)
+function inVisitOrder<T>(list: string[], source: T[], key: (t: T) => string) {
+  const remaining = new Map(source.map((t) => [key(t), t]))
+  const result: T[] = []
+  for (const id of list) {
+    const item = remaining.get(id)
+    if (item !== undefined) {
+      result.push(item)
+      remaining.delete(id)
+    }
+  }
+  return { visited: result, remaining }
 }
-export const recentProjects = computed(() => recent(visits.projects, places.value, placeKey, 3))
-export const recentChats = computed(() => recent(visits.chats, conversations.value, (t) => t.key, 5))
+export const projectVisitOrder = () => visits.projects.slice()
+export function orderedProjects(order: string[]) {
+  const { visited, remaining } = inVisitOrder(order, allPlaces.value, placeKey)
+  return [...visited, ...remaining.values()]
+}
+export const places = computed(() => orderedProjects(visits.projects))
+const chatOrder = computed(() => inVisitOrder(visits.chats, conversations.value, (t) => t.key))
+export const recentChats = computed(() => chatOrder.value.visited.slice(0, 5))
+export const orderedChats = computed(() => [
+  ...chatOrder.value.visited,
+  ...chatOrder.value.remaining.values(),
+])

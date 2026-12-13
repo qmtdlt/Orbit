@@ -409,7 +409,7 @@ fn allowed(path: &str, post: bool) -> bool {
         (post, parts.as_slice()),
         (false, ["host" | "conversations" | "workspace" | "access"])
             | (false, ["access", "policy"])
-            | (false, ["usage", "codex" | "antigravity"])
+            | (false, ["usage", "codex" | "antigravity" | "openai"])
             | (true, ["usage", "codex", "reset"])
             | (true, ["workspace", "invite"])
             | (true, ["sessions", _, "outbox", "file"])
@@ -665,7 +665,7 @@ pub async fn exchange(
         let id = Uuid::new_v4().to_string();
         cred.save(&id)?;
         return Ok(
-            json!({"id":id,"local":cred.local,"envelope":v["envelope"],"computerName":v["computerName"]}),
+            json!({"id":id,"local":cred.local,"envelope":v["envelope"],"computerName":v["computerName"],"hostOrder":v["hostOrder"]}),
         );
     }
     Ok(json!({"nonce":v["nonce"],"host":v["host"],"reply":v["reply"]}))

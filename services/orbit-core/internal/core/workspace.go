@@ -113,6 +113,7 @@ type workspaceTrust struct {
 	ReadOnly        map[string]bool
 	ManagedReadOnly map[string]bool
 	ComputerName    *computerName `json:",omitempty"`
+	HostOrder       *hostOrder    `json:",omitempty"`
 	roster          workspaceRoster
 }
 
@@ -130,6 +131,11 @@ type renameComputer struct {
 	Nickname *string `json:"nickname"`
 }
 
+type hostOrder struct {
+	Version int64    `json:"version"`
+	Hosts   []string `json:"hosts"`
+}
+
 func (s *workspaceStore) computerName() *computerName {
 	for _, h := range s.trust.roster.Hosts {
 		if h.ID == s.hostID && !h.Removed {
@@ -143,10 +149,28 @@ func (s *workspaceStore) computerName() *computerName {
 	return nil
 }
 
+func (s *workspaceStore) hostOrder() *hostOrder {
+	if !s.trust.roster.includes(s.hostID) {
+		return nil
+	}
+	if s.trust.HostOrder != nil {
+		return s.trust.HostOrder
+	}
+	ids := make([]string, 0, len(s.trust.roster.Hosts))
+	for _, h := range s.trust.roster.Hosts {
+		if !h.Removed {
+			ids = append(ids, h.ID)
+		}
+	}
+	return &hostOrder{Version: 0, Hosts: ids}
+}
+
 // Called with p.mu held, only after verifying the pairing and workspace membership.
-func (p *pairs) workspaceReply(w http.ResponseWriter, bound bool, rename *renameComputer) {
+func (p *pairs) workspaceReply(w http.ResponseWriter, bound bool, rename *renameComputer, order *hostOrder) {
 	t := p.space.trust
 	name := p.space.computerName()
+	currentOrder := p.space.hostOrder()
+	changed := false
 	if rename != nil {
 		if name == nil || rename.Host != name.Host {
 			problem(w, 409, "该电脑未共享或身份已变化")
@@ -165,13 +189,45 @@ func (p *pairs) workspaceReply(w http.ResponseWriter, bound bool, rename *rename
 		if rename.Version == name.Version && nickname != name.Nickname {
 			name = &computerName{Host: name.Host, Version: name.Version + 1, Nickname: nickname}
 			t.ComputerName = name
-			if err := p.saveWorkspace(t); err != nil {
-				problem(w, 500, "电脑名称保存失败，请重新同步")
-				return
-			}
+			changed = true
 		}
 	}
-	send(w, 200, map[string]any{"envelope": t.Envelope, "bound": bound, "computerName": name})
+	if order != nil {
+		if currentOrder == nil {
+			problem(w, 409, "该电脑未共享或身份已变化")
+			return
+		}
+		if order.Version < 1 || len(order.Hosts) == 0 || len(order.Hosts) > 64 {
+			problem(w, 400, "设备顺序无效")
+			return
+		}
+		known := make(map[string]bool, len(t.roster.Hosts))
+		for _, h := range t.roster.Hosts {
+			known[h.ID] = true
+		}
+		seen := make(map[string]bool, len(order.Hosts))
+		clean := make([]string, 0, len(order.Hosts))
+		for _, id := range order.Hosts {
+			if id == "" || seen[id] || !known[id] {
+				problem(w, 400, "设备顺序包含重复或无效项")
+				return
+			}
+			seen[id] = true
+			clean = append(clean, id)
+		}
+		if order.Version > currentOrder.Version {
+			currentOrder = &hostOrder{Version: order.Version, Hosts: clean}
+			t.HostOrder = currentOrder
+			changed = true
+		}
+	}
+	if changed {
+		if err := p.saveWorkspace(t); err != nil {
+			problem(w, 500, "工作空间配置保存失败，请重新同步")
+			return
+		}
+	}
+	send(w, 200, map[string]any{"envelope": t.Envelope, "bound": bound, "computerName": name, "hostOrder": currentOrder})
 }
 
 type workspaceRequest struct {
@@ -402,6 +458,7 @@ func (p *pairs) advance(e signedRoster, r workspaceRoster) error {
 	t.roster, t.Envelope = r, e
 	if !r.includes(p.space.hostID) {
 		t.ComputerName = nil
+		t.HostOrder = nil
 	}
 	if err := p.saveWorkspace(t); err != nil {
 		return err
@@ -452,7 +509,7 @@ func (s *Server) workspaceRevision(w http.ResponseWriter, req *http.Request) {
 		problem(w, 403, "请同步工作空间授权")
 		return
 	}
-	send(w, 200, map[string]any{"root": t.roster.Root, "revision": t.roster.Revision, "computerName": p.space.computerName()})
+	send(w, 200, map[string]any{"root": t.roster.Root, "revision": t.roster.Revision, "computerName": p.space.computerName(), "hostOrder": p.space.hostOrder()})
 }
 
 func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
@@ -464,6 +521,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 		MemberProof []byte
 		Adopt       bool
 		Rename      *renameComputer
+		Order       *hostOrder
 	}
 	if !readBody(w, req, &b, 160<<10) {
 		return
@@ -508,7 +566,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			p.space.pending = nil
-			p.workspaceReply(w, false, b.Rename)
+			p.workspaceReply(w, false, b.Rename, b.Order)
 			return
 		}
 		a := p.space.pending
@@ -546,7 +604,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 			workspaceDenied(w)
 			return
 		}
-		p.workspaceReply(w, b.Adopt, b.Rename)
+		p.workspaceReply(w, b.Adopt, b.Rename, b.Order)
 		return
 	}
 	if d.ID != t.Owner && d.WorkspaceKey == "" {
@@ -569,7 +627,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 		workspaceDenied(w)
 		return
 	}
-	p.workspaceReply(w, d.WorkspaceKey != "", b.Rename)
+	p.workspaceReply(w, d.WorkspaceKey != "", b.Rename, b.Order)
 }
 
 // Unlike /pair/request, this cannot create trust. It requires an existing
@@ -661,7 +719,7 @@ func (s *Server) workspaceClaim(w http.ResponseWriter, req *http.Request) {
 		problem(w, 500, "保存设备失败")
 		return
 	}
-	send(w, 200, map[string]any{"ticket": token, "envelope": t.Envelope, "computerName": p.space.computerName()})
+	send(w, 200, map[string]any{"ticket": token, "envelope": t.Envelope, "computerName": p.space.computerName(), "hostOrder": p.space.hostOrder()})
 }
 
 func workspaceDenied(w http.ResponseWriter) {

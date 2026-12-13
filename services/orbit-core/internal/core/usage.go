@@ -11,8 +11,14 @@ import (
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/usage"
 )
 
+// EnableAPIUsage is called before serving. Never reuse the speech key for reporting.
+func (s *Server) EnableAPIUsage(key string) {
+	s.usageKey = strings.TrimSpace(key)
+}
+
 func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authorized(w, r); !ok {
+	initial, ok := s.authorized(w, r)
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -24,6 +30,16 @@ func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
 	var report usage.Report
 	var err error
 	switch r.PathValue("provider") {
+	case "openai":
+		if !s.canManageUsage(initial) {
+			problem(w, 403, "查看组织用量需要有提问权限的管理设备或工作空间所有者。")
+			return
+		}
+		if s.usageKey == "" {
+			problem(w, 503, "这台电脑尚未配置 OpenAI 用量只读密钥。")
+			return
+		}
+		report = usage.OpenAI(ctx, s.usageKey)
 	case "codex":
 		report, err = usage.Codex(ctx)
 	case "antigravity":
@@ -41,6 +57,10 @@ func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if report.API != nil && (d.ID != initial.ID || d.Grant != initial.Grant || !s.canManageUsage(d)) {
+		problem(w, 403, "设备授权已变化，请刷新。")
+		return
+	}
 	if err != nil {
 		msg := "无法读取 Codex 用量。请检查电脑上的 Codex 登录和网络。"
 		if r.PathValue("provider") == "antigravity" {
@@ -50,7 +70,7 @@ func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if resets := report.Resets; resets != nil {
-		resets.CanReset = s.canResetCodex(d)
+		resets.CanReset = s.canManageUsage(d)
 		for i, credit := range resets.Credits {
 			if !resets.CanReset || !credit.Available(report.UpdatedAt) {
 				resets.Credits[i].ID = ""
@@ -60,7 +80,7 @@ func (s *Server) accountUsage(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, report)
 }
 
-func (s *Server) canResetCodex(d Device) bool {
+func (s *Server) canManageUsage(d Device) bool {
 	s.p.mu.Lock()
 	defer s.p.mu.Unlock()
 	return d.ID != "" && d.CanPrompt && d.WorkspaceKey == "" &&
@@ -72,7 +92,7 @@ func (s *Server) resetCodexUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.canResetCodex(d) {
+	if !s.canManageUsage(d) {
 		problem(w, 403, "仅允许有提问权限的管理设备或工作空间所有者重置用量。")
 		return
 	}
@@ -115,7 +135,7 @@ func (s *Server) resetCodexUsage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if fresh.ID != d.ID || fresh.Grant != d.Grant || !s.canResetCodex(fresh) {
+	if fresh.ID != d.ID || fresh.Grant != d.Grant || !s.canManageUsage(fresh) {
 		problem(w, 403, "设备授权已变化，未提交重置。")
 		return
 	}

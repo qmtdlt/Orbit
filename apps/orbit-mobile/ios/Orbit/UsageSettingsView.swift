@@ -45,11 +45,281 @@ private struct UsageReport: Decodable {
         let credits: [Credit]?
         let canReset: Bool?
     }
+    let api: OpenAIUsage?
     let plan: String?
     let windows: [Window]?
     let resets: Resets?
     let credits: [Credit]?
     let updatedAt: Int64
+}
+
+private struct OpenAIUsage: Decodable {
+    struct Model: Decodable {
+        let model: String
+        let requests: Int64
+        let input, output, characters: Int64?
+        let seconds: Double?
+    }
+
+    struct Breakdown: Decodable {
+        let kind: String
+        let through: Int64?
+        let usd, error: String?
+        let models: [Model]?
+
+        var title: String {
+            switch kind {
+            case "costs": "本月组织费用"
+            case "completions": "模型调用与实时语音"
+            case "audio_transcriptions": "语音转写"
+            case "audio_speeches": "传统语音合成"
+            default: kind
+            }
+        }
+    }
+
+    let start: Int64
+    let sections: [Breakdown]
+}
+
+private struct OpenAIUsageSections: View {
+    private struct ModelEntry: Identifiable {
+        let id: String
+        let kind: String
+        let model: OpenAIUsage.Model
+    }
+
+    private struct UsageIssue: Identifiable {
+        let id: String
+        let title: String
+        let message: String
+    }
+
+    let usage: OpenAIUsage
+
+    private var costSection: OpenAIUsage.Breakdown? {
+        usage.sections.first { $0.kind == "costs" }
+    }
+
+    private var usageSections: [OpenAIUsage.Breakdown] {
+        usage.sections.filter { $0.kind != "costs" }
+    }
+
+    private var activeModels: [ModelEntry] {
+        usageSections
+            .flatMap { section in
+                (section.models ?? []).map {
+                    ModelEntry(id: "\(section.kind):\($0.model)", kind: section.kind, model: $0)
+                }
+            }
+            .sorted { lhs, rhs in
+                if lhs.model.requests != rhs.model.requests {
+                    return lhs.model.requests > rhs.model.requests
+                }
+                return lhs.model.model < rhs.model.model
+            }
+    }
+
+    private var usageErrors: [UsageIssue] {
+        usageSections.compactMap { section in
+            section.error.map { UsageIssue(id: section.kind, title: section.title, message: $0) }
+        }
+    }
+
+    private var usageThrough: Int64? {
+        usageSections
+            .filter { $0.error == nil }
+            .compactMap(\.through)
+            .max()
+    }
+
+    private var periodEnd: Int64? {
+        usage.sections
+            .filter { $0.error == nil }
+            .compactMap(\.through)
+            .max()
+    }
+
+    var body: some View {
+        Section {
+            costSummary
+        }
+
+        Section {
+            if activeModels.isEmpty && usageErrors.isEmpty {
+                Text("本月暂无模型调用记录")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(activeModels) { entry in
+                    modelRow(entry)
+                }
+                ForEach(usageErrors) { issue in
+                    Label("\(issue.title)：\(issue.message)", systemImage: "exclamationmark.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("模型用量")
+        } footer: {
+            if let through = usageThrough {
+                Text("用量统计至 " + compactDate(through))
+            }
+        }
+
+        Section {
+            externalLink("查看官方用量明细", url: "https://platform.openai.com/usage")
+            externalLink("查看赠送余额与有效期", url: "https://platform.openai.com/settings/organization/billing/credit-grants")
+        } footer: {
+            Text("包含该 OpenAI 组织本月全部应用用量，Orbit 朗读计入实时语音。费用可能延迟，请以官方账单为准。")
+        }
+    }
+
+    private var costSummary: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("本月组织费用")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text(compactDateRange(start: usage.start, end: periodEnd))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            if let error = costSection?.error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if let usd = costSection?.usd {
+                Text(formatUSD(usd))
+                    .font(.title.weight(.semibold))
+                    .monospacedDigit()
+                    .textSelection(.enabled)
+            } else {
+                Text("暂无账单数据")
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            if costSection?.error == nil, let through = costSection?.through {
+                Text("账单统计至 " + compactDate(through))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func modelRow(_ entry: ModelEntry) -> some View {
+        let model = entry.model
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(model.model)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Text(model.requests.formatted() + " 次")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
+            }
+            if let detail = metricDetail(for: entry) {
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .monospacedDigit()
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func metricDetail(for entry: ModelEntry) -> String? {
+        let model = entry.model
+        var parts: [String] = []
+        if let input = model.input, let output = model.output {
+            parts.append("输入 " + input.formatted() + " · 输出 " + output.formatted() + " tokens")
+        }
+        if let seconds = model.seconds {
+            let pattern: Duration.TimeFormatStyle.Pattern = seconds >= 3600 ? .hourMinuteSecond : .minuteSecond
+            let formatted = Duration.seconds(seconds).formatted(.time(pattern: pattern))
+            let prefix = entry.kind == "audio_transcriptions" ? "语音转写 · " : "时长 "
+            parts.append(prefix + formatted)
+        }
+        if let characters = model.characters {
+            let prefix = entry.kind == "audio_speeches" ? "语音合成 · " : ""
+            parts.append(prefix + characters.formatted() + " 字符")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func externalLink(_ title: String, url: String) -> some View {
+        Link(destination: URL(string: url)!) {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func formatUSD(_ raw: String) -> String {
+        guard let value = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")) else {
+            return "$" + raw
+        }
+        if value == 0 { return "$0.00" }
+        let absValue = value < 0 ? -value : value
+        let prefix = value < 0 ? "-$" : "$"
+        let us = Locale(identifier: "en_US")
+        if absValue >= Decimal(string: "0.01", locale: Locale(identifier: "en_US_POSIX"))! {
+            return prefix + absValue.formatted(.number.precision(.fractionLength(2)).locale(us))
+        }
+        if absValue >= Decimal(string: "0.0001", locale: Locale(identifier: "en_US_POSIX"))! {
+            return prefix + absValue.formatted(.number.precision(.fractionLength(4)).locale(us))
+        }
+        return value < 0 ? "-< $0.0001" : "< $0.0001"
+    }
+}
+
+private func compactDate(_ seconds: Int64) -> String {
+    let target = Date(timeIntervalSince1970: TimeInterval(seconds))
+    let cal = Calendar.current
+    let parts = cal.dateComponents([.year, .month, .day, .hour, .minute], from: target)
+    let nowYear = cal.component(.year, from: .now)
+    let time = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    let md = "\(parts.month ?? 1)月\(parts.day ?? 1)日"
+    if parts.year == nowYear {
+        return "\(md) \(time)"
+    }
+    return "\(parts.year ?? nowYear)年\(md) \(time)"
+}
+
+private func compactDateRange(start: Int64, end: Int64?) -> String {
+    let cal = Calendar.current
+    let startDate = Date(timeIntervalSince1970: TimeInterval(start))
+    let s = cal.dateComponents([.year, .month, .day], from: startDate)
+    let nowYear = cal.component(.year, from: .now)
+    let startPrefix = s.year == nowYear ? "" : "\(s.year ?? nowYear)年"
+    let startText = "\(startPrefix)\(s.month ?? 1)月\(s.day ?? 1)日"
+    guard let end, end > start else { return startText }
+    let endDate = Date(timeIntervalSince1970: TimeInterval(end))
+    let e = cal.dateComponents([.year, .month, .day], from: endDate)
+    if s.year == e.year && s.month == e.month && s.day == e.day {
+        return startText
+    }
+    if s.year == e.year && s.month == e.month {
+        return "\(startText) – \(e.day ?? 1)日"
+    }
+    let endPrefix = e.year == s.year ? "" : "\(e.year ?? nowYear)年"
+    return "\(startText) – \(endPrefix)\(e.month ?? 1)月\(e.day ?? 1)日"
 }
 
 private struct ResetChoice {
@@ -94,37 +364,50 @@ struct UsageSettingsView: View {
 }
 
 private struct HostUsageView<HostPicker: View>: View {
+    private struct ServiceUsage {
+        let generation = UUID()
+        var report: UsageReport?
+        var notice: String?
+        var loading = true
+    }
+
     let core: Connection
     @ViewBuilder let hostPicker: () -> HostPicker
-    @State private var agent = ProjectAgent.codex
-    @State private var report: UsageReport?
-    @State private var notice: String?
-    @State private var loading = true
-    @State private var generation = UUID()
+    @State private var agent: ProjectAgent? = .codex
+    @State private var usage: [ProjectAgent?: ServiceUsage] = [:]
     @State private var resetChoice: ResetChoice?
     @State private var resettingID: String?
     @State private var redeemedIDs = Set<String>()
     @State private var resetMessage: String?
 
     var body: some View {
+        let agents = core.agents ?? [.codex]
+        let hasAntigravity = agents.contains(.antigravity)
+        let current = usage[agent]
+        let report = current?.report
         List {
             Section {
                 hostPicker()
-                let agents = core.agents ?? [.codex]
-                if agents.count > 1 {
-                    Picker("服务", selection: $agent) {
-                        ForEach(agents, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented)
-                } else {
-                    LabeledContent("服务", value: agent.rawValue)
+                Picker("服务", selection: $agent) {
+                    ForEach(agents, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                    Text("API").tag(nil as ProjectAgent?)
+                }.pickerStyle(.segmented)
+                if let plan = report?.plan, agent != nil {
+                    LabeledContent("订阅套餐", value: plan.capitalized)
                 }
-                if let plan = report?.plan { LabeledContent("订阅套餐", value: plan.capitalized) }
             }
 
-            if loading && report == nil { ProgressView("正在读取额度…") }
-            if let notice { Section { Text(notice); Button("重新读取") { Task { await load() } } } }
+            if report == nil && current?.notice == nil { ProgressView("正在读取用量…") }
+            if let notice = current?.notice {
+                Section {
+                    Text(notice)
+                    Button("重新读取") { Task { [agent] in await load(agent) } }
+                }
+            }
 
-            if let report {
+            if let report, agent == nil, let api = report.api {
+                OpenAIUsageSections(usage: api)
+            } else if let report, agent != nil, report.api == nil {
                 let windows = report.windows ?? []
                 let groups = windows.reduce(into: [String]()) { names, window in
                     if !names.contains(window.group) { names.append(window.group) }
@@ -136,8 +419,8 @@ private struct HostUsageView<HostPicker: View>: View {
                         }
                     }
                 }
-                if agent == .codex, let resets = report.resets {
-                    resetSection(resets)
+                if agent == .codex, let current, let resets = report.resets {
+                    resetSection(resets, usage: current)
                 }
                 if let credits = report.credits {
                     Section("额度") {
@@ -152,6 +435,7 @@ private struct HostUsageView<HostPicker: View>: View {
                 Text("更新于 \(date(report.updatedAt))").font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .listSectionSpacing(18)
         .disabled(resettingID != nil)
         .alert("确认重置 Codex 用量限额？", isPresented: Binding(
             get: { resetChoice != nil }, set: { if !$0 { resetChoice = nil } }
@@ -170,17 +454,19 @@ private struct HostUsageView<HostPicker: View>: View {
         } message: {
             Text(resetMessage ?? "")
         }
-        .task(id: agent) {
-            resetChoice = nil
-            report = nil
-            await load()
+        .onChange(of: agent) { resetChoice = nil }
+        // Keep requests tied to the host, independent of the selected segment.
+        .task { await load(.codex, ifNeeded: true) }
+        .task { await load(nil, ifNeeded: true) }
+        .task(id: hasAntigravity) {
+            if hasAntigravity { await load(.antigravity, ifNeeded: true) }
         }
         .refreshable {
-            if resettingID == nil && resetChoice == nil { await load() }
+            if resettingID == nil && resetChoice == nil { await load(agent) }
         }
     }
 
-    private func resetSection(_ resets: UsageReport.Resets) -> some View {
+    private func resetSection(_ resets: UsageReport.Resets, usage: ServiceUsage) -> some View {
         Section {
             LabeledContent("可用重置次数", value: resets.availableCount.formatted())
             ForEach(Array((resets.credits ?? []).enumerated()), id: \.offset) { _, credit in
@@ -201,10 +487,10 @@ private struct HostUsageView<HostPicker: View>: View {
                         } else if !credit.expired {
                             Button("立即重置") {
                                 resetChoice = ResetChoice(creditID: id, title: credit.name,
-                                                          count: resets.availableCount, generation: generation)
+                                                          count: resets.availableCount, generation: usage.generation)
                             }
                             .buttonStyle(.bordered)
-                            .disabled(loading || notice != nil)
+                            .disabled(usage.loading || usage.notice != nil)
                             .accessibilityLabel("使用 \(credit.name) 重置 Codex 用量")
                         }
                     }
@@ -227,9 +513,9 @@ private struct HostUsageView<HostPicker: View>: View {
 
     @MainActor private func redeem(_ choice: ResetChoice) async {
         guard resettingID == nil else { return }
-        guard agent == .codex, generation == choice.generation,
-              !loading, notice == nil, !redeemedIDs.contains(choice.creditID),
-              let resets = report?.resets, resets.canReset == true, resets.availableCount == choice.count,
+        guard agent == .codex, let current = usage[.codex], current.generation == choice.generation,
+              !current.loading, current.notice == nil, !redeemedIDs.contains(choice.creditID),
+              let resets = current.report?.resets, resets.canReset == true, resets.availableCount == choice.count,
               resets.credits?.contains(where: { $0.id == choice.creditID && !$0.expired }) == true else {
             resetMessage = "额度信息已变化，未提交重置。请刷新后重新确认。"
             return
@@ -258,31 +544,37 @@ private struct HostUsageView<HostPicker: View>: View {
         }
         resetMessage = message
         // A lost response may mean the credit was already consumed. Only re-read.
-        await load()
+        await load(.codex)
     }
 
     private func date(_ seconds: Int64) -> String {
-        Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
+        compactDate(seconds)
     }
 
-    @MainActor private func load() async {
-        let token = UUID()
-        let requested = agent
-        generation = token
-        loading = true
-        notice = nil
-        defer { if generation == token { loading = false } }
+    @MainActor private func load(_ requested: ProjectAgent?, ifNeeded: Bool = false) async {
+        let previous = usage[requested]
+        guard !Task.isCancelled, previous?.loading != true, !ifNeeded || previous == nil else { return }
+        var state = ServiceUsage(report: previous?.report)
+        usage[requested] = state
         do {
             let info = try await core.refreshHost()
+            try Task.checkCancellation()
             guard info["accountUsage"] == "1" else { throw OrbitFailure(message: "请更新这台电脑上的 Orbit Core 以查看额度。") }
-            let result: UsageReport = try await core.request("v1/usage/" + requested.rawValue.lowercased())
-            if !Task.isCancelled && generation == token && agent == requested { report = result }
-        } catch {
-            if !Task.isCancelled && generation == token && agent == requested {
-                if let failure = error as? OrbitFailure, [401, 403].contains(failure.status) { report = nil }
-                notice = error.localizedDescription
+            if requested == nil && info["apiUsage"] != "1" {
+                throw OrbitFailure(message: "请更新这台电脑上的 Orbit Core 以查看 OpenAI API 用量。")
             }
+            let provider = requested?.rawValue.lowercased() ?? "openai"
+            let result: UsageReport = try await core.request("v1/usage/" + provider)
+            if requested == nil && result.api == nil {
+                throw OrbitFailure(message: "电脑未返回 OpenAI 用量报表。")
+            }
+            state.report = result
+        } catch {
+            if requested == nil || [401, 403].contains((error as? OrbitFailure)?.status ?? 0) { state.report = nil }
+            state.notice = error.localizedDescription
         }
+        state.loading = false
+        usage[requested] = Task.isCancelled ? previous : state
     }
 }
 

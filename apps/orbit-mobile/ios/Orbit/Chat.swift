@@ -1959,8 +1959,7 @@ private struct InlinePermissionCard: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(accent)
+            .buttonStyle(OrbitProminentButtonStyle(tint: accent))
         } else if item.isReject {
             Button(role: .destructive) {
                 choose(item.optionId)
@@ -2237,7 +2236,7 @@ private struct Transcript: View {
                                 .lineSpacing(4)
                         }
                         if m.canReadAloud {
-                            ReplyActions(message: m, finished: chat.finishedAt[m.id], reader: reader, dictating: dictating)
+                            ReplyActions(message: m, finished: chat.finishedAt[m.id], reader: reader, core: chat.core, dictating: dictating)
                         }
                     }
                 }
@@ -2307,14 +2306,14 @@ private struct Transcript: View {
             narration.observe(update.rows, baseline: update.baseline)
         }
         .task(id: reader.active == nil && !dictating ? narration.pending.first : nil) {
-            guard visible, autoRead, phase == .active, reader.active == nil, !dictating,
+            guard visible, autoRead, phase == .active, reader.active == nil, reader.error == nil, !dictating,
                   let first = narration.pending.first else { return }
             // Coalesce arriving tokens before handing a phrase to the speech engine.
             if first.text.last?.isPunctuation != true {
                 do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             }
             guard !Task.isCancelled, reader.active == nil, let line = narration.pop() else { return }
-            reader.toggle(id: line.id, text: line.text)
+            reader.toggle(id: line.id, text: line.text, core: chat.core)
         }
         .onChange(of: autoRead) { resetSpeech() }
         .onChange(of: phase) { resetSpeech() }
@@ -2329,6 +2328,7 @@ private struct ReplyActions: View {
     let message: Message
     let finished: Date?
     let reader: ReplyReader
+    let core: Connection
     let dictating: Bool
     @State private var copied = false
     var body: some View {
@@ -2337,7 +2337,7 @@ private struct ReplyActions: View {
                 Image(systemName: copied ? "checkmark" : "square.on.square").frame(width: 34, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel("复制回复")
-            Button { reader.toggle(id: message.id, text: message.text) } label: {
+            Button { reader.toggle(id: message.id, text: message.text, core: core) } label: {
                 Image(systemName: reader.active == message.id ? "stop.fill" : "speaker.wave.2").frame(width: 34, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel(reader.active == message.id ? "停止朗读" : "朗读回复")

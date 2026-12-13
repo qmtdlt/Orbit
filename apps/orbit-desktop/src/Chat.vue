@@ -1,31 +1,36 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
-  IconPlus,
+  IconArrowDown,
   IconMicrophone,
   IconArrowUp,
   IconPlayerStopFilled,
-  IconX,
   IconFileDiff,
   IconFileCode,
 } from '@tabler/icons-vue'
-import { agent, api, artifacts, folder, icons, notify, panel, type Tab } from './workspace'
+import { agent, api, artifacts, folder, newChat, notify, panel, type Tab } from './workspace'
 import { invoke } from '@tauri-apps/api/core'
 import { base64, requiresIdle } from './drafts'
 import { preferences, reading, silence } from './preferences'
 import { localDictation } from './dictation'
 import ChatPicker from './ChatPicker.vue'
-import { IconArrowDown, IconPuzzle, IconBolt, IconTarget, IconListCheck } from '@tabler/icons-vue'
-import { useSession } from './session'
+import Modal from './Modal.vue'
+import Preferences from './Preferences.vue'
+import DraftAttachment from './DraftAttachment.vue'
+import ModelPicker from './ModelPicker.vue'
+import ApprovalPicker from './ApprovalPicker.vue'
+import { useSession, type SessionOption } from './session'
 import MessageBody from './MessageBody.vue'
 import mark from './assets/orbit.png'
 
 const props = defineProps<{ tab: Tab; visible: boolean }>()
+const emit = defineEmits<{ showProject: [] }>()
 const tab = props.tab
 const { host, project } = tab
 const name = agent(project)
 const {
   path,
+  preparing,
   delivery,
   suggestion,
   queueOnly,
@@ -45,18 +50,32 @@ const {
   attach,
   action,
   send,
+  hasDraft,
+  sending,
+  stopTurn,
+  stoppingTurn,
   working,
   canSend,
-  retry,
-  discardRetry,
+  canSubmit,
+  draftLocked,
+  retrySend,
+  editFailed,
   error,
   streamError,
   refresh,
 } = useSession(tab, () => props.visible)
 const history = ref<HTMLElement>(),
   input = ref<HTMLTextAreaElement>(),
+  attachments = ref<HTMLDivElement>(),
   picker = ref<HTMLInputElement>()
 const follow = ref(true)
+onMounted(() => {
+  if (tab.creation && props.visible) input.value?.focus({ preventScroll: true })
+})
+function retryCreation() {
+  newChat(tab)
+  input.value?.focus({ preventScroll: true })
+}
 let offset = 0
 function remember() {
   const el = history.value
@@ -69,6 +88,15 @@ function bottom() {
 }
 watch(messages, bottom, { flush: 'post' })
 watch(
+  () => files.value.length,
+  (count, previous) => {
+    const strip = attachments.value
+    if (strip && count > previous) strip.scrollLeft = strip.scrollWidth
+    bottom()
+  },
+  { flush: 'post' },
+)
+watch(
   () => props.visible,
   (shown) => {
     if (shown && history.value) {
@@ -77,16 +105,17 @@ watch(
     }
     if (!shown) cancelRecording()
     else if (input.value) {
+      if (!tab.session.id) input.value.focus({ preventScroll: true })
       input.value.style.height = '46px'
       input.value.style.height = Math.min(156, input.value.scrollHeight) + 'px'
     }
   },
   { flush: 'post' },
 )
-const popup = ref<'plugins' | 'prompts'>()
+const showPrompts = ref(false)
 function insert(text: string) {
-  popup.value = undefined
-  if (!loaded.value || working.value || retry.value) return
+  showPrompts.value = false
+  if (draftLocked.value) return
   const el = input.value
   const start = el?.selectionStart ?? draft.value.length,
     end = el?.selectionEnd ?? start
@@ -106,13 +135,18 @@ function acceptSuggestion(e: KeyboardEvent) {
 }
 function goal() {
   if (!/^\/goal(?:\s|$)/.test(draft.value.trimStart())) fillDraft('/goal ' + draft.value)
+  else input.value?.focus()
+}
+function togglePlan() {
+  if (live.value?.planMode == null || running.value || working.value || writer.value.state !== 'ready') return
+  void action('config', { configId: 'collaboration_mode', value: live.value.planMode ? 'default' : 'plan' })
 }
 function latest() {
   follow.value = true
   bottom()
 }
 function fillDraft(text: string) {
-  if (!loaded.value || working.value || retry.value) return
+  if (draftLocked.value) return
   draft.value = text
   input.value?.focus()
 }
@@ -126,7 +160,7 @@ watch(draft, async () => {
 const status = computed(
   () =>
     ({
-      loading: '同步中…',
+      loading: tab.creation ? '' : '同步中…',
       readOnly: '只读',
       occupied: '其他设备正在使用',
       available: '发送时自动接手',
@@ -136,18 +170,16 @@ const status = computed(
     })[writer.value.state] || '',
 )
 const activity = computed(() => live.value?.activity?.filter((x) => x.status === 'in_progress').at(-1)?.title)
-const engineOptions = computed(() =>
-  live.value?.options?.filter(
-    (o) => ['model', 'reasoning_effort', 'mode', 'fast-mode'].includes(o.configId) && o.options?.length,
-  ),
+// Keep the picker in place while a config change refreshes the live snapshot.
+const engineOptions = computed<SessionOption[]>((previous) => {
+  if (!writer.value.lease) return []
+  if (!live.value) return previous ?? []
+  return live.value.options?.filter((o) => o.options?.length) ?? []
+})
+const approvalMode = computed(() => engineOptions.value.find((o) => o.configId === 'mode'))
+const settingsLocked = computed(
+  () => !live.value || !['ready', 'busy'].includes(writer.value.state) || working.value || configuring.value,
 )
-const labels: Record<string, string> = {
-  model: '模型',
-  reasoning_effort: '思考程度',
-  mode: '操作批准',
-  'fast-mode': '快速模式',
-}
-const options: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' }
 const assistantText = computed(() => messages.value.filter((m) => m.role === 'assistant').at(-1)?.text || '')
 const preview = computed(() => {
   const text = assistantText.value
@@ -155,7 +187,13 @@ const preview = computed(() => {
     text.match(new RegExp('```' + language + '[ \\t]*\\r?\\n([\\s\\S]*?)\\n```', 'i'))?.[1] || ''
   return { diff: code('diff') || code('patch'), html: code('html') }
 })
-watch(preview, (value) => artifacts.set(tab.key, value), { immediate: true })
+watch(
+  [preview, () => tab.key],
+  ([value, key]) => {
+    if (tab.session.id) artifacts.set(key, value)
+  },
+  { immediate: true },
+)
 function choose(e: Event) {
   const el = e.target as HTMLInputElement
   attach(Array.from(el.files || []))
@@ -171,11 +209,10 @@ function paste(e: ClipboardEvent) {
   }
 }
 function submit(alternate = false) {
-  if (!canSend.value || recording.value || converting.value) return
+  if (!sendEnabled.value) return
   follow.value = true
-  void send(alternate).then(() => {
-    if (props.visible) input.value?.focus()
-  })
+  send(alternate)
+  input.value?.focus()
 }
 function enter(e: KeyboardEvent) {
   if (!e.shiftKey && !e.isComposing && e.keyCode !== 229) {
@@ -186,6 +223,22 @@ function enter(e: KeyboardEvent) {
 
 const recording = ref(false),
   converting = ref(false)
+const sendEnabled = computed(() => canSend.value && !recording.value && !converting.value)
+const showStop = computed(() => !!stopTurn.value && !recording.value && !converting.value)
+const sendHint = computed(() => {
+  if (!running.value || !hasDraft.value) return ''
+  return delivery.value === 'queue' ? '排队发送' : '补充当前任务'
+})
+const progress = computed(() => {
+  if (sending.value) return '正在发送'
+  if (configuring.value) return '正在恢复会话设置'
+  if (preparing.value && !tab.creation?.error && !error.value && !streamError.value)
+    return tab.session.id ? '正在加载会话设置…' : '正在新建对话…'
+  if (stoppingTurn.value && !hasDraft.value && running.value) return '正在停止回复'
+  return ''
+})
+const buttonLabel = computed(() => progress.value || (showStop.value ? '停止回复' : sendHint.value || '发送'))
+const showAlternate = computed(() => !!sendHint.value && !queueOnly.value)
 let recorder: MediaRecorder | undefined
 let generation = 0,
   limit = 0
@@ -205,7 +258,7 @@ async function dictate() {
     else if (recorder?.state === 'recording') recorder.stop()
     return
   }
-  if (converting.value || working.value || retry.value) return
+  if (converting.value || draftLocked.value) return
   const local = preferences.dictation === 'local' || host.info.transcription !== '1'
   const mac = navigator.platform.startsWith('Mac')
   if ((local && !mac) || !window.MediaRecorder || !MediaRecorder.isTypeSupported('audio/mp4')) {
@@ -287,22 +340,62 @@ onBeforeUnmount(() => {
 <template>
   <section v-show="visible" class="thread" @dragover.prevent @drop.prevent="drop">
     <div class="history" ref="history" @scroll="remember">
-      <div class="messages">
-        <div v-if="!messages.length" class="empty">
+      <div class="messages" :class="{ welcome: !messages.length }">
+        <div v-if="!messages.length" class="new-chat">
           <img :src="mark" class="mark" alt="Orbit" />
-          <h2>
-            {{ error ? '暂时无法读取对话' : writer.state === 'loading' ? '正在读取对话…' : '今天想做什么？' }}
+          <h2 v-if="error">暂时无法读取对话</h2>
+          <h2 v-else-if="writer.state === 'loading' && !tab.creation">正在读取对话…</h2>
+          <h2 v-else>
+            你想让我们在
+            <button class="cut" :title="project.path" @click="emit('showProject')">
+              {{ folder(project) }}
+            </button>
+            中构建什么？
           </h2>
-          <p>{{ host.name }} · {{ folder(project) }} · {{ name }}</p>
-          <button v-if="!retry" @click="fillDraft('帮我梳理一下项目结构')">梳理项目结构</button>
-          <button v-if="!retry" @click="fillDraft('查看最近的代码改动')">查看最近改动</button>
         </div>
         <p v-if="cached" class="muted">正在显示本机缓存，连接恢复后会自动同步。</p>
-        <article v-for="m in messages" :key="m.id">
-          <div v-if="m.role === 'assistant'" class="row assistant">
-            <img :src="icons[name]" alt="" /><b>{{ name }}</b>
-          </div>
+        <article
+          v-for="m in messages"
+          :key="m.id"
+          :class="{ assistant: m.role === 'assistant', rejected: m.local?.failure || m.queue?.failed }"
+          :aria-label="m.role === 'assistant' ? name : undefined"
+        >
           <MessageBody :host="host" :path="path" :row="m" />
+          <div v-if="m.local?.failure" class="message-actions" role="status">
+            <span :title="m.local.failure">{{ m.local.uncertain ? '发送结果未确认' : '发送失败' }}</span>
+            <button :disabled="!canSubmit" @click="retrySend(m.local.requestId)">重试</button>
+            <button :disabled="working" @click="editFailed(m.local.requestId)">
+              {{ m.local.uncertain ? '放弃重试并编辑' : '编辑' }}
+            </button>
+          </div>
+          <div v-else-if="m.queue" class="message-actions">
+            <span>{{ m.queue.settingsFailed ? '设置未生效' : m.queue.failed ? '发送失败' : '排队中' }}</span>
+            <button
+              v-if="m.queue.failed"
+              :disabled="working"
+              @click="action('outbox', { id: m.queue.id, action: 'retry' })"
+            >
+              重试
+            </button>
+            <button
+              v-else-if="
+                name === 'Codex' &&
+                host.info.outboxSendNow === '1' &&
+                m.queue.mode !== 'steer' &&
+                !m.queue.settings &&
+                !m.queue.sendNow &&
+                !requiresIdle(m.queue.text)
+              "
+              :disabled="working"
+              @click="action('outbox', { id: m.queue.id, action: 'sendNow' })"
+            >
+              插队
+            </button>
+            <button :disabled="working" @click="editQueue(m.queue)">编辑</button>
+            <button :disabled="working" @click="action('outbox', { id: m.queue.id, action: 'remove' })">
+              移除
+            </button>
+          </div>
         </article>
         <div class="row">
           <button class="changes" v-if="preview.diff" @click="panel = 'diff'">
@@ -335,16 +428,15 @@ onBeforeUnmount(() => {
       <button v-if="!follow" class="latest icon" title="回到最新消息" @click="latest">
         <IconArrowDown />
       </button>
-      <ChatPicker
-        v-if="popup && visible"
-        :kind="popup"
-        :tab="tab"
-        :lease="writer.lease"
-        @insert="insert"
-        @close="popup = undefined"
-      />
+      <Modal v-if="showPrompts && visible" title="快捷提示词" @close="showPrompts = false">
+        <Preferences picker @insert="insert" />
+      </Modal>
       <div class="feedback">
-        <div v-if="error || streamError" class="row alert">
+        <div v-if="tab.creation?.error" class="row alert" role="alert">
+          <span class="grow">新建对话失败，{{ tab.creation.error }}</span>
+          <button @click="retryCreation">重试</button>
+        </div>
+        <div v-else-if="error || streamError" class="row alert">
           <span class="grow">{{ error || streamError }}</span
           ><button @click="refresh">重新同步</button>
         </div>
@@ -360,132 +452,60 @@ onBeforeUnmount(() => {
             {{ o.name }}
           </button>
         </div>
-        <div v-for="m in writer.outbox" :key="m.id" class="row queue">
-          <span>{{
-            m.settingsFailed
-              ? '设置未生效'
-              : m.failed
-                ? '投递待确认'
-                : m.id === writer.delivering
-                  ? '正在投递'
-                  : m.sendNow || m.mode === 'steer'
-                    ? '补充当前任务'
-                    : '排队中'
-          }}</span
-          ><span class="grow cut" :title="m.text">{{ m.text || m.files?.[0]?.name || '图片' }}</span>
-          <small v-if="m.files?.length || m.image || m.images?.length"
-            >{{ (m.files?.length || 0) + (m.images?.length || (m.image ? 1 : 0)) }} 个附件</small
-          >
-          <button v-if="m.failed" @click="action('outbox', { id: m.id, action: 'retry' })">重试</button>
-          <button
-            v-else-if="
-              name === 'Codex' &&
-              host.info.outboxSendNow === '1' &&
-              m.mode !== 'steer' &&
-              !m.settings &&
-              !m.sendNow &&
-              !requiresIdle(m.text) &&
-              m.id !== writer.delivering
-            "
-            @click="action('outbox', { id: m.id, action: 'sendNow' })"
-          >
-            插队
-          </button>
-          <button v-if="m.id !== writer.delivering" :disabled="working || retry" @click="editQueue(m)">
-            编辑
-          </button>
-          <button v-if="m.id !== writer.delivering" @click="action('outbox', { id: m.id, action: 'remove' })">
-            移除
-          </button>
-        </div>
-        <div v-if="retry" class="row alert">
-          回执待确认，请先核对记录。<button @click="submit()">重试同一条</button
-          ><button :disabled="working" @click="discardRetry">放弃重试并编辑</button>
-        </div>
       </div>
       <div class="composer">
-        <div v-if="running || live?.planMode || Object.keys(nextSettings).length" class="row hints">
+        <div v-if="showAlternate || live?.planMode || Object.keys(nextSettings).length" class="row hints">
           <small v-if="live?.planMode">计划模式</small>
           <small v-if="Object.keys(nextSettings).length">新设置对下一轮生效</small>
           <span class="grow"></span>
-          <button
-            v-if="running && !retry && !queueOnly"
-            :disabled="!canSend"
-            @click="submit(true)"
-            title="Alt + Enter"
-          >
+          <button v-if="showAlternate" :disabled="!sendEnabled" @click="submit(true)" title="Alt + Enter">
             {{ delivery === 'queue' ? '改为补充当前任务' : '改为排队发送' }}
           </button>
         </div>
         <input ref="picker" type="file" multiple hidden @change="choose" />
-        <div class="attach">
-          <button
+        <div v-if="visible && files.length" ref="attachments" class="attach">
+          <DraftAttachment
             v-for="(file, i) in files"
             :key="i"
-            :disabled="working || retry"
-            @click="files.splice(i, 1)"
-          >
-            <span class="cut">{{ file.name }}</span
-            ><IconX />
-          </button>
+            :file="file"
+            :locked="draftLocked"
+            @remove="files.splice(i, 1)"
+          />
         </div>
         <textarea
           v-model="draft"
           ref="input"
           rows="1"
-          :readonly="!loaded || working || retry"
+          :readonly="draftLocked"
           @keydown.space="acceptSuggestion"
           :placeholder="suggestion ? suggestion + '  ·  按空格接受' : '给 ' + name + ' 发送消息…'"
           @keydown.enter="enter"
           @paste="paste"
         ></textarea>
         <div class="row tools">
-          <button
-            class="icon plus"
-            title="添加文件或图片"
-            :disabled="working || retry"
-            @click="picker?.click()"
-          >
-            <IconPlus />
-          </button>
-          <button
-            class="icon"
-            title="快捷提示词"
-            :disabled="working || retry || !loaded"
-            @click="popup = 'prompts'"
-          >
-            <IconBolt />
-          </button>
-          <button
-            class="icon"
-            v-if="live?.canListPlugins"
-            title="插件与技能"
-            :disabled="working || retry"
-            @click="popup = 'plugins'"
-          >
-            <IconPuzzle />
-          </button>
-          <button
-            class="icon"
-            v-if="live?.canSetGoal"
-            title="追求目标"
-            :disabled="working || retry"
-            @click="goal"
-          >
-            <IconTarget />
-          </button>
-          <button
-            class="icon"
-            v-if="live?.planMode != null"
-            :class="{ active: live.planMode }"
-            :title="live.planMode ? '退出计划模式' : '计划模式'"
-            :disabled="running || working || writer.state !== 'ready'"
-            @click="
-              action('config', { configId: 'collaboration_mode', value: live.planMode ? 'default' : 'plan' })
-            "
-          >
-            <IconListCheck />
-          </button>
+          <ChatPicker
+            v-if="visible"
+            :tab="tab"
+            :lease="writer.lease"
+            :can-list-plugins="live?.canListPlugins"
+            :can-set-goal="live?.canSetGoal"
+            :plan-mode="live?.planMode"
+            :plan-locked="running || writer.state !== 'ready'"
+            :disabled="draftLocked"
+            @files="picker?.click()"
+            @goal="goal"
+            @plan="togglePlan"
+            @prompts="showPrompts = true"
+            @insert="insert"
+          />
+          <ApprovalPicker
+            v-if="visible && approvalMode"
+            :agent="name"
+            :mode="approvalMode"
+            :current="nextSettings.mode || approvalMode.currentValue"
+            :disabled="settingsLocked"
+            @select="selectSetting('mode', $event)"
+          />
           <button
             v-if="writer.state === 'available'"
             class="inline"
@@ -494,53 +514,43 @@ onBeforeUnmount(() => {
           >
             接手会话
           </button>
-          <select
-            v-for="opt in engineOptions"
-            :key="opt.configId"
-            :title="labels[opt.configId]"
-            :aria-label="labels[opt.configId]"
-            :value="nextSettings[opt.configId] || opt.currentValue"
-            :disabled="!['ready', 'busy'].includes(writer.state) || working || retry || configuring"
-            @change="selectSetting(opt.configId, ($event.target as HTMLSelectElement).value)"
-          >
-            <option v-for="o in opt.options" :key="o.value" :value="o.value">
-              {{ options[o.value] || o.name }}
-            </option>
-          </select>
-          <div class="grow"></div>
-          <button
-            v-if="loaded"
-            class="icon"
-            :class="{ active: recording }"
-            :title="
-              recording
-                ? '停止录音'
-                : host.info.transcription === '1' && preferences.dictation === 'auto'
-                  ? '语音输入，完成后由 Core 转写'
-                  : '本机语音输入'
-            "
-            :disabled="converting || retry || working"
-            @click="dictate"
-          >
-            <IconMicrophone />
-          </button>
-          <button
-            v-if="running && live?.activeTurn"
-            class="icon"
-            title="停止回复"
-            :disabled="working"
-            @click="action('stop', { turn: live.activeTurn })"
-          >
-            <IconPlayerStopFilled />
-          </button>
-          <button
-            class="icon send"
-            :title="running ? (delivery === 'queue' ? '排队发送' : '补充当前任务') : '发送'"
-            :disabled="!canSend || recording || converting"
-            @click="submit()"
-          >
-            <IconArrowUp />
-          </button>
+          <div class="row send-tools">
+            <ModelPicker
+              v-if="visible"
+              :options="engineOptions"
+              :pending="nextSettings"
+              :disabled="settingsLocked"
+              @select="selectSetting"
+            />
+            <button
+              v-if="loaded"
+              class="icon"
+              :class="{ active: recording }"
+              :title="
+                recording
+                  ? '停止录音'
+                  : host.info.transcription === '1' && preferences.dictation === 'auto'
+                    ? '语音输入，完成后由 Core 转写'
+                    : '本机语音输入'
+              "
+              :disabled="converting || draftLocked"
+              @click="dictate"
+            >
+              <IconMicrophone />
+            </button>
+            <button
+              :key="showStop ? stopTurn : 'send'"
+              class="icon send"
+              :title="buttonLabel"
+              :aria-label="buttonLabel"
+              :disabled="!showStop && !sendEnabled"
+              @click="showStop ? action('stop') : submit()"
+            >
+              <span v-if="progress" class="send-progress" aria-hidden="true"></span>
+              <IconPlayerStopFilled v-else-if="showStop" />
+              <IconArrowUp v-else />
+            </button>
+          </div>
         </div>
       </div>
       <div class="row footline">
@@ -551,13 +561,15 @@ onBeforeUnmount(() => {
             ? '录音中，再点一次转写'
             : converting
               ? '正在转写…'
-              : running
-                ? delivery === 'queue'
-                  ? '排队发送'
-                  : '补充当前任务'
-                : status
+              : sending
+                ? ''
+                : progress || sendHint || (running ? '处理中' : status)
         }}</span>
-        <button v-if="writer.state === 'ready' && !running" :disabled="working" @click="action('release')">
+        <button
+          v-if="writer.state === 'ready' && !running && !preparing"
+          :disabled="working"
+          @click="action('release')"
+        >
           交还电脑
         </button>
       </div>

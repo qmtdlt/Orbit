@@ -47,6 +47,14 @@ IFS= read -rs 'OPENAI_API_KEY?OpenAI API Key: ' && export OPENAI_API_KEY
 2. 在 Orbit App 打开这台电脑的一个聊天，接手后点话筒，允许使用麦克风，说一句话，再点方块。结果会放进草稿。确认文字后可以发送。
 3. 在电脑日志找到这次录音对应的 `POST /v1/transcriptions`。若显示 `status=200`，这次录音已通过 OpenAI 转写成功。
 
+## 4. 用同一个 Key 朗读回复（可选）
+
+更新 Core 和 iOS App 后，进入「设置 → 朗读方式与音色 → OpenAI」，选择音色，点「试听音色」，满意后点「保存」。原来的系统语音和微软语音设置会保留。开启「自动朗读新回复」后，打开的对话会自动朗读新增回复。
+
+试听使用设置页显示的电脑。聊天里的朗读使用当前对话所在的电脑，每台电脑需要单独配置 Key。Core 通过 [OpenAI Realtime API](https://developers.openai.com/api/docs/guides/realtime-conversations) 调用 [gpt-realtime-2.1-mini](https://developers.openai.com/api/docs/models/gpt-realtime-2.1-mini)。电脑需要能通过 WebSocket 连接 OpenAI，API 项目也需要有该模型的权限。
+
+试听和朗读都会消耗 API 额度。每次请求只发送一段朗读文本和所选音色，不附带历史对话。长回复最多预取下一段，停止时已生成的音频仍可能计费。AI 生成的语音可能读错数字或改动措辞，重要信息以屏幕原文为准。
+
 ## 常见问题
 
 | 现象 | 处理方法 |

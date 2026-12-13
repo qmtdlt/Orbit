@@ -9,6 +9,7 @@ import AVFoundation
     var body: some Scene {
         WindowGroup {
             OrbitHome(store: store)
+                .toggleStyle(OrbitSwitchStyle())
                 .environment(store.history)
                 .environment(quickPrompts)
                 .environmentObject(notifications)
@@ -484,7 +485,7 @@ private struct OrbitHome: View {
                 .frame(maxWidth: 320)
             if store.devices.isEmpty {
                 Button("添加设备") { pairing = true }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OrbitProminentButtonStyle())
                     .padding(.top, 4)
             } else if !sidebarVisible {
                 Button("打开侧边栏") {
@@ -561,7 +562,7 @@ private struct SettingsView: View {
 
             Section {
                 Toggle("自动朗读新回复", isOn: $autoRead)
-                NavigationLink("朗读方式与音色") { SpeechSettingsView() }
+                NavigationLink("朗读方式与音色") { SpeechSettingsView(store: store) }
                     .accessibilityLabel("语音朗读")
             } header: {
                 sectionTitle("语音朗读", icon: "speaker.wave.2")
@@ -744,6 +745,30 @@ struct ConnectionHeader: View {
     }
 }
 
+private struct OrbitSwitchStyle: ToggleStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .tint(colorScheme == .dark ? Color.green : Color.primary)
+    }
+}
+
+struct OrbitProminentButtonStyle: PrimitiveButtonStyle {
+    var tint: Color = .primary
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            configuration.trigger()
+        } label: {
+            configuration.label.foregroundStyle(Color(uiColor: .systemBackground))
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(tint)
+    }
+}
+
 struct ConnectionAction: View {
     let title: String
     var symbol: String? = nil
@@ -758,9 +783,8 @@ struct ConnectionAction: View {
             .font(.headline)
             .frame(maxWidth: .infinity, minHeight: 38)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(OrbitProminentButtonStyle())
         .buttonBorderShape(.roundedRectangle(radius: 16))
-        .tint(.primary)
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)

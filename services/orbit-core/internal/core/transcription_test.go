@@ -46,10 +46,10 @@ func TestTranscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	post(token, clip, 503)
-	s.EnableTranscription("private-value")
+	s.EnableSpeech("private-value")
 	calls := 0
 	status, text := 200, `{"text":"  提交到 GitHub  ","metadata":"private-value"}`
-	s.transcriber.client.Transport = transcriptionTransport(func(r *http.Request) (*http.Response, error) {
+	s.speech.client.Transport = transcriptionTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.URL.String() != "https://api.openai.com/v1/audio/transcriptions" ||
 			r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer private-value" {

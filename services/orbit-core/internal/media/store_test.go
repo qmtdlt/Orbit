@@ -50,4 +50,34 @@ func TestSessionImages(t *testing.T) {
 			t.Fatal("followed generated image symlink")
 		}
 	}
+
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	agyPath := filepath.Join(userHome, ".gemini", "antigravity-cli", "brain", "conv-1", "mockup.png")
+	if err := AtomicWrite(agyPath, raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if ref, err := s.Generated("agy-conv-1", agyPath); err != nil || ref != id {
+		t.Fatal("antigravity generated image not recovered", err)
+	}
+	agyNested := filepath.Join(userHome, ".gemini", "antigravity", "brain", "conv-1", "scratch", "nested.png")
+	if err := AtomicWrite(agyNested, raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if ref, err := s.Generated("agy-conv-1", agyNested); err != nil || ref != id {
+		t.Fatal("antigravity nested image not recovered", err)
+	}
+	if _, err := s.Generated("agy-other", agyPath); err == nil {
+		t.Fatal("read another antigravity session's file")
+	}
+	if _, err := s.Generated("conv-1", agyPath); err == nil {
+		t.Fatal("read antigravity file from non-antigravity session")
+	}
+	agyLink := filepath.Join(filepath.Dir(agyPath), "alias.png")
+	if os.Symlink(agyPath, agyLink) == nil {
+		if _, err := s.Generated("agy-conv-1", agyLink); err == nil {
+			t.Fatal("followed antigravity image symlink")
+		}
+	}
 }

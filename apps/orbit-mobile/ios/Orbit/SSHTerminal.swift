@@ -200,7 +200,7 @@ struct SSHTerminalScreen: View {
                         .multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         Button("修改配置", action: edit).buttonStyle(.bordered)
-                        Button("重新连接") { connect(profile) }.buttonStyle(.borderedProminent)
+                        Button("重新连接") { connect(profile) }.buttonStyle(OrbitProminentButtonStyle())
                     }
                     .controlSize(.large)
                 }

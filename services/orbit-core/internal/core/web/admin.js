@@ -1,106 +1,425 @@
 "use strict";
-const el=id=>document.getElementById(id);
-async function api(path,data){
-  const res=await fetch(path,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-  const value=await res.json();if(!res.ok)throw new Error(value.error||"请求失败");return value;
+
+const el = (id) => document.getElementById(id);
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+async function api(path, data) {
+  const res = await fetch(
+    path,
+    data === undefined
+      ? {}
+      : {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        }
+  );
+  const value = await res.json();
+  if (!res.ok) throw new Error(value.error || "请求失败");
+  return value;
 }
-function status(text){el("status").textContent=text}
-let current="", shown="";
-let workspaceKey="", workspaceTrusted=false;
-function permissionNote(){
-  el("share-note").textContent=!el("pair-share").checked?"":
-    "可查看设备、限制或撤销普通客户端访问。"+(el("pair-prompt").checked?"可授予提问权限。":"")+
-    (workspaceTrusted?"":"配对后自动加入管理端的电脑列表，可邀请其他客户端访问。");
+
+function status(text, tone = "") {
+  const node = el("status");
+  node.textContent = text;
+  node.className = "status-banner" + (tone ? " is-" + tone : "");
 }
-el("pair-prompt").onchange=el("pair-share").onchange=permissionNote;
-function showWorkspace(space){
-  const key=JSON.stringify(space);
-  if(key===workspaceKey)return;
-  workspaceKey=key;
-  workspaceTrusted=!!space?.trusted;
-  el("workspace").hidden=!space;
-  if(!space)return;
-  const trusted=!!space.trusted;
-  el("workspace-code").textContent="工作空间指纹 "+space.code;
-  el("workspace-message").textContent=trusted?
-    (space.prompt?"已信任，可授予读取和提问权限。":"已信任，仅允许新客户端读取。"):
-    "请核对管理端「设备与授权 → 高级设置」中的指纹。信任后，管理端可让现有及未来的客户端读取这台电脑的对话。";
-  el("workspace-option").hidden=el("workspace-allow").hidden=trusted;
-  el("workspace-prompt").checked=false;
-  el("workspace-deny").textContent=trusted?"解除信任":"拒绝";
-  async function decideSpace(approve){
-    if(trusted&&!confirm("解除信任后，通过工作空间加入的客户端将无法访问这台电脑。继续吗？"))return;
-    try{
-      await api("/workspace",{id:space.id,approve,prompt:el("workspace-prompt").checked,disconnect:trusted});
+
+function setServiceState(ok, count) {
+  const pill = el("service-pill");
+  const text = el("service-text");
+  pill.classList.toggle("is-error", !ok);
+  if (!ok) {
+    text.textContent = "连接中断";
+  } else if (typeof count === "number") {
+    text.textContent = count ? `已连接 · ${count} 台设备` : "本机已连接";
+  } else {
+    text.textContent = "本机管理";
+  }
+}
+
+function createIcon(kind) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.append(node);
+  };
+
+  if (kind === "phone") {
+    add("rect", { x: "7", y: "2.5", width: "10", height: "19", rx: "2.2" });
+    add("line", { x1: "12", y1: "18", x2: "12.01", y2: "18" });
+  } else if (kind === "tablet") {
+    add("rect", { x: "4.5", y: "3", width: "15", height: "18", rx: "2.2" });
+    add("line", { x1: "12", y1: "17.5", x2: "12.01", y2: "17.5" });
+  } else if (kind === "laptop") {
+    add("rect", { x: "3.5", y: "4.5", width: "17", height: "11.5", rx: "2" });
+    add("line", { x1: "2", y1: "19.5", x2: "22", y2: "19.5" });
+  } else {
+    add("rect", { x: "3", y: "4", width: "18", height: "12.5", rx: "2" });
+    add("line", { x1: "8.5", y1: "20", x2: "15.5", y2: "20" });
+    add("line", { x1: "12", y1: "16.5", x2: "12", y2: "20" });
+  }
+  return svg;
+}
+
+function deviceKind(name) {
+  const value = (name || "").toLowerCase();
+  if (/ipad|tablet|平板/.test(value)) return "tablet";
+  if (/iphone|phone|android|pixel|huawei|xiaomi|oppo|vivo|手机/.test(value)) return "phone";
+  if (/mac|book|win|windows|pc|linux|ubuntu|desktop|laptop|imac|电脑/.test(value)) return "laptop";
+  return "device";
+}
+
+function createToggle(label, ariaLabel, checked, onToggle) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "toggle-chip";
+  button.setAttribute("role", "switch");
+  button.setAttribute("aria-checked", String(!!checked));
+  button.setAttribute("aria-label", ariaLabel);
+
+  const text = document.createElement("span");
+  text.textContent = label;
+  const track = document.createElement("span");
+  track.className = "toggle-track";
+  track.setAttribute("aria-hidden", "true");
+
+  button.append(text, track);
+  button.onclick = async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      await onToggle();
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+
+function renderEmptyDevices(container) {
+  const wrap = document.createElement("div");
+  wrap.className = "devices-empty";
+
+  const icon = document.createElement("div");
+  icon.className = "devices-empty-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.append(createIcon("phone"));
+
+  const title = document.createElement("strong");
+  title.textContent = "暂无已配对设备";
+
+  const hint = document.createElement("p");
+  hint.textContent = "点击上方「生成配对链接和二维码」即可开始配对。";
+
+  wrap.append(icon, title, hint);
+  container.append(wrap);
+}
+
+let current = "";
+let shown = "";
+let workspaceKey = "";
+let workspaceTrusted = false;
+let copyTimer = 0;
+let connectionFailed = false;
+
+function permissionNote() {
+  el("share-note").textContent = !el("pair-share").checked
+    ? ""
+    : "可查看设备、限制或撤销普通客户端访问。" +
+      (el("pair-prompt").checked ? "可授予提问权限。" : "") +
+      (workspaceTrusted ? "" : "配对后自动加入管理端的电脑列表，可邀请其他客户端访问。");
+}
+
+el("pair-prompt").onchange = el("pair-share").onchange = permissionNote;
+
+function showWorkspace(space) {
+  const key = JSON.stringify(space);
+  if (key === workspaceKey) return;
+  workspaceKey = key;
+  workspaceTrusted = !!space?.trusted;
+
+  const section = el("workspace");
+  section.hidden = !space;
+  if (!space) return;
+
+  const trusted = !!space.trusted;
+  section.classList.toggle("is-trusted", trusted);
+  section.classList.toggle("is-pending", !trusted);
+
+  const badge = el("workspace-badge");
+  badge.textContent = trusted ? "已信任" : "等待确认";
+  badge.className = "badge " + (trusted ? "badge-trusted" : "badge-pending");
+
+  el("workspace-code").textContent = space.code;
+  el("workspace-message").textContent = trusted
+    ? space.prompt
+      ? "已信任，可授予读取和提问权限。"
+      : "已信任，仅允许新客户端读取。"
+    : "请核对管理端「设备与授权 → 高级设置」中的指纹。信任后，管理端可让现有及未来的客户端读取这台电脑的对话。";
+
+  el("workspace-option").hidden = el("workspace-allow").hidden = trusted;
+  el("workspace-prompt").checked = false;
+  el("workspace-deny").textContent = trusted ? "解除信任" : "拒绝";
+
+  async function decideSpace(approve) {
+    if (trusted && !confirm("解除信任后，通过工作空间加入的客户端将无法访问这台电脑。继续吗？")) return;
+    el("workspace-allow").disabled = el("workspace-deny").disabled = true;
+    try {
+      await api("/workspace", {
+        id: space.id,
+        approve,
+        prompt: el("workspace-prompt").checked,
+        disconnect: trusted,
+      });
+      status(trusted ? "已解除工作空间信任。" : approve ? "已信任该工作空间。" : "已拒绝工作空间请求。", trusted || !approve ? "" : "ok");
       await refresh();
-    }catch(e){status(e.message)}
+    } catch (e) {
+      status(e.message, "error");
+    } finally {
+      el("workspace-allow").disabled = el("workspace-deny").disabled = false;
+    }
   }
-  el("workspace-allow").onclick=()=>decideSpace(true);
-  el("workspace-deny").onclick=()=>decideSpace(false);
+
+  el("workspace-allow").onclick = () => decideSpace(true);
+  el("workspace-deny").onclick = () => decideSpace(false);
 }
-async function refresh(){
-  const state=await api("/state");
+
+function summarizePermissions(d) {
+  const parts = ["可读取"];
+  if (d.canPrompt) parts.push("允许提问");
+  if (d.canManage) parts.push("远程管理");
+  return parts.length === 1 ? "仅允许读取" : parts.join(" · ");
+}
+
+async function refresh() {
+  const state = await api("/state");
+  const devices = state.devices || [];
+  if (connectionFailed) {
+    connectionFailed = false;
+    status("");
+  }
+  setServiceState(true, devices.length);
   showWorkspace(state.workspace);
-  const pending=state.pending?.id||"";
-  if(current!==pending){
-    el("pair-prompt").checked=el("pair-share").checked=false;
+
+  const pending = state.pending?.id || "";
+  if (current !== pending) {
+    el("pair-prompt").checked = el("pair-share").checked = false;
   }
-  current=pending;
-  el("approval").hidden=!current;
-  if(current){
+  current = pending;
+  el("approval").hidden = !current;
+  if (current) {
     permissionNote();
-    el("qr").hidden=true;
-    el("who").textContent=state.pending.name;el("code").textContent=state.pending.code;
+    el("qr").hidden = true;
+    el("who").textContent = state.pending.name;
+    el("code").textContent = state.pending.code;
   }
-  const key=JSON.stringify([state.devices,state.workspace]);
-  if(key!==shown){
-    shown=key;el("devices").replaceChildren();
-    if(!state.devices.length)el("devices").textContent="暂无已配对设备";
-    for(const d of state.devices){
-      const card=document.createElement("div");card.className="row";
-      const title=document.createElement("strong");title.textContent=d.name+(d.workspaceKey?" · 受管理":d.canManage||state.workspace?.id===d.id?" · 管理端":"");
-      const button=document.createElement("button");button.className="quiet";button.textContent="撤销访问";
-      button.onclick=async()=>{if(state.workspace?.trusted && state.workspace.id===d.id && !confirm("撤销管理端也将解除本机的工作空间信任。继续吗？"))return;try{await api("/revoke",{id:d.id});await refresh()}catch(e){status(e.message)}};
-      const permission=document.createElement("button");
-      permission.textContent=d.canPrompt?"关闭提问权限":"允许提问";
-      permission.onclick=async()=>{
-        try{await api("/prompt-permission",{id:d.id,allow:!d.canPrompt});await refresh()}catch(e){status(e.message)}
-      };
-      const actions=document.createElement("div");actions.className="actions";actions.append(permission,button);
-      if(!d.workspaceKey){
-        const management=document.createElement("button");
-        management.textContent=d.canManage?"关闭远程管理":"允许远程管理";
-        management.onclick=async()=>{
-          if(!d.canManage&&!confirm("允许此设备管理普通客户端授权，并在没有工作空间时自动共享这台电脑？"))return;
-          try{await api("/management",{id:d.id,allow:!d.canManage});await refresh()}catch(e){status(e.message)}
-        };
-        actions.prepend(management);
+
+  const countBadge = el("devices-count");
+  countBadge.hidden = !devices.length;
+  countBadge.textContent = String(devices.length);
+
+  const key = JSON.stringify([devices, state.workspace]);
+  if (key !== shown) {
+    shown = key;
+    const list = el("devices");
+    list.replaceChildren();
+
+    if (!devices.length) {
+      renderEmptyDevices(list);
+      return;
+    }
+
+    for (const d of devices) {
+      const row = document.createElement("div");
+      row.className = "device-row";
+
+      const meta = document.createElement("div");
+      meta.className = "device-meta";
+
+      const iconWrap = document.createElement("div");
+      iconWrap.className = "device-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.append(createIcon(deviceKind(d.name)));
+
+      const info = document.createElement("div");
+      info.className = "device-info";
+
+      const titleLine = document.createElement("div");
+      titleLine.className = "device-title";
+
+      const nameNode = document.createElement("strong");
+      nameNode.dir = "auto";
+      nameNode.textContent = d.name;
+      titleLine.append(nameNode);
+
+      const isManaged = !!d.workspaceKey;
+      const isManager = !isManaged && (d.canManage || state.workspace?.id === d.id);
+      if (isManaged || isManager) {
+        const badge = document.createElement("span");
+        badge.className = "badge " + (isManaged ? "badge-managed" : "badge-manager");
+        badge.textContent = isManaged ? "受管理" : "管理端";
+        titleLine.append(badge);
       }
-      card.append(title,actions);el("devices").append(card);
+
+      const summary = document.createElement("span");
+      summary.className = "device-summary";
+      summary.textContent = summarizePermissions(d);
+
+      info.append(titleLine, summary);
+      meta.append(iconWrap, info);
+
+      const controls = document.createElement("div");
+      controls.className = "device-controls";
+
+      if (!d.workspaceKey) {
+        controls.append(
+          createToggle("远程管理", `${d.name} 远程管理`, d.canManage, async () => {
+            if (!d.canManage && !confirm("允许此设备管理普通客户端授权，并在没有工作空间时自动共享这台电脑？")) {
+              return;
+            }
+            try {
+              await api("/management", { id: d.id, allow: !d.canManage });
+              await refresh();
+            } catch (e) {
+              status(e.message, "error");
+            }
+          })
+        );
+      }
+
+      controls.append(
+        createToggle("提问权限", `${d.name} 提问权限`, d.canPrompt, async () => {
+          try {
+            await api("/prompt-permission", { id: d.id, allow: !d.canPrompt });
+            await refresh();
+          } catch (e) {
+            status(e.message, "error");
+          }
+        })
+      );
+
+      const sep = document.createElement("span");
+      sep.className = "control-sep";
+      sep.setAttribute("aria-hidden", "true");
+
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.className = "btn-revoke";
+      revoke.textContent = "撤销";
+      revoke.title = "撤销访问";
+      revoke.setAttribute("aria-label", `撤销 ${d.name} 的访问权限`);
+      revoke.onclick = async () => {
+        if (
+          state.workspace?.trusted &&
+          state.workspace.id === d.id &&
+          !confirm("撤销管理端也将解除本机的工作空间信任。继续吗？")
+        ) {
+          return;
+        }
+        revoke.disabled = true;
+        try {
+          await api("/revoke", { id: d.id });
+          await refresh();
+        } catch (e) {
+          status(e.message, "error");
+        } finally {
+          revoke.disabled = false;
+        }
+      };
+
+      controls.append(sep, revoke);
+      row.append(meta, controls);
+      list.append(row);
     }
   }
 }
-el("copy-link").onclick=async()=>{
-  const field=el("link-text");
-  try{
+
+el("close-qr").onclick = () => {
+  el("qr").hidden = true;
+};
+
+el("copy-link").onclick = async () => {
+  const field = el("link-text");
+  const btn = el("copy-link");
+  try {
     await navigator.clipboard.writeText(el("link").href);
-    status("已复制，请在 Orbit 添加设备时粘贴。");
-  }catch{
-    field.hidden=false;field.value=el("link").href;field.select();status("请手动复制选中的链接。");
+    status("已复制，请在 Orbit 添加设备时粘贴。", "ok");
+    clearTimeout(copyTimer);
+    btn.textContent = "已复制链接";
+    copyTimer = window.setTimeout(() => {
+      btn.textContent = "复制配对链接";
+    }, 1800);
+  } catch {
+    field.hidden = false;
+    field.value = el("link").href;
+    field.select();
+    status("请手动复制选中的链接。");
   }
 };
-el("invite").onclick=async()=>{
-  el("link-text").hidden=true;el("link-text").value="";
-  try{const v=await api("/invite",{});el("image").src=v.image;el("link").href=v.link;el("qr").hidden=false;status("");await refresh()}catch(e){status(e.message)}
-};
-async function decide(approve){
-  const id=current;if(!id)return;
-  const prompt=approve&&el("pair-prompt").checked, manage=approve&&el("pair-share").checked;
-  try{
-    await api("/decision",{id,approve,prompt,manage});
-    status(approve?"配对完成，已允许"+["读取",prompt&&"提问",manage&&"远程管理"].filter(Boolean).join("、")+"。":"已拒绝");
+
+el("invite").onclick = async () => {
+  const btn = el("invite");
+  el("link-text").hidden = true;
+  el("link-text").value = "";
+  btn.disabled = true;
+  try {
+    const v = await api("/invite", {});
+    el("image").src = v.image;
+    el("link").href = v.link;
+    el("qr").hidden = false;
+    status("");
     await refresh();
-  }catch(e){status(e.message)}
+  } catch (e) {
+    status(e.message, "error");
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+async function decide(approve) {
+  const id = current;
+  if (!id) return;
+  const prompt = approve && el("pair-prompt").checked;
+  const manage = approve && el("pair-share").checked;
+  el("allow").disabled = el("deny").disabled = true;
+  try {
+    await api("/decision", { id, approve, prompt, manage });
+    status(
+      approve
+        ? "配对完成，已允许" + ["读取", prompt && "提问", manage && "远程管理"].filter(Boolean).join("、") + "。"
+        : "已拒绝",
+      approve ? "ok" : ""
+    );
+    await refresh();
+  } catch (e) {
+    status(e.message, "error");
+  } finally {
+    el("allow").disabled = el("deny").disabled = false;
+  }
 }
-el("allow").onclick=()=>decide(true);el("deny").onclick=()=>decide(false);
-async function tick(){try{await refresh()}catch(e){status(e.message)}finally{setTimeout(tick,1800)}}tick();
+
+el("allow").onclick = () => decide(true);
+el("deny").onclick = () => decide(false);
+
+async function tick() {
+  try {
+    await refresh();
+  } catch (e) {
+    connectionFailed = true;
+    setServiceState(false);
+    status(e.message, "error");
+  } finally {
+    setTimeout(tick, 1800);
+  }
+}
+
+tick();

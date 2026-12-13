@@ -3,6 +3,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use std::{
     collections::HashMap,
     io::{Read, Write},
+    path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
 };
@@ -76,12 +77,16 @@ pub async fn start(
     bridge: State<'_, Bridge>,
     sessions: State<'_, Sessions>,
     remote: Option<Remote>,
+    cwd: Option<PathBuf>,
     cols: u16,
     rows: u16,
     output: Channel<Response>,
 ) -> Result<(String, String), String> {
     let mut cmd = program(remote.is_some());
     let mut route = "本机";
+    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+        cmd.cwd(home);
+    }
     if let Some(target) = remote {
         if target.user.is_empty()
             || target.user.len() > 128
@@ -124,11 +129,14 @@ pub async fn start(
         cmd.arg("-l");
         cmd.arg(target.user);
         cmd.arg(endpoint.host);
+    } else if let Some(dir) = cwd {
+        if dir.is_absolute() && dir.is_dir() {
+            cmd.cwd(dir);
+        } else {
+            route = "本机 · 项目目录不可用，已打开主目录";
+        }
     }
     cmd.env("TERM", "xterm-256color");
-    if let Some(dir) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        cmd.cwd(dir)
-    }
     let pair = native_pty_system()
         .openpty(size(cols, rows))
         .map_err(|e| e.to_string())?;

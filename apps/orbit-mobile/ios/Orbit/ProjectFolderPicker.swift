@@ -65,7 +65,7 @@ struct ProjectFolderPicker: View {
             .safeAreaInset(edge: .bottom) {
                 if let page, !page.path.isEmpty {
                     Button("添加此文件夹") { Task { await add(page.path) } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(OrbitProminentButtonStyle())
                         .disabled(loading || saving)
                         .frame(maxWidth: .infinity)
                         .padding().background(.bar)

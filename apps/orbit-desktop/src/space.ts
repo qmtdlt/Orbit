@@ -17,16 +17,24 @@ import { load, save } from './store'
 import * as crypto from './roster'
 import type { Roster, Envelope, Computer, Member, Offer, Join } from './roster'
 
+interface HostOrder {
+  version: number
+  hosts: string[]
+  pending?: boolean
+}
 interface Identity {
   secret: string
   envelope: Envelope
   paused: string[]
   used: Record<string, number>
+  order?: HostOrder
 }
 interface Result {
   envelope: Envelope
   computerName?: { host: string; version: number; nickname: string }
+  hostOrder?: { version: number; hosts: string[] }
   sentName?: string
+  sentOrder?: number
   pending?: boolean
   bound?: boolean
   id?: string
@@ -62,6 +70,50 @@ function exclusive<T>(job: () => Promise<T>) {
   )
   return next
 }
+function workspaceHostId(h: Host, r?: Roster) {
+  if (!r) return undefined
+  const direct = h.shared || h.info.workspaceHost
+  if (direct && r.hosts.some((c) => c.id === direct && c.origin === h.origin && !c.removed)) return direct
+  return r.hosts.find((c) => c.origin === h.origin && !c.removed)?.id
+}
+function effectiveOrderIds(r?: Roster, order?: HostOrder) {
+  if (!r) return []
+  const active = r.hosts.filter((c) => !c.removed)
+  const activeSet = new Set(active.map((c) => c.id))
+  const ids: string[] = []
+  const seen = new Set<string>()
+  if (order && order.version > 0) {
+    for (const id of order.hosts) {
+      if (activeSet.has(id) && !seen.has(id)) {
+        seen.add(id)
+        ids.push(id)
+      }
+    }
+  }
+  for (const c of active) {
+    if (!seen.has(c.id)) {
+      seen.add(c.id)
+      ids.push(c.id)
+    }
+  }
+  return ids
+}
+function applyHostOrder(r?: Roster, order?: HostOrder) {
+  if (!r || hosts.value.length < 2) return
+  const ids = effectiveOrderIds(r, order)
+  if (!ids.length) return
+  const rank = new Map(ids.map((id, i) => [id, i]))
+  const indexed = hosts.value.map((h, i) => {
+    const wsId = workspaceHostId(h, r)
+    return { h, i, rank: wsId !== undefined ? (rank.get(wsId) ?? Infinity) : Infinity }
+  })
+  indexed.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.i - b.i))
+  const next = indexed.map((item) => item.h)
+  if (next.some((h, i) => h !== hosts.value[i])) {
+    hosts.value = next
+    persist()
+  }
+}
 async function install(next: Identity, restore = false) {
   const r = crypto.verify(next.envelope, roster.value?.root)
   const key = crypto.publicKey(next.secret)
@@ -69,6 +121,7 @@ async function install(next: Identity, restore = false) {
   identity.value = next
   localKey.value = key
   roster.value = r
+  applyHostOrder(r, next.order)
 }
 const ready = load<Identity>('account', 'identity')
   .then((i) => i && install(i, true))
@@ -87,7 +140,7 @@ async function create() {
     used: {},
   })
 }
-async function edit(fn: (r: Roster) => void, join?: Join) {
+async function edit(fn: (r: Roster) => void, join?: Join, order?: HostOrder) {
   if (!owner.value || !identity.value || !roster.value) throw Error('需要管理端权限')
   const next = structuredClone(identity.value)
   if (join) {
@@ -96,6 +149,7 @@ async function edit(fn: (r: Roster) => void, join?: Join) {
     if (next.used[join.key]) throw Error('此申请已处理')
     next.used[join.key] = join.expires
   }
+  if (order) next.order = order
   const r = structuredClone(roster.value)
   fn(r)
   r.revision++
@@ -203,16 +257,26 @@ async function talk(c: Computer, enroll: boolean): Promise<Result> {
   const label = h.workspaceLabel
   const sentName =
     !c.removed && label?.host === c.id && h.info.workspaceNames === '1' ? label.pending : undefined
+  const localOrder = state.order
+  const canOrder = !c.removed && h.info.workspaceOrder === '1' && !!localOrder && localOrder.version > 0
   if (sentName === undefined && !enroll && confirmed[c.id] === r.revision && (owner.value || h.shared)) {
-    const remote = await api<{ root: string; revision: number; computerName?: Result['computerName'] }>(
-      h,
-      'workspace',
-    )
-    if (remote.root === r.root && remote.revision === r.revision)
-      return { envelope: state.envelope, computerName: remote.computerName }
+    const remote = await api<{
+      root: string
+      revision: number
+      computerName?: Result['computerName']
+      hostOrder?: Result['hostOrder']
+    }>(h, 'workspace')
+    const needsOrderPush = canOrder && localOrder.version > (remote.hostOrder?.version ?? 0)
+    if (remote.root === r.root && remote.revision === r.revision && !needsOrderPush)
+      return { envelope: state.envelope, computerName: remote.computerName, hostOrder: remote.hostOrder }
   }
   const fields: Record<string, unknown> = { envelope: state.envelope }
   if (sentName !== undefined) fields.rename = { host: c.id, version: label?.version ?? 0, nickname: sentName }
+  let sentOrder: number | undefined
+  if (canOrder) {
+    sentOrder = localOrder.version
+    fields.order = { version: localOrder.version, hosts: localOrder.hosts }
+  }
   const bind = owner.value && !c.removed && (enroll || h.info.workspaceEnroll === '1')
   if (bind || (!owner.value && !h.shared)) {
     const digest = await invoke<string>('binding', { id: h.id })
@@ -224,7 +288,7 @@ async function talk(c: Computer, enroll: boolean): Promise<Result> {
       bind ? { enroll: true, ownerProof: proof } : { memberProof: proof, memberKey: localKey.value, adopt },
     )
   }
-  return { ...(await api<Result>(h, 'workspace', fields)), sentName }
+  return { ...(await api<Result>(h, 'workspace', fields)), sentName, sentOrder }
 }
 function permitted(r: Roster, c: Computer) {
   return !c.removed && r.clients.some((m) => m.key === localKey.value && m.access?.[c.id] !== 'deny')
@@ -302,6 +366,88 @@ function syncDisplayNames(r?: Roster) {
   if (changed) persist()
 }
 
+async function receiveOrder(remote?: Result['hostOrder'], sentVersion?: number) {
+  if (!remote || !identity.value || !roster.value) return
+  if (!Number.isSafeInteger(remote.version) || remote.version < 0 || !Array.isArray(remote.hosts)) return
+  const local = identity.value.order
+  const localVersion = local?.version ?? 0
+  if (remote.version > localVersion) {
+    const next = structuredClone(identity.value)
+    next.order = { version: remote.version, hosts: [...remote.hosts] }
+    await install(next)
+    return
+  }
+  if (local && local.pending && remote.version === local.version && sentVersion === local.version) {
+    const next = structuredClone(identity.value)
+    next.order = { version: remote.version, hosts: [...remote.hosts] }
+    await install(next)
+  }
+}
+
+export function reorderHosts(orderedIds: string[]) {
+  const byId = new Map(hosts.value.map((h) => [h.id, h]))
+  const next: Host[] = []
+  const seen = new Set<string>()
+  for (const id of orderedIds) {
+    const h = byId.get(id)
+    if (h && !seen.has(id)) {
+      seen.add(id)
+      next.push(h)
+    }
+  }
+  for (const h of hosts.value) {
+    if (!seen.has(h.id)) next.push(h)
+  }
+  if (next.some((h, i) => h !== hosts.value[i])) {
+    hosts.value = next
+    persist()
+  }
+  void exclusive(async () => {
+    await ready
+    if (!identity.value || !roster.value) return
+    const r = roster.value
+    const activeIds = new Set(r.hosts.filter((c) => !c.removed).map((c) => c.id))
+    const wsOrder: string[] = []
+    const added = new Set<string>()
+    for (const h of hosts.value) {
+      const id = workspaceHostId(h, r)
+      if (id && activeIds.has(id) && !added.has(id)) {
+        added.add(id)
+        wsOrder.push(id)
+      }
+    }
+    for (const id of effectiveOrderIds(r, identity.value.order)) {
+      if (!added.has(id)) {
+        added.add(id)
+        wsOrder.push(id)
+      }
+    }
+    if (!wsOrder.length) return
+    const prev = effectiveOrderIds(r, identity.value.order)
+    if (wsOrder.length === prev.length && wsOrder.every((id, i) => id === prev[i])) return
+    const nextOrder: HostOrder = {
+      version: (identity.value.order?.version ?? 0) + 1,
+      hosts: wsOrder,
+      pending: true,
+    }
+    if (owner.value) {
+      await edit(
+        (draft) => {
+          const rank = new Map(wsOrder.map((id, i) => [id, i]))
+          draft.hosts.sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999))
+        },
+        undefined,
+        nextOrder,
+      )
+    } else {
+      const state = structuredClone(identity.value)
+      state.order = nextOrder
+      await install(state)
+    }
+    await synchronize()
+  }).catch(notify)
+}
+
 async function applyResult(c: Computer, result: Result) {
   if (result.pending) throw Error('请在电脑管理页确认共享')
   const current = roster.value!
@@ -343,6 +489,8 @@ async function applyResult(c: Computer, result: Result) {
     if (h.workspaceLabel?.pending !== undefined)
       statuses[c.id] = result.computerName ? '名称待同步' : '名称待同步，请升级 Orbit Core'
   }
+  await receiveOrder(result.hostOrder, result.sentOrder)
+  applyHostOrder(roster.value, identity.value?.order)
 }
 async function synchronize(enrollId?: string) {
   await ready

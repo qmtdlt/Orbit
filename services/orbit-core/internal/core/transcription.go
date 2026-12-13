@@ -14,20 +14,22 @@ import (
 
 const maxRecordingBytes = 20 << 20
 
-type transcriptionProvider struct {
-	key    string
-	client *http.Client
-	slots  chan struct{}
+type speechProvider struct {
+	key                string
+	client             *http.Client
+	transcriptionSlots chan struct{}
+	readingSlots       chan struct{}
 }
 
-// EnableTranscription is called once before serving mobile requests.
-func (s *Server) EnableTranscription(key string) {
+// EnableSpeech is called once before serving mobile requests.
+func (s *Server) EnableSpeech(key string) {
 	if key = strings.TrimSpace(key); key == "" {
 		return
 	}
-	s.transcriber = &transcriptionProvider{
-		key:   key,
-		slots: make(chan struct{}, 2),
+	s.speech = &speechProvider{
+		key:                key,
+		transcriptionSlots: make(chan struct{}, 2),
+		readingSlots:       make(chan struct{}, 2),
 		client: &http.Client{
 			Timeout:       75 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -39,7 +41,7 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authorized(w, r); !ok {
 		return
 	}
-	p := s.transcriber
+	p := s.speech
 	if p == nil {
 		problem(w, 503, "电脑尚未配置语音转写。")
 		return
@@ -52,10 +54,10 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) {
 		problem(w, 413, "录音超过 20 MiB。")
 		return
 	}
-	if !waitForSlot(r.Context(), p.slots, w) {
+	if !waitForSlot(r.Context(), p.transcriptionSlots, w) {
 		return
 	}
-	defer func() { <-p.slots }()
+	defer func() { <-p.transcriptionSlots }()
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(40 * time.Second))
 	// Copy straight into the in-memory form. No audio files or conversation
 	// history are written, and the phone cannot choose the provider or model.

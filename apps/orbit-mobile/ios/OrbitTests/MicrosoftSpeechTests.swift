@@ -40,7 +40,7 @@ final class MicrosoftSpeechTests: XCTestCase {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let reader = ReplyReader(network: session)
-        let settings = SpeechPreferences(microsoft: true, region: "westus", key: "fixture")
+        let settings = SpeechPreferences(provider: .microsoft, region: "westus", key: "fixture")
         reader.toggle(id: "reply", text: String(repeating: "好", count: 1000), preferences: settings)
         XCTAssertEqual(reader.active, "reply")
         for _ in 0..<150 where reader.active != nil { try await Task.sleep(for: .milliseconds(100)) }
@@ -57,7 +57,7 @@ final class MicrosoftSpeechTests: XCTestCase {
         config.protocolClasses = [SpeechFixture.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        var settings = SpeechPreferences(microsoft: true, region: " EastAsia ", key: "fixture")
+        var settings = SpeechPreferences(provider: .microsoft, region: " EastAsia ", key: "fixture")
         let voices = try await MicrosoftSpeech.voices(settings, session: session)
         XCTAssertEqual(voices.map(\.name), ["云希", "Jenny"])
         settings.voice = try XCTUnwrap(voices.first)
@@ -72,14 +72,37 @@ final class MicrosoftSpeechTests: XCTestCase {
         }
     }
 
-    func testChunkLongRepliesWithoutLosingTextOrSplittingEmoji() {
+    @MainActor func testChunkLongRepliesWithoutLosingTextOrSplittingEmoji() {
         let sentence = String(repeating: "你好👨‍👩‍👦", count: 135) + "。"
         let longWord = String(repeating: "A", count: 1350)
-        let parts = MicrosoftSpeech.chunks(sentence + sentence + longWord)
+        let parts = ReplyReader.chunks(sentence + sentence + longWord)
         XCTAssertEqual(parts.first, sentence)
         XCTAssertEqual(parts.joined(), sentence + sentence + longWord)
         XCTAssertTrue(parts.allSatisfy { !$0.isEmpty && $0.count <= 600 })
-        XCTAssertTrue(MicrosoftSpeech.chunks(" \n ").isEmpty)
+        XCTAssertTrue(ReplyReader.chunks(" \n ").isEmpty)
+    }
+
+    func testExistingSpeechSettingsSurviveProviderChange() throws {
+        let previous = Data(#"{"microsoft":true,"region":"eastasia","key":"fixture","voice":{"LocalName":"晓晓","ShortName":"zh-CN-XiaoxiaoNeural","Locale":"zh-CN"}}"#.utf8)
+        var settings = try JSONDecoder().decode(SpeechPreferences.self, from: previous)
+        XCTAssertEqual(settings.provider, .microsoft)
+        XCTAssertEqual(settings.openAIVoice, "marin")
+        settings.provider = .openAI
+        settings.openAIVoice = "cedar"
+        let restored = try JSONDecoder().decode(SpeechPreferences.self, from: JSONEncoder().encode(settings))
+        XCTAssertEqual(restored, settings)
+        XCTAssertEqual(restored.key, "fixture")
+        XCTAssertEqual(restored.voice, .xiaoxiao)
+        XCTAssertEqual(SpeechPreferences().provider, .system)
+    }
+
+    @MainActor func testOpenAIChunksKeepWholeCharactersAndBoundTheFirstRequest() {
+        let text = "第一句。" + String(repeating: "👨‍👩‍👦", count: 250) + "结束。"
+        let clips = ReplyReader.chunks(text, openAI: true)
+        XCTAssertEqual(clips.first, "第一句。")
+        XCTAssertTrue(clips.allSatisfy { !$0.isEmpty && $0.count <= 160 && $0.unicodeScalars.count <= 512 })
+        XCTAssertEqual(clips.joined(), text)
+        XCTAssertNil(OrbitHTTP.readTimeout("v1/speech", body: ["text": "你好", "voice": "marin"]))
     }
 
     func testRegionCannotRedirectCredentials() throws {

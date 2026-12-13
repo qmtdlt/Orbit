@@ -99,7 +99,7 @@ function confirmClose() {
     </div>
     <div class="shell-tabs" v-show="panel === 'shell'">
       <div v-for="s in shellTabs" :key="s.id" class="row" :class="{ chosen: shellId === s.id }">
-        <button @click="shellId = s.id">
+        <button :title="s.cwd" @click="shellId = s.id">
           <IconLink v-if="s.remote" /><IconTerminal2 v-else />{{ s.name }}
         </button>
         <button class="icon" :title="'关闭 ' + s.name" @click="closing = s.id"><IconX /></button>
@@ -109,6 +109,7 @@ function confirmClose() {
       v-for="s in shellTabs"
       :key="s.id"
       :remote="s.remote"
+      :cwd="s.cwd"
       :visible="panel === 'shell' && shellId === s.id"
     />
     <div id="panelBody" v-if="panel === 'diff'">

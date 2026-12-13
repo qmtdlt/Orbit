@@ -115,8 +115,9 @@ func (s Store) Read(session, id string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(s.dir(session), id))
 }
 
-// Generated reads only direct, regular children of the active thread's
-// Codex generated_images directory. Other local links stay on the computer.
+// Generated reads only regular images inside the active session's generated
+// output directory (Codex generated_images or Antigravity brain). Other local
+// links stay on the computer.
 func (s Store) Generated(session, path string) (string, error) {
 	if strings.HasPrefix(strings.ToLower(path), "file:") {
 		u, err := url.Parse(path)
@@ -131,46 +132,110 @@ func (s Store) Generated(session, path string) (string, error) {
 	if session == "" || session == "." || filepath.Base(session) != session || !filepath.IsLocal(session) || !filepath.IsAbs(path) {
 		return "", os.ErrNotExist
 	}
-	home := os.Getenv("CODEX_HOME")
-	if home == "" {
-		dir, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		home = filepath.Join(dir, ".codex")
-	}
-	parent := filepath.Join(home, "generated_images")
-	dir := filepath.Join(parent, session)
 	path = filepath.Clean(path)
-	if filepath.Dir(path) != dir {
-		return "", os.ErrNotExist
+	var (
+		data []byte
+		err  error
+	)
+	if native, ok := strings.CutPrefix(session, "agy-"); ok {
+		data, err = readAntigravityGenerated(native, path)
+	} else {
+		data, err = readCodexGenerated(session, path)
 	}
-	for _, folder := range []string{parent, dir} {
-		info, err := os.Lstat(folder)
-		if err != nil || !info.IsDir() {
-			return "", os.ErrNotExist
-		}
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxBytes {
-		return "", os.ErrNotExist
-	}
-	f, err := os.Open(path)
 	if err != nil {
 		return "", err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return "", os.ErrNotExist
-	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
-	if err != nil || len(data) > MaxBytes {
-		return "", os.ErrInvalid
 	}
 	if err := Validate(data, http.DetectContentType(data)); err != nil {
 		return "", err
 	}
 	id := ID(data)
 	return id, s.put(session, id, data)
+}
+
+func readCodexGenerated(session, path string) ([]byte, error) {
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		dir, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		home = filepath.Join(dir, ".codex")
+	}
+	parent := filepath.Join(home, "generated_images")
+	dir := filepath.Join(parent, session)
+	if filepath.Dir(path) != dir {
+		return nil, os.ErrNotExist
+	}
+	for _, folder := range []string{parent, dir} {
+		info, err := os.Lstat(folder)
+		if err != nil || !info.IsDir() {
+			return nil, os.ErrNotExist
+		}
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxBytes {
+		return nil, os.ErrNotExist
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, os.ErrNotExist
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+	if err != nil || len(data) > MaxBytes {
+		return nil, os.ErrInvalid
+	}
+	return data, nil
+}
+
+func readAntigravityGenerated(conversation, path string) ([]byte, error) {
+	if conversation == "" || conversation == "." || filepath.Base(conversation) != conversation || !filepath.IsLocal(conversation) {
+		return nil, os.ErrNotExist
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	for _, appDir := range []string{"antigravity-cli", "antigravity"} {
+		parent := filepath.Join(userHome, ".gemini", appDir, "brain")
+		dir := filepath.Join(parent, conversation)
+		rel, err := filepath.Rel(dir, path)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) || strings.Contains(rel, ":") {
+			continue
+		}
+		for _, folder := range []string{parent, dir} {
+			info, err := os.Lstat(folder)
+			if err != nil || !info.IsDir() {
+				return nil, os.ErrNotExist
+			}
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, os.ErrNotExist
+		}
+		defer root.Close()
+		info, err := root.Lstat(rel)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > MaxBytes {
+			return nil, os.ErrNotExist
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			return nil, os.ErrNotExist
+		}
+		defer f.Close()
+		opened, err := f.Stat()
+		if err != nil || !os.SameFile(info, opened) {
+			return nil, os.ErrNotExist
+		}
+		data, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+		if err != nil || len(data) > MaxBytes {
+			return nil, os.ErrInvalid
+		}
+		return data, nil
+	}
+	return nil, os.ErrNotExist
 }

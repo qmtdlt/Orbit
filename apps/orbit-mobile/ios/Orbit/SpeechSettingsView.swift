@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SpeechSettingsView: View {
+    let store: DeviceStore
+    @State private var previewID: UUID?
     @Environment(\.dismiss) private var dismiss
     @State private var settings = SpeechPreferences()
     @AppStorage("orbit.autoRead") private var autoRead = false
@@ -9,19 +11,25 @@ struct SpeechSettingsView: View {
     @State private var error: String?
     @State private var reader = ReplyReader()
 
+    private var previewCore: Connection? {
+        if let previewID, let device = store.devices.first(where: { $0.id == previewID }) { return device }
+        return store.devices.first(where: { $0.hostInfo["speech"] == "1" }) ?? store.devices.first
+    }
+
     var body: some View {
         Form {
             Section {
                 Toggle("自动播报回复", isOn: $autoRead)
             } footer: { Text("停留在对话中时，自动朗读新出现的回复文字。") }
             Section("朗读方式") {
-                Picker("朗读方式", selection: $settings.microsoft) {
-                    Text("系统语音").tag(false)
-                    Text("微软语音").tag(true)
+                Picker("朗读方式", selection: $settings.provider) {
+                    Text("系统语音").tag(SpeechPreferences.Provider.system)
+                    Text("微软语音").tag(SpeechPreferences.Provider.microsoft)
+                    Text("OpenAI").tag(SpeechPreferences.Provider.openAI)
                 }
                 .pickerStyle(.segmented)
             }
-            if settings.microsoft {
+            if settings.provider == .microsoft {
                 Section {
                     TextField("区域标识，例如 eastasia", text: $settings.region)
                         .accessibilityLabel("Azure 区域")
@@ -60,8 +68,10 @@ struct SpeechSettingsView: View {
                     }
                     .disabled(settings.region.isEmpty || settings.key.isEmpty)
                 }
-                if let note = reader.error { Text(note).foregroundStyle(.red) }
+            } else if settings.provider == .openAI {
+                openAISection
             }
+            if let note = reader.error { Text(note).foregroundStyle(.red) }
             if let error { Text(error).foregroundStyle(.red) }
         }
         .navigationTitle("语音朗读")
@@ -78,7 +88,7 @@ struct SpeechSettingsView: View {
                         var saved = settings
                         saved.region = saved.region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         saved.key = saved.key.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if saved.microsoft { _ = try saved.endpoint() }
+                        if saved.provider == .microsoft { _ = try saved.endpoint() }
                         try Vault.save(saved, key: SpeechPreferences.vaultKey)
                         dismiss()
                     } catch { self.error = error.localizedDescription }
@@ -97,6 +107,43 @@ struct SpeechSettingsView: View {
             error = nil
         }
         .onDisappear { reader.stop() }
+    }
+
+    private var openAISection: some View {
+        Section {
+            Picker("音色", selection: $settings.openAIVoice) {
+                ForEach(SpeechPreferences.openAIVoices, id: \.self) { voice in
+                    Text(voice.capitalized).tag(voice)
+                }
+            }
+            if let core = previewCore {
+                if store.devices.count > 1 {
+                    Picker("试听电脑", selection: Binding(get: { previewCore?.id ?? core.id }, set: { previewID = $0 })) {
+                        ForEach(store.devices) { device in
+                            Text(device.name).tag(device.id)
+                        }
+                    }
+                } else {
+                    LabeledContent("试听电脑", value: core.name)
+                }
+                Button {
+                    reader.toggle(id: "sample", text: SpeechVoice.xiaoxiao.sample, core: core, preferences: settings)
+                } label: {
+                    Label(reader.active == nil ? "试听音色" : "停止试听",
+                          systemImage: reader.active == nil ? "speaker.wave.2" : "stop.fill")
+                }
+            } else {
+                Text("配对电脑后即可试听。").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("OpenAI 语音")
+        } footer: {
+            Text("朗读时，当前对话所在的电脑会将朗读文本发送给 OpenAI，由 AI 生成语音。试听和朗读都会使用对应电脑的 API 额度。")
+        }
+        .onChange(of: previewCore?.id) { _, _ in
+            reader.stop()
+            reader.error = nil
+        }
     }
 }
 

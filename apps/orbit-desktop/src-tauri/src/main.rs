@@ -14,6 +14,30 @@ fn open_admin(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn open_approval_help(app: tauri::AppHandle, agent: String) -> Result<(), String> {
+    let url = match agent.as_str() {
+        "Codex" => "https://developers.openai.com/codex/agent-approvals-security",
+        "Antigravity" => "https://antigravity.google/docs/ide/extensions/acp/#permissions",
+        _ => return Err("未找到该助手的权限说明".into()),
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_api_report(app: tauri::AppHandle, credits: bool) -> Result<(), String> {
+    let url = if credits {
+        "https://platform.openai.com/settings/organization/billing/credit-grants"
+    } else {
+        "https://platform.openai.com/usage"
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -48,6 +72,8 @@ fn main() {
             authenticate,
             transcribe_local,
             open_admin,
+            open_approval_help,
+            open_api_report,
             vault::vault,
             core_api::exchange,
             core_api::binding,

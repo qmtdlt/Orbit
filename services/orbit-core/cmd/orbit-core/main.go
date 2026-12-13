@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/core"
@@ -44,6 +46,47 @@ func antigravityPath(option string) (string, error) {
 	return "", nil
 }
 
+// The file may be a private symlink to an existing credential. Never source
+// it as shell code or pass an organization credential into a child process.
+func usageKey(path string) string {
+	key := os.Getenv("OPENAI_ADMIN_KEY")
+	if err := os.Unsetenv("OPENAI_ADMIN_KEY"); err != nil {
+		log.Fatal("failed to isolate the usage credential")
+	}
+	if key == "" {
+		f, err := os.Open(path)
+		if os.IsNotExist(err) {
+			return ""
+		}
+		if err != nil {
+			log.Print("Orbit Core: cannot read usage credential")
+			return ""
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			log.Print("Orbit Core: usage credential file must be private")
+			return ""
+		}
+		data, err := io.ReadAll(io.LimitReader(f, 4097))
+		if err != nil || len(data) > 4096 {
+			return ""
+		}
+		var ok bool
+		key, ok = strings.CutPrefix(strings.TrimSpace(string(data)), "OPENAI_ADMIN_KEY=")
+		if !ok {
+			log.Print("Orbit Core: expected OPENAI_ADMIN_KEY in usage credential file")
+			return ""
+		}
+	}
+	key = strings.TrimSpace(key)
+	if !strings.HasPrefix(key, "sk-admin-") || strings.ContainsAny(key, " \r\n\t") {
+		log.Print("Orbit Core: invalid usage credential format")
+		return ""
+	}
+	return key
+}
+
 func main() {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -59,6 +102,7 @@ func main() {
 	if flag.NArg() == 0 {
 		log.Fatal("supply the ACP adapter executable and arguments after --")
 	}
+	adminKey := usageKey(filepath.Join(filepath.Dir(*state), "openai-usage.env"))
 	host := fmt.Sprintf("127.0.0.1:%d", *admin)
 	primary := &history.Reader{Command: flag.Args()}
 	var archive core.Archive = primary
@@ -76,14 +120,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if adminKey != "" {
+		s.EnableAPIUsage(adminKey)
+		log.Print("Orbit Core: OpenAI usage reporting configured")
+	}
 	// Only Core should receive this credential. In particular, neither ACP
 	// adapters nor their shells should inherit it or switch to API billing.
 	if key := os.Getenv("OPENAI_API_KEY"); key != "" {
 		if err := os.Unsetenv("OPENAI_API_KEY"); err != nil {
-			log.Fatal("failed to isolate the transcription credential")
+			log.Fatal("failed to isolate the speech credential")
 		}
-		s.EnableTranscription(key)
-		log.Print("Orbit Core: OpenAI transcription configured")
+		s.EnableSpeech(key)
+		log.Print("Orbit Core: OpenAI transcription configured, reply speech enabled")
 	}
 	user, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {

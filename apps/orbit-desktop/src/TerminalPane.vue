@@ -6,7 +6,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { type Device, notify } from './workspace'
 
-const props = defineProps<{ remote?: Device; visible: boolean }>()
+const props = defineProps<{ remote?: Device; cwd?: string; visible: boolean }>()
 const surface = ref<HTMLElement>()
 const route = ref('正在打开…')
 const ended = ref(false)
@@ -49,6 +49,7 @@ async function start() {
   try {
     const [key, label] = await invoke<[string, string]>('start', {
       remote: props.remote ?? null,
+      cwd: props.cwd ?? null,
       cols: term.cols,
       rows: term.rows,
       output,

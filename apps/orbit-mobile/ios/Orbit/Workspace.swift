@@ -138,18 +138,26 @@ struct WorkspaceName: Codable, Equatable {
     }
 }
 
+struct WorkspaceOrder: Codable, Equatable {
+    let version: Int64
+    let hosts: [String]
+    var pending: Bool?
+}
+
 private struct SpaceIdentity: Codable {
     let secret: Data
     var envelope: SignedRoster
     var disconnected = Set<String>()
     var usedLinks: [String: Int64]?
     var names: [String: WorkspaceName]?
+    var order: WorkspaceOrder?
 }
 
 private struct SpaceRevision: Decodable {
     let root: String
     let revision: Int64
     let computerName: WorkspaceName?
+    let hostOrder: WorkspaceOrder?
 }
 
 private struct SpaceResponse: Decodable {
@@ -158,6 +166,7 @@ private struct SpaceResponse: Decodable {
     let ticket: String?
     let bound: Bool?
     let computerName: WorkspaceName?
+    let hostOrder: WorkspaceOrder?
 }
 
 @MainActor @Observable final class Workspace {
@@ -246,7 +255,8 @@ private struct SpaceResponse: Decodable {
         error = nil
     }
 
-    private func edit(consume link: JoinLink? = nil, _ change: (inout SpaceRoster) throws -> Void) throws -> SignedRoster {
+    private func edit(consume link: JoinLink? = nil, order: WorkspaceOrder? = nil,
+                      _ change: (inout SpaceRoster) throws -> Void) throws -> SignedRoster {
         guard var r = roster, owner, var next = identity else { throw OrbitFailure(message: "需要管理端授权。") }
         if let link {
             let now = Int64(Date().timeIntervalSince1970)
@@ -255,6 +265,7 @@ private struct SpaceResponse: Decodable {
             used[link.id] = link.expires
             next.usedLinks = used
         }
+        if let order { next.order = order }
         try change(&r)
         r.revision += 1
         next.envelope = try SignedRoster(r, signer: Curve25519.Signing.PrivateKey(rawRepresentation: next.secret))
@@ -386,6 +397,81 @@ private struct SpaceResponse: Decodable {
         if owner && previous?.nickname != next.nickname && (host.nickname ?? "") != next.nickname { repeatSync = true }
     }
 
+    private func effectiveOrderIDs(_ r: SpaceRoster, order: WorkspaceOrder?) -> [String] {
+        let active = r.hosts.filter { !$0.removed }
+        let activeSet = Set(active.map(\.id))
+        var ids = [String]()
+        var seen = Set<String>()
+        if let order, order.version > 0 {
+            for id in order.hosts where activeSet.contains(id) && seen.insert(id).inserted {
+                ids.append(id)
+            }
+        }
+        for host in active where seen.insert(host.id).inserted {
+            ids.append(host.id)
+        }
+        return ids
+    }
+
+    func applyOrder(to store: DeviceStore) {
+        guard let r = roster else { return }
+        store.applyWorkspaceOrder(effectiveOrderIDs(r, order: identity?.order), roster: r)
+    }
+
+    private func saveOrder(_ value: WorkspaceOrder) throws {
+        guard var state = identity, state.order != value else { return }
+        state.order = value
+        try Vault.save(state, key: Self.vaultKey)
+        identity = state
+    }
+
+    private func receiveOrder(_ remote: WorkspaceOrder?, sent: Int64?, store: DeviceStore) throws {
+        guard let remote, remote.version >= 0, let r = roster, let state = identity else { return }
+        let local = state.order
+        let localVersion = local?.version ?? 0
+        if remote.version > localVersion {
+            let next = WorkspaceOrder(version: remote.version, hosts: remote.hosts, pending: nil)
+            try saveOrder(next)
+            store.applyWorkspaceOrder(effectiveOrderIDs(r, order: next), roster: r)
+        } else if let local, local.pending == true, remote.version == local.version, sent == local.version {
+            let next = WorkspaceOrder(version: remote.version, hosts: remote.hosts, pending: nil)
+            try saveOrder(next)
+            store.applyWorkspaceOrder(effectiveOrderIDs(r, order: next), roster: r)
+        }
+    }
+
+    func reorder(_ ids: [UUID], store: DeviceStore) throws {
+        try store.reorder(ids)
+        guard let r = roster, let state = identity else { return }
+        let activeIDs = Set(r.hosts.filter { !$0.removed }.map(\.id))
+        var wsOrder = [String]()
+        var added = Set<String>()
+        for device in store.devices {
+            if let host = computer(for: device), activeIDs.contains(host.id), added.insert(host.id).inserted {
+                wsOrder.append(host.id)
+            }
+        }
+        for id in effectiveOrderIDs(r, order: state.order) where added.insert(id).inserted {
+            wsOrder.append(id)
+        }
+        guard !wsOrder.isEmpty else { return }
+        let previous = effectiveOrderIDs(r, order: state.order)
+        guard wsOrder != previous else { return }
+        let nextOrder = WorkspaceOrder(version: (state.order?.version ?? 0) + 1, hosts: wsOrder, pending: true)
+        if owner {
+            let rank = Dictionary(uniqueKeysWithValues: wsOrder.enumerated().map { ($1, $0) })
+            _ = try edit(order: nextOrder) { draft in
+                let indexed = draft.hosts.enumerated().map { ($0.element, rank[$0.element.id] ?? Int.max, $0.offset) }
+                draft.hosts = indexed.sorted { lhs, rhs in
+                    lhs.1 != rhs.1 ? lhs.1 < rhs.1 : lhs.2 < rhs.2
+                }.map(\.0)
+            }
+        } else {
+            try saveOrder(nextOrder)
+        }
+        schedule(store)
+    }
+
     func schedule(_ store: DeviceStore, enroll: Bool = false) {
         guard identity != nil || !store.devices.isEmpty else { return }
         requestEnrollment = requestEnrollment || enroll
@@ -512,6 +598,7 @@ private struct SpaceResponse: Decodable {
                     if previous?.policy != host.policy { try device.setPolicy(host.policy) }
                 }
             }
+            applyOrder(to: store)
         }
         return r
     }
@@ -531,23 +618,34 @@ private struct SpaceResponse: Decodable {
         let device = store.devices.first { $0.record.credentials.origin == host.origin }
         let result: SpaceResponse
         let label = state.names?[host.id]
+        let localOrder = state.order
         var sentName: String?
+        var sentOrder: Int64?
         var fields: [String: Any] = ["envelope": state.envelope.fields]
-        if let device, !host.removed, let label, let pending = label.pending {
+        if let device, !host.removed,
+           (label?.pending != nil || (localOrder?.pending == true && device.hostInfo["workspaceOrder"] == nil)) {
             let info = try await device.refreshHost()
             guard info["workspaceHost"] == host.id else { throw OrbitFailure(message: "电脑身份不匹配。") }
-            if info["workspaceNames"] == "1" {
+            if let label, let pending = label.pending, info["workspaceNames"] == "1" {
                 sentName = pending
                 fields["rename"] = ["host": host.id, "version": label.version, "nickname": pending] as [String: Any]
             }
         }
+        let canOrder = device != nil && !host.removed &&
+            device?.hostInfo["workspaceOrder"] == "1" && (localOrder?.version ?? 0) > 0
         if label?.pending == nil, let device, let current = roster, !enroll, confirmed[host.id] == current.revision,
            (owner ? device.hostInfo["workspaceHost"] == host.id : device.record.workspaceHost == host.id) {
             let remote: SpaceRevision = try await device.request("v1/workspace")
-            if remote.root == current.root && remote.revision == current.revision {
+            let needsOrderPush = canOrder && (localOrder?.version ?? 0) > (remote.hostOrder?.version ?? 0)
+            if remote.root == current.root && remote.revision == current.revision && !needsOrderPush {
                 try receiveName(remote.computerName, for: host, sent: nil, store: store)
+                try receiveOrder(remote.hostOrder, sent: nil, store: store)
                 return
             }
+        }
+        if canOrder, let localOrder {
+            sentOrder = localOrder.version
+            fields["order"] = ["version": localOrder.version, "hosts": localOrder.hosts] as [String: Any]
         }
         if owner {
             guard let device, device.hostInfo["workspaceHost"] == host.id else {
@@ -606,6 +704,8 @@ private struct SpaceResponse: Decodable {
         }
         confirmed[host.id] = remote.revision
         try receiveName(result.computerName, for: current, sent: sentName, store: store)
+        try receiveOrder(result.hostOrder, sent: sentOrder, store: store)
+        applyOrder(to: store)
         if namePending(current) {
             status[host.id] = result.computerName == nil ? "名称待同步，请升级 Orbit Core" : "名称待同步"
             return

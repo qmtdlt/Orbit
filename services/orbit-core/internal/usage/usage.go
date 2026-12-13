@@ -1,4 +1,4 @@
-// Package usage reads account quota and redeems selected Codex reset credits.
+// Package usage reads account quotas and OpenAI organization usage, and redeems selected Codex reset credits.
 package usage
 
 import (
@@ -46,11 +46,12 @@ func (c Reset) Available(now int64) bool {
 }
 
 type Report struct {
-	Windows   []Window `json:"windows,omitempty"`
-	Plan      string   `json:"plan,omitempty"`
-	Credits   []Credit `json:"credits,omitempty"`
-	Resets    *Resets  `json:"resets,omitempty"`
-	UpdatedAt int64    `json:"updatedAt"`
+	API       *OpenAIReport `json:"api,omitempty"`
+	Windows   []Window      `json:"windows,omitempty"`
+	Plan      string        `json:"plan,omitempty"`
+	Credits   []Credit      `json:"credits,omitempty"`
+	Resets    *Resets       `json:"resets,omitempty"`
+	UpdatedAt int64         `json:"updatedAt"`
 }
 type codexWindow struct {
 	UsedPercent        *float64

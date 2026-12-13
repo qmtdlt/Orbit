@@ -1,28 +1,19 @@
 <script setup lang="ts">
 import MarkdownIt from 'markdown-it'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { reading, speak } from './preferences'
-import { load, save } from './store'
 import { IconCopy, IconPaperclip, IconShare, IconVolume, IconPlayerStop } from '@tabler/icons-vue'
-import { api, type Host, notify } from './workspace'
+import { type Host, notify } from './workspace'
 import type { Message } from './session'
+import MessageImage from './MessageImage.vue'
+import { isImageUpload } from './drafts'
 const props = defineProps<{ host: Host; row: Message; path: string }>()
-const images = ref<Record<string, string>>({})
 const html = computed(() => markdown.render(props.row.text || ''))
-async function image(id: string) {
-  try {
-    const key = 'image/' + props.path + id
-    let data = await load<string>(props.host.id, key)
-    if (!data) {
-      data = await api<string>(props.host, props.path + 'images/' + id)
-      void save(props.host.id, key, data).catch(notify)
-    }
-    const mime = data.startsWith('/9j') ? 'jpeg' : data.startsWith('R0l') ? 'gif' : 'png'
-    images.value[id] = 'data:image/' + mime + ';base64,' + data
-  } catch (e) {
-    notify(e)
-  }
-}
+const uploads = computed(() => props.row.local?.files ?? props.row.uploads)
+const pictures = computed(() => uploads.value?.filter(isImageUpload) ?? props.row.images ?? [])
+const fileNames = computed(
+  () => uploads.value?.filter((f) => !isImageUpload(f)).map((f) => f.name) ?? props.row.files ?? [],
+)
 const speechId = computed(() => props.host.id + '/' + props.path.split('/')[1] + '/' + props.row.id)
 function code(e: MouseEvent) {
   const target = (e.target as HTMLElement).closest('.copy-code')
@@ -57,13 +48,18 @@ for (const name of ['fence', 'code_block']) {
 }
 </script>
 <template>
-  <div v-if="row.role === 'user'" class="question">{{ row.text }}</div>
-  <div v-else class="prose" v-html="html" @click="code"></div>
-  <div v-for="f in row.files" :key="f" class="row"><IconPaperclip />{{ f }}</div>
-  <div v-for="id in row.images" :key="id">
-    <img v-if="images[id]" :src="images[id]" alt="消息附件" class="picture" />
-    <button v-else @click="image(id)">查看图片</button>
+  <div v-if="row.role === 'user'" class="user-message">
+    <MessageImage v-for="(source, i) in pictures" :key="i" :host="host" :path="path" :source="source" user />
+    <div v-for="(name, i) in fileNames" :key="'file-' + i" class="row sent-file">
+      <IconPaperclip /><span>{{ name }}</span>
+    </div>
+    <div v-if="row.text?.trim()" class="question">{{ row.text }}</div>
   </div>
+  <template v-else>
+    <div class="prose" v-html="html" @click="code"></div>
+    <div v-for="(name, i) in row.files" :key="i" class="row"><IconPaperclip />{{ name }}</div>
+    <MessageImage v-for="id in row.images" :key="id" :host="host" :path="path" :source="id" :user="false" />
+  </template>
   <button
     v-if="row.role === 'assistant' && row.text"
     class="icon copy"
@@ -128,11 +124,6 @@ for (const name of ['fence', 'code_block']) {
 }
 .prose :is(ol, ul) {
   padding-left: 1.5em;
-}
-.picture {
-  max-width: 100%;
-  max-height: 370px;
-  border-radius: 12px;
 }
 .copy {
   color: var(--dim);

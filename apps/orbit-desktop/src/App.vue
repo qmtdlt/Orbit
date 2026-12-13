@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import {
   IconLayoutSidebar,
   IconLayoutSidebarRight,
@@ -7,17 +7,19 @@ import {
   IconBrandWindowsFilled,
   IconBrandAppleFilled,
   IconDevices,
+  IconHome,
   IconSearch,
   IconEdit,
-  IconChevronDown,
+  IconX,
   IconPlus,
   IconMessageCircle,
   IconFolder,
+  IconFolderPlus,
+  IconFolderMinus,
   IconSettings,
   IconMoon,
   IconSun,
   IconRefresh,
-  IconX,
   IconDots,
 } from '@tabler/icons-vue'
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link'
@@ -26,20 +28,23 @@ import { confirmAction, question } from './confirm'
 import { followClosed } from './activity'
 import { subscribe } from './preferences'
 import { flush } from './store'
-import { backgroundSync } from './space'
+import { backgroundSync, reorderHosts } from './space'
 import FolderPicker from './FolderPicker.vue'
 import Chat from './Chat.vue'
 import Inspector from './Inspector.vue'
 import Modal from './Modal.vue'
 import DevicesDialog from './DevicesDialog.vue'
+import DeviceProjects from './DeviceProjects.vue'
 import mark from './assets/orbit.png'
 import linux from './assets/linux.svg'
 import {
   hosts,
   restoreLibrary,
+  orderedChats,
+  activityLabel,
+  archiveBlockReason,
+  supportsArchive,
   cacheLibrary,
-  recentProjects,
-  recentChats,
   visit,
   indicators,
   notify,
@@ -79,17 +84,162 @@ function theme() {
 }
 const compact = matchMedia('(max-width: 800px)')
 const fold = ref(compact.matches)
-const groups = ref([true, true, true])
-const sections = ['我的设备', '最近对话', '最近项目']
-const modal = ref<'' | 'devices' | 'pair' | 'library' | 'new' | 'search' | 'project' | 'actions' | 'add'>('')
+const sidebarQuery = ref('')
+const selectedHostId = ref<string>(hosts.value[0]?.id || '')
+const selectedHost = computed(() => hosts.value.find((h) => h.id === selectedHostId.value) ?? hosts.value[0])
+const agentFilter = ref<Agent>('Codex')
+const activeProvider = computed<Agent>(() => {
+  const list = selectedHost.value ? agents(selectedHost.value) : []
+  return list.includes(agentFilter.value) ? agentFilter.value : list[0] || 'Codex'
+})
+const addedProjectId = ref<string | undefined>(undefined)
+const hasRemoteHost = computed(() => hosts.value.some((h) => !h.local))
+const hasAntigravityHost = computed(() => hosts.value.some((h) => agents(h).includes('Antigravity')))
+const quickResume = computed(() => orderedChats.value.slice(0, 3))
+watch(
+  () => hosts.value.map((h) => h.id),
+  (ids) => {
+    if (devicePress) cancelDevicePress()
+    if (!ids.length) {
+      selectedHostId.value = ''
+    } else if (!ids.includes(selectedHostId.value)) {
+      selectedHostId.value = ids[0]
+    }
+  },
+)
+function selectHost(h: Host) {
+  if (selectedHostId.value !== h.id) {
+    selectedHostId.value = h.id
+    addedProjectId.value = undefined
+    const list = agents(h)
+    if (!list.includes(agentFilter.value)) {
+      agentFilter.value = list[0] || 'Codex'
+    }
+  }
+}
+function selectDeviceAgent(h: Host, a: Agent) {
+  if (selectedHostId.value !== h.id) {
+    selectedHostId.value = h.id
+    addedProjectId.value = undefined
+  }
+  agentFilter.value = a
+}
+function addDeviceProject(h: Host) {
+  selectHost(h)
+  adding(h, activeProvider.value)
+}
+const deviceListEl = ref<HTMLElement>()
+const deviceDragThreshold = 4
+const deviceDrag = ref<{ from: number; to: number; offset: number; step: number }>()
+let devicePress: {
+  pointerId: number
+  handle: HTMLElement
+  startY: number
+  scrollTop: number
+  index: number
+  ids: string[]
+  layout?: { tops: number[]; step: number }
+} | undefined
+let suppressDeviceClick = false
+
+function startDevicePress(e: PointerEvent, index: number) {
+  if (e.button !== 0 || !e.isPrimary || devicePress) return
+  suppressDeviceClick = false
+  const list = deviceListEl.value
+  const target = e.target as Element
+  if (!list || hosts.value.length < 2 || target.closest('.device-actions button')) return
+  // Capture on the button itself so a press without movement still selects the device.
+  const handle = target.closest<HTMLElement>('.device-main') ?? (e.currentTarget as HTMLElement)
+  handle.setPointerCapture(e.pointerId)
+  devicePress = {
+    pointerId: e.pointerId,
+    handle,
+    startY: e.clientY,
+    scrollTop: list.scrollTop,
+    index,
+    ids: hosts.value.map((h) => h.id),
+  }
+}
+
+function onDevicePointerMove(e: PointerEvent) {
+  const press = devicePress
+  const list = deviceListEl.value
+  if (!press || press.pointerId !== e.pointerId || !list) return
+  const dy = e.clientY - press.startY
+  if (!deviceDrag.value && Math.abs(dy) < deviceDragThreshold) return
+  suppressDeviceClick = true
+
+  const from = press.index
+  if (!press.layout) {
+    // Measure once, before the preview moves. A device's error message travels with its row.
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('.device-item'))
+    if (rows.length !== press.ids.length || !rows[from]) return cancelDevicePress()
+    const height = rows[from].offsetHeight
+    const tops = rows.map((row, i) => row.offsetTop + (i > from ? row.offsetHeight - height : 0))
+    press.layout = { tops, step: height + parseFloat(getComputedStyle(list).rowGap) }
+  }
+  const { tops, step } = press.layout
+  const y = tops[from] + dy + list.scrollTop - press.scrollTop
+  const top = Math.max(tops[0], Math.min(y, tops[tops.length - 1]))
+  const to = tops.reduce(
+    (best, slot, i) => (Math.abs(slot - top) < Math.abs(tops[best] - top) ? i : best),
+    from,
+  )
+  deviceDrag.value = { from, to, offset: top - tops[from], step }
+}
+
+function devicePosition(index: number) {
+  const drag = deviceDrag.value
+  if (!drag) return
+  let offset = 0
+  if (index === drag.from) offset = drag.offset
+  else if (index > drag.from && index <= drag.to) offset = -drag.step
+  else if (index < drag.from && index >= drag.to) offset = drag.step
+  if (offset) return { transform: `translateY(${offset}px)` }
+}
+
+function cancelDevicePress() {
+  const press = devicePress
+  devicePress = undefined
+  deviceDrag.value = undefined
+  if (press?.handle.hasPointerCapture(press.pointerId)) press.handle.releasePointerCapture(press.pointerId)
+}
+
+function interruptDevicePointer(e: PointerEvent) {
+  if (devicePress?.pointerId === e.pointerId) cancelDevicePress()
+}
+
+function endDevicePointer(e: PointerEvent) {
+  if (devicePress?.pointerId !== e.pointerId) return
+  const { ids } = devicePress
+  onDevicePointerMove(e)
+  const drag = deviceDrag.value
+  cancelDevicePress()
+  if (!drag || drag.from === drag.to) return
+  const [moved] = ids.splice(drag.from, 1)
+  ids.splice(drag.to, 0, moved)
+  reorderHosts(ids)
+}
+
+function blockDraggedClick(e: MouseEvent) {
+  if (!suppressDeviceClick || e.detail === 0) return
+  e.preventDefault()
+  e.stopPropagation()
+}
+
+function openGlobalSearch(initial = '') {
+  browse('search')
+  if (initial) query.value = initial
+}
+const modal = ref<'' | 'devices' | 'pair' | 'new' | 'search' | 'project' | 'actions' | 'add'>('')
 const target = ref<Host>(),
   provider = ref<Agent>(),
   place = ref<Place>(),
-  projectAdded = ref(false),
   query = ref(''),
   issue = ref(''),
   progress = ref('')
 const busy = computed(() => !!progress.value)
+const archivingKey = ref<string>()
 const selected = ref<Tab>()
 const incoming = ref(''),
   accept = ref(false)
@@ -114,22 +264,21 @@ function shell(h?: Host) {
   if (h && !h.user) device(h)
   else openShell(h)
 }
-function browse(kind: 'library' | 'new' | 'search', h?: Host, a?: Agent) {
+function browse(kind: 'new' | 'search') {
   if (!hosts.value.length) {
     device(undefined, true)
     return
   }
-  target.value = h
-  provider.value = a
+  target.value = undefined
+  provider.value = undefined
   query.value = ''
   place.value = undefined
   issue.value = ''
   modal.value = kind
 }
-function showProject(p: Place, added = false) {
+function showProject(p: Place) {
   visit(p)
   place.value = p
-  projectAdded.value = added
   target.value = p.host
   provider.value = agent(p.project)
   query.value = ''
@@ -141,8 +290,13 @@ function actions(t: Tab) {
   issue.value = ''
   modal.value = 'actions'
 }
-function closeSelectedChat(key: string) {
-  closeChat(key)
+function canClose(chats: Tab[]) {
+  if (!chats.some((t) => !t.session.id && t.creation?.hasDraft)) return true
+  return confirmAction('放弃未保存的草稿？', '新会话尚未创建成功，关闭后会丢失其中的文字和附件。', '放弃草稿')
+}
+async function closeSelectedChat(chat: Tab) {
+  if (!(await canClose([chat]))) return
+  closeChat(chat.key)
   modal.value = ''
 }
 const heading = computed(() => {
@@ -161,6 +315,9 @@ const heading = computed(() => {
       return [target.value?.name, provider.value].filter(Boolean).join(' · ')
   }
 })
+const modalBadge = computed(() =>
+  modal.value === 'project' && place.value ? `${place.value.host.name} · ${agent(place.value.project)}` : '',
+)
 function match(p: Place, title = '') {
   return (
     (!target.value || p.host.id === target.value.id) &&
@@ -177,33 +334,36 @@ const showChats = computed(() => conversations.value.filter((t) => match(t, t.se
 const unavailable = computed(() =>
   target.value?.unavailableAgents?.filter((a) => !provider.value || a === provider.value).join('、'),
 )
-function choose(t: Tab) {
-  openChat(t)
+function goHome() {
+  selection.value = ''
+  sidebarQuery.value = ''
+  panel.value = ''
+  if (compact.matches) fold.value = true
+}
+function showChat() {
   modal.value = ''
   if (compact.matches) fold.value = true
   if (innerWidth <= 1050) panel.value = ''
-  void nextTick(() =>
-    document.querySelector('#tabs .active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-  )
 }
-async function create(p: Place) {
+function choose(t: Tab) {
+  selectedHostId.value = t.host.id
+  agentFilter.value = agent(t.project)
+  openChat(t)
+  showChat()
+}
+function create(p: Place) {
   if (busy.value) return
-  progress.value = '正在新建对话…'
+  selectedHostId.value = p.host.id
+  agentFilter.value = agent(p.project)
+  sidebarQuery.value = ''
   issue.value = ''
-  try {
-    await newChat(p)
-    modal.value = ''
-    if (compact.matches) fold.value = true
-    if (innerWidth <= 1050) panel.value = ''
-  } catch (e) {
-    issue.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    progress.value = ''
-  }
+  newChat(p)
+  showChat()
 }
-function adding() {
-  target.value ??= hosts.value[0]
-  provider.value ??= 'Codex'
+function adding(h = selectedHost.value || hosts.value[0], a: Agent = activeProvider.value) {
+  addedProjectId.value = undefined
+  target.value = h
+  provider.value = a
   modal.value = 'add'
   query.value = ''
   issue.value = ''
@@ -219,14 +379,20 @@ async function addProject(startChat: boolean) {
     if (!h.projects.some((p) => p.id === project.id)) h.projects = [project, ...h.projects]
     cacheLibrary(h)
     saved = { host: h, project }
-    showProject(saved, true)
+    visit(saved)
+    selectedHostId.value = h.id
+    agentFilter.value = agent(project)
+    addedProjectId.value = project.id
+    sidebarQuery.value = ''
+    fold.value = false
+    modal.value = ''
   } catch (e) {
     issue.value = e instanceof Error ? e.message : String(e)
     return
   } finally {
     progress.value = ''
   }
-  if (startChat) await create(saved)
+  if (startChat) create(saved)
   void refresh(h)
 }
 async function removeItem(p: Place, chat?: Tab) {
@@ -236,7 +402,7 @@ async function removeItem(p: Place, chat?: Tab) {
     !(await confirmAction(
       chat ? '归档 Codex 对话？' : '从项目列表移除？',
       chat
-        ? '将归档 ' + h.name + ' 上的「' + chat.session.title + '」，并关闭对应标签。'
+        ? '「' + chat.session.title + '」将移至 ' + h.name + ' 上 Codex 的已归档对话，历史消息会保留。'
         : h.name +
             ' · ' +
             p.project.path +
@@ -248,11 +414,17 @@ async function removeItem(p: Place, chat?: Tab) {
   progress.value = chat ? '正在归档对话…' : '正在移除项目…'
   issue.value = ''
   try {
-    await api(
+    if (chat) {
+      const blocked = archiveBlockReason(chat)
+      if (blocked) throw Error(blocked)
+      archivingKey.value = chat.key
+    }
+    const result = await api(
       h,
       chat ? 'sessions/' + chat.session.id + '/archive' : 'projects/' + p.project.id + '/remove',
       {},
     )
+    if (chat && result !== true) throw Error('电脑未确认归档，请刷新后重试。')
     for (const t of [...tabs.value])
       if (chat ? chat.key === t.key : t.host.id === h.id && t.project.id === p.project.id) closeChat(t.key)
     if (chat) delete indicators[chat.key]
@@ -264,7 +436,9 @@ async function removeItem(p: Place, chat?: Tab) {
     void refresh(h)
   } catch (e) {
     issue.value = String(e)
+    if (!modal.value) notify(issue.value)
   } finally {
+    archivingKey.value = undefined
     progress.value = ''
   }
 }
@@ -286,6 +460,12 @@ function resize(start: PointerEvent, side: 'left' | 'right') {
   }
 }
 function shortcut(e: KeyboardEvent) {
+  if (e.key === 'Escape' && devicePress) {
+    e.preventDefault()
+    suppressDeviceClick = true
+    cancelDevicePress()
+    return
+  }
   if (e.isComposing || document.querySelector('dialog[open]')) return
   if (e.key === 'Escape' && !e.defaultPrevented && !(e.target as HTMLElement).closest('.xterm')) {
     panel.value = ''
@@ -299,7 +479,7 @@ function shortcut(e: KeyboardEvent) {
   if (key === 'n') browse('new')
   if (key === ',') device()
   if (key === '\\') fold.value = !fold.value
-  if (key === 'w' && active.value) closeChat(selection.value)
+  if (key === 'w' && active.value) void closeSelectedChat(active.value)
 }
 function sync() {
   if (!document.hidden) {
@@ -325,6 +505,7 @@ onMounted(() => {
   void getCurrentWindow()
     .onCloseRequested(async (e) => {
       e.preventDefault()
+      if (!(await canClose(tabs.value))) return
       try {
         await flush()
         await getCurrentWindow().destroy()
@@ -337,10 +518,13 @@ onMounted(() => {
   timer = window.setInterval(sync, 60000)
   compact.addEventListener('change', fit)
   window.addEventListener('keydown', shortcut)
+  window.addEventListener('blur', cancelDevicePress)
   window.addEventListener('online', sync)
   document.addEventListener('visibilitychange', sync)
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('blur', cancelDevicePress)
+  cancelDevicePress()
   unlisten.forEach((f) => f())
   clearInterval(timer)
   clearInterval(activityTimer)
@@ -360,8 +544,6 @@ watch(
   <div id="workspace" :class="{ fold }">
     <header data-tauri-drag-region>
       <div class="row" id="titleLeft" data-tauri-drag-region>
-        <div id="brand"><img :src="mark" alt="" />Orbit</div>
-        <div class="grow" data-tauri-drag-region></div>
         <button class="icon" title="切换侧边栏" @click="fold = !fold"><IconLayoutSidebar /></button>
       </div>
       <div id="top" class="row grow" data-tauri-drag-region>
@@ -383,126 +565,175 @@ watch(
       </div>
     </header>
     <aside>
-      <div id="nav">
-        <button class="navbutton" @click="browse('new')">
-          <IconEdit /><span class="grow cut">新建对话</span><kbd>{{ mac ? '⌘' : 'Ctrl' }} N</kbd>
+      <div class="sidebar-search row">
+        <button
+          type="button"
+          class="icon"
+          :class="{ active: !active }"
+          :aria-current="!active ? 'page' : undefined"
+          title="返回首页"
+          aria-label="返回首页"
+          @click="goHome"
+        >
+          <IconHome />
         </button>
-        <button class="navbutton" @click="browse('search')">
-          <IconSearch /><span class="grow cut">搜索</span><kbd>{{ mac ? '⌘' : 'Ctrl' }} K</kbd>
-        </button>
-        <section class="group" v-for="(title, i) in sections" :key="title" :class="{ closed: !groups[i] }">
-          <div class="row groupTitle">
-            <button @click="groups[i] = !groups[i]">{{ title }}<IconChevronDown /></button>
-            <button v-if="i === 0" class="icon" title="添加电脑" @click="device(undefined, true)">
-              <IconPlus />
-            </button>
-            <button v-else class="icon" title="查看全部" @click="browse(i === 1 ? 'search' : 'new')">
-              <IconDots />
-            </button>
-          </div>
-          <template v-if="i === 0">
-            <div class="device" v-for="h in hosts" :key="h.id">
-              <div class="row">
-                <button class="grow device-name" :title="h.name + ' · 项目'" @click="browse('library', h)">
-                  <IconBrandWindowsFilled v-if="h.os === 'windows'" class="os windows" />
-                  <IconBrandAppleFilled v-else-if="h.os === 'darwin'" class="os" />
-                  <img v-else-if="h.os === 'linux'" :src="linux" class="os" alt="Linux" />
-                  <IconDevices v-else class="os" />
-                  <span class="cut"
-                    ><strong class="cut">{{ h.name }}</strong
-                    ><small
-                      ><i class="dot" :class="{ offline: !h.route }"></i
-                      >{{
-                        h.workspaceLabel?.pending !== undefined
-                          ? '名称待同步'
-                          : h.route || (h.loading ? '连接中' : '离线')
-                      }}</small
-                    ></span
-                  >
-                </button>
+        <div class="search-field grow">
+          <IconSearch />
+          <input
+            type="search"
+            v-model="sidebarQuery"
+            aria-label="搜索项目和对话"
+            placeholder="搜索项目和对话…"
+          />
+          <button
+            v-if="sidebarQuery"
+            type="button"
+            class="clear-search"
+            aria-label="清除搜索"
+            @click="sidebarQuery = ''"
+          >
+            <IconX />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="kbd-btn"
+            title="全局搜索"
+            @click="openGlobalSearch()"
+          >
+            <kbd>{{ mac ? '⌘K' : 'Ctrl K' }}</kbd>
+          </button>
+        </div>
+      </div>
+      <div class="sidebar-top">
+        <div class="row groupTitle">
+          <span>我的设备</span>
+          <button class="icon" title="添加电脑" aria-label="添加电脑" @click="device(undefined, true)">
+            <IconPlus />
+          </button>
+        </div>
+        <div
+          ref="deviceListEl"
+          class="device-list"
+          :class="{ sortable: hosts.length > 1, reordering: deviceDrag }"
+          @pointermove="onDevicePointerMove"
+          @pointerup="endDevicePointer"
+          @pointercancel="interruptDevicePointer"
+          @lostpointercapture="interruptDevicePointer"
+          @dragstart.prevent
+        >
+          <div
+            v-for="(h, index) in hosts"
+            :key="h.id"
+            class="device-item"
+            :class="{ dragging: deviceDrag?.from === index }"
+            :style="devicePosition(index)"
+          >
+            <div
+              class="nav-row device-row"
+              :class="{ active: selectedHost?.id === h.id }"
+              @pointerdown="startDevicePress($event, index)"
+              @click.capture="blockDraggedClick"
+            >
+              <button
+                class="grow device-main"
+                :aria-current="selectedHost?.id === h.id ? 'page' : undefined"
+                @click="selectHost(h)"
+              >
+                <IconBrandWindowsFilled v-if="h.os === 'windows'" class="os windows" />
+                <IconBrandAppleFilled v-else-if="h.os === 'darwin'" class="os" />
+                <img v-else-if="h.os === 'linux'" :src="linux" class="os" alt="Linux" draggable="false" />
+                <IconDevices v-else class="os" />
+                <span class="device-meta grow">
+                  <span class="device-name-text cut">{{ h.name }}</span>
+                  <small class="device-route">
+                    <i class="dot" :class="{ offline: !h.route }"></i>
+                    <span class="cut">{{
+                      h.workspaceLabel?.pending !== undefined
+                        ? '待同步'
+                        : h.route || (h.loading ? '连接中' : '离线')
+                    }}</span>
+                  </small>
+                </span>
+              </button>
+              <div class="device-actions">
                 <button
                   v-for="a in agents(h)"
                   :key="a"
-                  class="agent"
+                  class="icon mini device-agent"
+                  :class="{ on: selectedHost?.id === h.id && activeProvider === a }"
                   :title="h.name + ' · ' + a"
-                  @click="browse('library', h, a)"
+                  :aria-label="h.name + ' · ' + a"
+                  :aria-pressed="selectedHost?.id === h.id && activeProvider === a"
+                  @click="selectDeviceAgent(h, a)"
                 >
                   <img :src="icons[a]" :alt="a" />
                 </button>
+                <span
+                  v-if="hasAntigravityHost && !agents(h).includes('Antigravity')"
+                  class="mini-slot"
+                  aria-hidden="true"
+                ></span>
+                <button
+                  class="icon mini"
+                  :title="h.name + ' · 添加项目'"
+                  :aria-label="h.name + ' · 添加项目'"
+                  :disabled="busy"
+                  @click="addDeviceProject(h)"
+                >
+                  <IconFolderPlus />
+                </button>
                 <button
                   v-if="!h.local"
-                  class="agent ssh-entry"
+                  class="icon mini"
                   :aria-label="h.name + '，SSH 终端'"
-                  :title="'通过 SSH 连接到 ' + h.name"
+                  :title="'SSH 连接到 ' + h.name"
                   @click="shell(h)"
                 >
-                  <!-- Match the wide, filled terminal glyph in the iOS device card. -->
-                  <svg viewBox="0 0 22 17" aria-hidden="true">
-                    <rect width="22" height="17" rx="3.5" fill="currentColor" />
-                    <path
-                      d="M4.5 4.5 8 8l-3.5 3.5M10 12h5"
-                      fill="none"
-                      stroke="var(--bg)"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
+                  <IconTerminal2 />
+                </button>
+                <span v-else-if="hasRemoteHost" class="mini-slot" aria-hidden="true"></span>
+                <button
+                  class="icon mini device-gear"
+                  :aria-label="h.name + '，电脑设置'"
+                  title="电脑设置"
+                  @click="device(h)"
+                >
+                  <IconSettings />
                 </button>
               </div>
-              <button
-                v-if="h.error"
-                class="device-error"
-                :title="h.error"
-                @click="h.revoked ? device(h) : refresh(h)"
-              >
-                {{ h.error }}
-              </button>
             </div>
-            <button v-if="!hosts.length" class="item" @click="device(undefined, true)">
-              <IconPlus />添加第一台电脑
-            </button>
-          </template>
-          <template v-else-if="i === 1">
             <button
-              v-for="t in recentChats"
-              :key="t.key"
-              class="item"
-              :title="[t.host.name, agent(t.project), folder(t.project), t.session.title].join(' · ')"
-              :class="{ selected: t.key === selection }"
-              @click="choose(t)"
-              @contextmenu.prevent="actions(t)"
+              v-if="h.error"
+              class="device-error"
+              :title="h.error"
+              @click="h.revoked ? device(h) : refresh(h)"
             >
-              <img class="mini-agent" :src="icons[agent(t.project)]" :alt="agent(t.project)" /><span
-                class="grow cut"
-                >{{ t.session.title }}</span
-              ><small>{{
-                indicators[t.key] === 'busy'
-                  ? '进行中'
-                  : indicators[t.key] === 'pending'
-                    ? '待确认'
-                    : indicators[t.key] === 'unread'
-                      ? '● 未读'
-                      : relative(t.session.updatedAt)
-              }}</small>
+              {{ h.error }}
             </button>
-            <small v-if="!recentChats.length" class="muted">暂无对话</small>
-          </template>
-          <template v-else>
-            <button
-              v-for="p in recentProjects"
-              :key="p.host.id + p.project.id"
-              class="item project"
-              :title="[p.host.name, agent(p.project), p.project.path].join(' · ')"
-              @click="showProject(p)"
-            >
-              <img class="mini-agent" :src="icons[agent(p.project)]" :alt="agent(p.project)" /><span
-                class="grow cut"
-                >{{ folder(p.project) }}</span
-              ><small class="cut">{{ p.host.name }}</small>
-            </button>
-            <small v-if="!recentProjects.length" class="muted">暂无项目</small>
-          </template>
-        </section>
+          </div>
+          <button v-if="!hosts.length" class="nav-row add-first" @click="device(undefined, true)">
+            <IconPlus class="nav-icon" /><span>添加第一台电脑</span>
+          </button>
+        </div>
+      </div>
+      <div class="sidebar-body">
+        <DeviceProjects
+          v-if="selectedHost"
+          :key="selectedHost.id"
+          :host="selectedHost"
+          :provider="activeProvider"
+          :query="sidebarQuery"
+          :added-id="addedProjectId"
+          :archiving-key="archivingKey"
+          :busy="busy"
+          @global-search="openGlobalSearch(sidebarQuery)"
+          @details="showProject"
+          @create="create"
+          @open="choose"
+          @actions="actions"
+          @archive="removeItem($event, $event)"
+        />
       </div>
       <div class="row footer">
         <button class="navbutton" @click="device()"><IconSettings />设置</button>
@@ -517,39 +748,55 @@ watch(
     <div id="scrim" @click="fold = true"></div>
     <div id="space" :class="{ split: panel }">
       <main>
-        <div id="tabs" class="row" v-if="tabs.length > 1">
-          <div v-for="t in tabs" :key="t.key" :class="{ active: t.key === selection }" class="row">
-            <button class="grow" @click="choose(t)" :title="t.host.name + ' · ' + t.session.title">
-              <span class="cut"
-                >{{
-                  indicators[t.key] === 'busy'
-                    ? '◌ '
-                    : indicators[t.key] === 'unread'
-                      ? '● '
-                      : indicators[t.key] === 'pending'
-                        ? '! '
-                        : ''
-                }}{{ t.session.title }}</span
-              >
-            </button>
-            <button class="icon" title="关闭标签" @click="closeChat(t.key)"><IconX /></button>
-          </div>
-          <button class="icon" title="新建对话" @click="browse('new')"><IconPlus /></button>
-        </div>
-        <Chat v-for="t in tabs" :key="t.key" :tab="t" :visible="selection === t.key" />
+        <Chat
+          v-for="t in tabs"
+          :key="t.creation?.editorId ?? t.key"
+          :tab="t"
+          :visible="selection === t.key"
+          @show-project="showProject(t)"
+        />
         <div class="empty start" v-if="!active">
-          <img :src="mark" class="mark" alt="Orbit" />
-          <h2>{{ hosts.length ? '打开一条对话' : '连接你的电脑' }}</h2>
-          <p>
-            {{
-              hosts.length
-                ? '从侧边栏继续对话，或选择一个项目开始。'
-                : '配对 Orbit Core，访问电脑上的 Codex 和 Antigravity。'
-            }}
-          </p>
-          <button class="primary" @click="browse('new')">{{ hosts.length ? '新建对话' : '添加电脑' }}</button>
-          <button v-if="!hosts.length" @click="acceptLink()">接受邀请</button>
-          <button v-if="hosts.length" @click="browse('search')">搜索对话</button>
+          <div class="start-hero">
+            <div class="start-title">
+              <img :src="mark" class="mark" alt="Orbit" />
+              <h2>{{ hosts.length ? '准备开始工作？' : '连接你的电脑' }}</h2>
+            </div>
+            <p>
+              {{
+                hosts.length
+                  ? '选择一个项目开启新会话，或继续最近的对话'
+                  : '配对 Orbit Core，访问电脑上的 Codex 和 Antigravity'
+              }}
+            </p>
+            <div class="start-actions">
+              <button class="start-btn start-primary" @click="browse('new')">
+                <IconEdit v-if="hosts.length" /><IconPlus v-else />
+                <span>{{ hosts.length ? '新建对话' : '添加电脑' }}</span>
+                <kbd v-if="hosts.length">{{ mac ? '⌘N' : 'Ctrl N' }}</kbd>
+              </button>
+              <button v-if="hosts.length" class="start-btn" @click="browse('search')">
+                <IconSearch />
+                <span>搜索对话</span>
+                <kbd>{{ mac ? '⌘K' : 'Ctrl K' }}</kbd>
+              </button>
+              <button v-else class="start-btn" @click="acceptLink()">
+                <span>接受邀请</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="hosts.length && quickResume.length" class="start-recent">
+            <div class="start-recent-head">快速继续</div>
+            <div class="start-recent-list">
+              <button v-for="t in quickResume" :key="t.key" class="start-recent-item" @click="choose(t)">
+                <img class="mini-agent" :src="icons[agent(t.project)]" :alt="agent(t.project)" />
+                <span class="grow cut start-recent-title">{{ t.session.title || '新会话' }}</span>
+                <span class="start-recent-place cut">{{ t.host.name }} · {{ folder(t.project) }}</span>
+                <small class="start-recent-time">{{
+                  activityLabel(t) || relative(t.session.updatedAt)
+                }}</small>
+              </button>
+            </div>
+          </div>
         </div>
       </main>
       <Inspector><div id="rightGrip" class="grip" @pointerdown="resize($event, 'right')"></div></Inspector>
@@ -564,20 +811,22 @@ watch(
     :add="modal === 'pair'"
     @close="modal = ''"
   />
-  <Modal v-else-if="modal" :title="heading" :busy="busy" @close="modal = ''">
+  <Modal v-else-if="modal" :title="heading" :badge="modalBadge" :busy="busy" @close="modal = ''">
     <template v-if="modal === 'actions' && selected">
       <p>{{ selected.host.name }} · {{ agent(selected.project) }} · {{ selected.project.path }}</p>
       <button class="item" @click="choose(selected)">打开对话</button>
       <button class="item" :disabled="busy" @click="create(selected)">在此项目新建对话</button>
       <button class="item" @click="showProject(selected)">查看项目</button>
       <button
-        v-if="agent(selected.project) === 'Codex' && selected.host.info.archiveCodexSession === '1'"
+        v-if="supportsArchive(selected)"
         class="item danger"
+        :title="archiveBlockReason(selected) || undefined"
+        :disabled="busy || !!archiveBlockReason(selected)"
         @click="removeItem(selected, selected)"
       >
         归档对话
       </button>
-      <button class="item" v-if="selected.key === selection" @click="closeSelectedChat(selected.key)">
+      <button class="item" v-if="selected.key === selection" @click="closeSelectedChat(selected)">
         关闭对话
       </button>
     </template>
@@ -605,62 +854,90 @@ watch(
     </form>
     <template v-else>
       <template v-if="place">
-        <p class="project-location">
-          <strong v-if="projectAdded" role="status">已添加到最近项目 · </strong>
-          {{ place.host.name }} · {{ agent(place.project) }}<br />{{ place.project.path }}
-        </p>
-        <button class="primary" :disabled="busy" @click="create(place)"><IconEdit />在此项目新建对话</button>
+        <div class="project-meta">
+          <code class="project-path cut" :title="place.project.path">{{ place.project.path }}</code>
+        </div>
+        <div class="project-toolbar row">
+          <div v-if="query || showChats.length" class="search-field grow">
+            <IconSearch />
+            <input v-model="query" placeholder="搜索此项目的对话…" />
+          </div>
+          <button
+            class="primary"
+            :class="{ grow: !query && !showChats.length }"
+            :disabled="busy"
+            @click="create(place)"
+          >
+            <IconEdit />新建对话
+          </button>
+        </div>
         <div v-if="issue" class="alert" role="alert">{{ issue }}</div>
-        <input v-if="query || showChats.length" v-model="query" placeholder="搜索此项目的对话…" />
       </template>
       <template v-else>
-        <input autofocus v-model="query" placeholder="搜索名称或路径…" />
-        <button class="item" :disabled="busy" @click="adding"><IconPlus />添加项目</button>
+        <div class="search-field">
+          <IconSearch />
+          <input autofocus v-model="query" placeholder="搜索名称或路径…" />
+        </div>
+        <button class="item" :disabled="busy" @click="adding()"><IconPlus />添加项目</button>
       </template>
       <p v-if="target?.loading && !issue && !busy">正在读取项目…</p>
       <p v-else-if="target && (target.error || unavailable) && !issue && !busy">
         {{ target.error || unavailable + ' 的对话列表暂时无法读取，已添加的项目仍会保留。' }}
         <button v-if="!target.revoked" @click="refresh(target)">重新读取</button>
       </p>
-      <button
-        v-for="p in showPlaces"
-        v-show="!place"
-        :key="p.host.id + p.project.id"
-        class="item"
-        :title="p.project.path"
-        :disabled="busy"
-        @click="modal === 'new' ? create(p) : showProject(p)"
-      >
-        <IconFolder /><span class="cut grow">{{ folder(p.project) }}</span
-        ><small>{{ p.host.name }} · {{ agent(p.project) }}</small>
-      </button>
-      <template v-if="modal === 'project' || modal === 'search'">
+      <div v-if="place && (showChats.length || query.trim())" class="modal-section-head row">
+        <span>{{ query.trim() ? '匹配对话' : '历史对话' }}</span>
+        <span>{{ showChats.length }}</span>
+      </div>
+      <div class="modal-list">
         <button
-          v-for="t in showChats"
-          :key="t.key"
+          v-for="p in showPlaces"
+          v-show="!place"
+          :key="p.host.id + p.project.id"
           class="item"
+          :title="p.project.path"
           :disabled="busy"
-          @contextmenu.prevent="actions(t)"
-          @click="choose(t)"
+          @click="modal === 'new' ? create(p) : showProject(p)"
         >
-          <IconMessageCircle /><span class="cut grow">{{ t.session.title }}</span
-          ><small>{{ t.host.name }} · {{ agent(t.project) }}</small>
+          <IconFolder /><span class="cut grow">{{ folder(p.project) }}</span
+          ><small>{{ p.host.name }} · {{ agent(p.project) }}</small>
         </button>
-        <p v-if="!showChats.length && !target?.loading && !target?.error && !busy && !issue && !unavailable">
-          {{ place && !query.trim() ? '此项目还没有对话。' : '没有匹配的对话' }}
-        </p>
-      </template>
-      <button
-        v-if="place && place.host.info.removeProject === '1'"
-        class="item danger"
-        :disabled="busy"
-        @click="removeItem(place)"
-      >
-        从项目列表移除
-      </button>
-      <button class="item" v-if="target" :disabled="busy" @click="device(target)">
-        <IconSettings />电脑设置
-      </button>
+        <template v-if="modal === 'project' || modal === 'search'">
+          <button
+            v-for="t in showChats"
+            :key="t.key"
+            class="item"
+            :disabled="busy"
+            @contextmenu.prevent="actions(t)"
+            @click="choose(t)"
+          >
+            <IconMessageCircle /><span class="cut grow">{{ t.session.title }}</span
+            ><small>{{
+              place ? relative(t.session.updatedAt) : `${t.host.name} · ${agent(t.project)}`
+            }}</small>
+          </button>
+          <p
+            v-if="!showChats.length && !target?.loading && !target?.error && !busy && !issue && !unavailable"
+            class="modal-empty"
+          >
+            {{ place && !query.trim() ? '此项目还没有对话。' : '没有匹配的对话' }}
+          </p>
+        </template>
+      </div>
+      <footer v-if="target || (place && place.host.info.removeProject === '1')" class="modal-footer row">
+        <button class="modal-foot-btn" v-if="target" :disabled="busy" @click="device(target)">
+          <IconSettings />电脑设置
+        </button>
+        <span class="grow"></span>
+        <button
+          v-if="place && place.host.info.removeProject === '1'"
+          class="modal-foot-btn danger"
+          :disabled="busy"
+          @click="removeItem(place)"
+        >
+          <IconFolderMinus />从项目列表移除
+        </button>
+      </footer>
     </template>
     <p v-if="busy" role="status">{{ progress }}</p>
     <div v-if="issue && modal !== 'project'" class="alert" role="alert">{{ issue }}</div>

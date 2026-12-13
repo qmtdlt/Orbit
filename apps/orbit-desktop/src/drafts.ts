@@ -8,6 +8,7 @@ export interface QueueItem {
   text: string
   mode: string
   failed?: boolean
+  attempting?: boolean
   settingsFailed?: boolean
   sendNow?: boolean
   image?: string
@@ -20,6 +21,12 @@ export interface Pending {
   mode: string
   settings?: Settings
 }
+export interface LocalSend extends Pending {
+  text: string
+  files: File[]
+  failure?: string
+  uncertain?: boolean
+}
 interface StoredFile {
   name: string
   type: string
@@ -29,10 +36,14 @@ export interface Draft {
   text: string
   files: StoredFile[]
   pending?: Pending
+  outgoing?: (Omit<LocalSend, 'files'> & { files: StoredFile[] })[]
   settings?: Settings
   edit?: string
 }
 
+export function isImageUpload(file: File) {
+  return ['image/jpeg', 'image/png', 'image/gif'].includes(file.type)
+}
 export function requiresIdle(text: string) {
   const trimmed = text.trim()
   if (!trimmed.startsWith('/')) return false
@@ -44,7 +55,10 @@ export function base64(data: Blob) {
   if (data instanceof File && encoded.has(data)) return encoded.get(data)!
   const result = new Promise<string>((resolve, reject) => {
     const read = new FileReader()
-    read.onerror = () => reject(Error('无法读取附件'))
+    read.onerror = () => {
+      if (data instanceof File) encoded.delete(data)
+      reject(Error('无法读取附件'))
+    }
     read.onload = () => resolve(String(read.result).split(',')[1])
     read.readAsDataURL(data)
   })
@@ -57,26 +71,30 @@ export function unpackFile(f: StoredFile) {
 export function loadDraft(t: Tab) {
   return load<Draft>(t.host.id, 'draft/' + t.session.id)
 }
+function packFiles(files: File[]) {
+  return Promise.all(files.map(async (f) => ({ name: f.name, type: f.type, data: await base64(f) })))
+}
 export function saveDraft(
   t: Tab,
   text: string,
   files: File[],
   settings: Settings,
-  pending?: Pending,
+  outgoing: LocalSend[],
   edit?: string,
 ) {
   const copy = files.slice(),
-    options = { ...settings }
+    options = { ...settings },
+    pending = outgoing.map((item) => ({ ...item, files: item.files.slice() }))
   return encodedSave(t.host.id, 'draft/' + t.session.id, async () => {
-    if (!text && !copy.length && !pending && !edit && !Object.keys(options).length) return
+    if (!text && !copy.length && !pending.length && !edit && !Object.keys(options).length) return
     return {
       text,
       settings: options,
-      pending,
-      edit,
-      files: await Promise.all(
-        copy.map(async (f) => ({ name: f.name, type: f.type, data: await base64(f) })),
+      outgoing: await Promise.all(
+        pending.map(async (item) => ({ ...item, files: await packFiles(item.files) })),
       ),
+      edit,
+      files: await packFiles(copy),
     }
   })
 }

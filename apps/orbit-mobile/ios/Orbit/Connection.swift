@@ -385,7 +385,10 @@ struct SessionPreferences {
             devices = records.map { Connection(record: $0, store: self) }
             loaded = true
             notice = nil
-            do { try workspace.restore() }
+            do {
+                try workspace.restore()
+                workspace.applyOrder(to: self)
+            }
             catch { workspace.error = error.localizedDescription }
         } catch { notice = error.localizedDescription }
     }
@@ -455,6 +458,45 @@ struct SessionPreferences {
         try Vault.save(records, key: "paired-hosts")
         device.record = record
         if workspace.owner && (nickname != nil || policy != nil) { workspace.schedule(self) }
+    }
+
+    func reorder(_ orderedIDs: [UUID]) throws {
+        guard loaded else { throw OrbitFailure(message: "请先解锁并重新读取设备列表。") }
+        let byID = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+        var next = [Connection]()
+        var seen = Set<UUID>()
+        for id in orderedIDs {
+            if let device = byID[id], seen.insert(id).inserted {
+                next.append(device)
+            }
+        }
+        for device in devices where seen.insert(device.id).inserted {
+            next.append(device)
+        }
+        guard next.map(\.id) != devices.map(\.id) else { return }
+        try Vault.save(next.map(\.record), key: "paired-hosts")
+        devices = next
+    }
+
+    func applyWorkspaceOrder(_ orderedHostIDs: [String], roster: SpaceRoster) {
+        guard loaded, devices.count > 1, !orderedHostIDs.isEmpty else { return }
+        let rank = Dictionary(uniqueKeysWithValues: orderedHostIDs.enumerated().map { ($1, $0) })
+        let indexed = devices.enumerated().map { index, device -> (Connection, Int, Int) in
+            let wsID = device.record.workspaceHost
+                ?? device.hostInfo["workspaceHost"]
+                ?? roster.hosts.first(where: { !$0.removed && $0.origin == device.record.credentials.origin })?.id
+            return (device, wsID.flatMap { rank[$0] } ?? Int.max, index)
+        }
+        let next = indexed.sorted { lhs, rhs in
+            lhs.1 != rhs.1 ? lhs.1 < rhs.1 : lhs.2 < rhs.2
+        }.map(\.0)
+        guard next.map(\.id) != devices.map(\.id) else { return }
+        do {
+            try Vault.save(next.map(\.record), key: "paired-hosts")
+            devices = next
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 }
 
@@ -667,6 +709,20 @@ struct SessionPreferences {
     func request<T: Decodable>(_ path: String, _ body: [String: Any]? = nil) async throws -> T {
         let (data, _) = try await fetch(path, body)
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func speech(_ text: String, voice: String) async throws -> Data {
+        if hostInfo["speech"] != "1" {
+            let info = try await refreshHost(force: true)
+            guard info["speech"] == "1" else {
+                throw OrbitFailure(message: "这台电脑未启用 OpenAI 朗读。请更新 Orbit Core、配置 API 密钥并允许此设备提问。")
+            }
+        }
+        let (audio, response) = try await fetch("v1/speech", ["text": text, "voice": voice])
+        guard response.mimeType == "audio/wav", !audio.isEmpty else {
+            throw OrbitFailure(message: "电脑未返回有效的朗读音频。")
+        }
+        return audio
     }
 
     func transcribe(_ audio: Data) async throws -> String {

@@ -16,7 +16,10 @@ struct SpeechVoice: Codable, Equatable, Identifiable {
 
 struct SpeechPreferences: Codable, Equatable {
     static let vaultKey = "reply-speech-settings"
-    var microsoft = false
+    enum Provider: String, Codable { case system, microsoft, openAI }
+    static let openAIVoices = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"]
+    var provider = Provider.system
+    var openAIVoice = "marin"
     var region = ""
     var key = ""
     var voice = SpeechVoice.xiaoxiao
@@ -36,6 +39,25 @@ struct SpeechPreferences: Codable, Equatable {
         }
         let domain = region.hasPrefix("china") ? "azure.cn" : region.hasPrefix("usgov") ? "azure.us" : "microsoft.com"
         return URL(string: "https://\(region).tts.speech.\(domain)/cognitiveservices")!
+    }
+}
+
+extension SpeechPreferences {
+    // Decode the original two-way switch without losing the saved Azure credentials.
+    private enum LegacyKeys: CodingKey { case microsoft }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if let selected = try values.decodeIfPresent(Provider.self, forKey: .provider) {
+            provider = selected
+        } else {
+            let old = try decoder.container(keyedBy: LegacyKeys.self)
+            provider = try old.decode(Bool.self, forKey: .microsoft) ? .microsoft : .system
+        }
+        openAIVoice = try values.decodeIfPresent(String.self, forKey: .openAIVoice) ?? "marin"
+        region = try values.decode(String.self, forKey: .region)
+        key = try values.decode(String.self, forKey: .key)
+        voice = try values.decode(SpeechVoice.self, forKey: .voice)
     }
 }
 
@@ -97,23 +119,5 @@ enum MicrosoftSpeech {
         return String(clean).replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
             .replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "'", with: "&apos;")
-    }
-
-    static func chunks(_ text: String) -> [String] {
-        let breaks = CharacterSet(charactersIn: "。！？.!?\n")
-        var parts: [String] = []
-        var rest = text[...]
-        while !rest.isEmpty {
-            let prefix = rest.prefix(600)
-            var end = prefix.endIndex
-            if end != rest.endIndex, let cut = prefix.rangeOfCharacter(from: breaks, options: .backwards)
-                ?? prefix.rangeOfCharacter(from: .whitespaces, options: .backwards) {
-                end = cut.upperBound
-            }
-            let part = rest[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !part.isEmpty { parts.append(part) }
-            rest = rest[end...]
-        }
-        return parts
     }
 }

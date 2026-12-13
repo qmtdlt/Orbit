@@ -1,6 +1,8 @@
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, reactive, ref, watch, onBeforeUnmount } from 'vue'
+import { matchEchoes, overlayOutgoing, type OutboxState, type Outgoing } from './outgoing'
 import {
   base64,
+  isImageUpload,
   requiresIdle,
   queueFiles,
   loadDraft,
@@ -8,7 +10,7 @@ import {
   unpackFile,
   type Settings,
   type QueueItem,
-  type Pending,
+  type LocalSend,
 } from './drafts'
 import { beforeClose, load, save } from './store'
 import { confirmAction } from './confirm'
@@ -33,6 +35,9 @@ export interface Message {
   append?: boolean
   images?: string[]
   files?: string[]
+  local?: LocalSend
+  uploads?: File[]
+  queue?: QueueItem
 }
 interface Approval {
   id: string
@@ -40,13 +45,10 @@ interface Approval {
   detail?: string
   options: { optionId: string; name: string }[]
 }
-interface Writer {
+interface Writer extends OutboxState {
   state: string
   lease?: string
   permissions?: Approval[]
-  receipts?: Record<string, string>
-  delivering?: string
-  outbox?: QueueItem[]
   suggestion?: { replyId: string; text: string }
   serialDelivery?: boolean
 }
@@ -55,6 +57,11 @@ interface Batch {
   reset: boolean
   changes: Message[]
   writer: Writer
+}
+export interface SessionOption {
+  configId: string
+  currentValue: string
+  options: { value: string; name: string; description?: string }[]
 }
 interface Live {
   version: number
@@ -73,7 +80,7 @@ interface Live {
   append?: boolean
   permissions?: Approval[]
   activity?: { id: string; title: string; status: string }[]
-  options?: { configId: string; currentValue: string; options: { value: string; name: string }[] }[]
+  options?: SessionOption[]
 }
 function recentHistory(rows: Message[]) {
   const result: Message[] = []
@@ -91,8 +98,11 @@ function recentHistory(rows: Message[]) {
   return result.reverse()
 }
 export function useSession(tab: Tab, visible: () => boolean) {
-  const { host, session } = tab
-  const path = 'sessions/' + session.id + '/'
+  const { host, session, project } = tab
+  const path = computed(() => 'sessions/' + session.id + '/')
+  const preparing = ref(!!tab.creation)
+  const configuring = ref(false)
+  const restoringDefaults = computed(() => preparing.value && configuring.value)
   const writer = ref<Writer>({ state: 'loading' })
   const history = ref<Message[]>([])
   const live = ref<Live>()
@@ -101,17 +111,22 @@ export function useSession(tab: Tab, visible: () => boolean) {
     working = ref(false)
   const draft = ref(''),
     files = ref<File[]>([])
-  const retry = ref(false)
+  const hasDraft = computed(() => !!draft.value.trim() || files.value.length > 0)
+  const sending = ref(false)
+  const stoppingTurn = ref<number>()
+  const outgoing = reactive<Outgoing[]>([])
+  const unconfirmed = computed(() => outgoing.flatMap((m) => (m.local ? [m.local] : [])))
+  const draftLocked = computed(() => !loaded.value || (working.value && !sending.value))
   const reload = ref(0)
   let cursor = '',
-    pending: Pending | undefined,
     editingId: string | undefined,
     disposed = false
   let cacheTimer = 0
-  const loaded = ref(false),
+  // A new editor starts empty. A delayed cache read must never replace what was typed.
+  const loaded = ref(!!tab.creation),
     nextSettings = ref<Settings>({}),
     cached = ref(false)
-  const cacheName = 'history/' + session.id
+  const cacheName = computed(() => 'history/' + session.id)
   let draftTimer = 0
   function flushDraft() {
     if (draftTimer) void snapshot().catch(notify)
@@ -121,23 +136,36 @@ export function useSession(tab: Tab, visible: () => boolean) {
   function snapshot() {
     clearTimeout(draftTimer)
     draftTimer = 0
-    if (!loaded.value || host.revoked) return Promise.resolve()
-    return saveDraft(tab, draft.value, files.value, nextSettings.value, pending, editingId)
+    if (!loaded.value || !session.id || host.revoked) return Promise.resolve()
+    return saveDraft(tab, draft.value, files.value, nextSettings.value, unconfirmed.value, editingId)
   }
   watch(
     [draft, files, nextSettings],
     () => {
       if (!loaded.value || disposed) return
+      if (!session.id) {
+        if (tab.creation) tab.creation.hasDraft = !!draft.value || !!files.value.length
+        return
+      }
       clearTimeout(draftTimer)
       draftTimer = window.setTimeout(() => void snapshot().catch(notify), 320)
     },
     { deep: true, flush: 'sync' },
   )
+  if (tab.creation) {
+    watch(
+      () => session.id,
+      () => {
+        if (tab.creation?.hasDraft) void snapshot().catch(notify)
+      },
+      { once: true, flush: 'sync' },
+    )
+  }
   async function restore() {
     try {
       const [item, rows] = await Promise.all([
         loadDraft(tab),
-        load<Message[]>(host.id, cacheName).catch(notify),
+        load<Message[]>(host.id, cacheName.value).catch(notify),
       ])
       if (disposed || host.revoked) return
       if (rows?.length) {
@@ -145,13 +173,33 @@ export function useSession(tab: Tab, visible: () => boolean) {
         cached.value = true
       }
       if (item) {
-        draft.value = item.text
-        files.value = item.files.map(unpackFile)
-        nextSettings.value = item.settings || {}
-        pending = item.pending
-        retry.value = !!pending
+        // Earlier versions stored an unconfirmed send in the draft itself.
+        const stored = item.pending
+          ? [{ ...item.pending, text: item.text, files: item.files, failure: undefined, uncertain: true }]
+          : (item.outgoing ?? [])
+        if (!item.pending) {
+          draft.value = item.text
+          files.value = item.files.map(unpackFile)
+          nextSettings.value = item.settings || {}
+        }
+        for (const saved of stored) {
+          const local = {
+            ...saved,
+            text: saved.text.trim(),
+            files: saved.files.map(unpackFile),
+            failure: saved.failure || '未收到电脑确认',
+            uncertain: saved.uncertain ?? true,
+          }
+          outgoing.push({
+            requestId: local.requestId,
+            text: local.text,
+            local,
+            after: messages.value.at(-1)?.id,
+            historyAnchor: history.value.at(-1)?.id,
+          })
+        }
         editingId = item.edit
-        if (pending) indicators[tab.key] = 'pending'
+        if (stored.some((m) => m.uncertain !== false)) indicators[tab.key] = 'pending'
         if (editingId) notify('上次编辑未确认，请核对队列后再发送')
       }
       loaded.value = true
@@ -159,12 +207,12 @@ export function useSession(tab: Tab, visible: () => boolean) {
       error.value = String(e)
     }
   }
-  void restore()
+  if (!tab.creation) void restore()
   function cacheHistory() {
     clearTimeout(cacheTimer)
     cacheTimer = 0
     if (!host.revoked && loaded.value && !cached.value)
-      void save(host.id, cacheName, recentHistory(history.value)).catch(notify)
+      void save(host.id, cacheName.value, recentHistory(history.value)).catch(notify)
   }
   onBeforeUnmount(() => {
     disposed = true
@@ -178,13 +226,13 @@ export function useSession(tab: Tab, visible: () => boolean) {
       requiresIdle(draft.value) ||
       !!Object.keys(nextSettings.value).length,
   )
-  const delivery = computed(() => pending?.mode || (queueOnly.value ? 'queue' : preferences.delivery))
+  const delivery = computed(() => (queueOnly.value ? 'queue' : preferences.delivery))
   const suggestion = computed(() => {
     const last = history.value.at(-1),
       s = writer.value.suggestion
     return !draft.value &&
       !files.value.length &&
-      !retry.value &&
+      !outgoing.length &&
       !working.value &&
       writer.value.state === 'ready' &&
       live.value?.phase === 'idle' &&
@@ -202,8 +250,11 @@ export function useSession(tab: Tab, visible: () => boolean) {
     refresh()
     reconnect.value++
   }
-  const request = <T>(method: string, body: object) => api<T>(host, path + method, body)
+  const request = <T>(method: string, body: object) => api<T>(host, path.value + method, body)
   const lease = computed(() => writer.value.lease)
+  watch(lease, () => {
+    stoppingTurn.value = undefined
+  })
   const running = computed(
     () =>
       !!live.value &&
@@ -228,9 +279,13 @@ export function useSession(tab: Tab, visible: () => boolean) {
         rows.push({ id: tip.messageId || 'live', text: tip.text, role: 'assistant' })
       }
     }
-    return rows
+    return overlayOutgoing(rows, outgoing, writer.value)
   })
   function apply(batch: Batch) {
+    const previous =
+      outgoing.length && batch.changes?.length && writer.value.state !== 'loading'
+        ? new Set(history.value.map((m) => m.id))
+        : undefined
     if (cached.value && !cursor) {
       history.value = []
       cached.value = false
@@ -259,13 +314,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
     }
     cursor = batch.cursor
     writer.value = batch.writer
-    if (
-      pending &&
-      !working.value &&
-      (batch.writer.receipts?.[pending.requestId] ||
-        batch.writer.outbox?.some((m) => m.id === pending?.requestId))
-    )
-      accepted()
+    if (!batch.writer.lease && batch.writer.state !== 'opening') preparing.value = false
+    reconcile(batch.writer, previous ? history.value.filter((m) => !previous.has(m.id)) : [])
     if (editingId && !working.value && batch.writer.lease) {
       if (batch.writer.outbox?.some((m) => m.id === editingId) || batch.writer.receipts?.[editingId]) {
         draft.value = ''
@@ -276,21 +326,21 @@ export function useSession(tab: Tab, visible: () => boolean) {
       editingId = undefined
       void snapshot().catch(notify)
     }
-    if (!retry.value && indicators[tab.key] === 'busy' && !batch.writer.lease) {
+    if (indicators[tab.key] === 'busy' && !batch.writer.lease) {
       const last = history.value.at(-1)
       if (last?.role === 'assistant' && batch.writer.state === 'available') completed(tab, last.text)
       else delete indicators[tab.key]
     }
   }
-  // A late read must not roll back a newer lease or a different tab's cursor.
+  // Core reports busy while configuring. Ignore that transient state between initial options.
   watch(
-    [loaded, () => host.policy, () => host.revoked, reload],
+    [loaded, path, restoringDefaults, () => host.policy, () => host.revoked, reload],
     async (_, __, cleanup) => {
       let cancelled = false
       cleanup(() => {
         cancelled = true
       })
-      if (!loaded.value || host.revoked) return
+      if (!loaded.value || !session.id || host.revoked || restoringDefaults.value) return
       let delay = 1000
       while (!cancelled) {
         try {
@@ -343,6 +393,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
           next.text = (next.append ? old?.text || '' : '') + delta
           after = next.version
           live.value = next
+          if (next.phase === 'idle' || next.activeTurn !== stoppingTurn.value) stoppingTurn.value = undefined
           if (next.activeTurn && next.phase !== 'idle') indicators[tab.key] = 'busy'
           if (
             next.phase === 'idle' &&
@@ -359,13 +410,16 @@ export function useSession(tab: Tab, visible: () => boolean) {
                 next.text || history.value.filter((m) => m.role === 'assistant').at(-1)?.text || '',
               )
           }
-          await restoreOptions(key, next)
+          const reloading = await restoreOptions(key, next)
+          if (cancelled) return
+          if (!reloading) preparing.value = false
           streamError.value = ''
           if (old && old.phase !== next.phase && next.phase === 'idle') refresh()
           await wait(after ? 50 : 900)
         } catch (e) {
           if (cancelled) return
           streamError.value = String(e)
+          if (e instanceof CoreError && e.status === 501) preparing.value = false
           if (e instanceof CoreError && e.status === 409) refresh()
           await wait(3000)
         }
@@ -374,30 +428,90 @@ export function useSession(tab: Tab, visible: () => boolean) {
     { immediate: true },
   )
   function attach(list: File[]) {
-    if (!loaded.value || retry.value || working.value) return
+    if (draftLocked.value) return
     const all = files.value.concat(list)
     if (all.length > 9 || all.reduce((n, f) => n + f.size, 0) > 20 * 1024 * 1024)
       return notify('最多 9 个附件，合计不超过 20 MB')
     files.value = all
   }
-  function accepted() {
-    retry.value = false
-    if (pending?.settings) rememberSettings(tab, pending.settings)
-    pending = undefined
-    nextSettings.value = {}
+  function accepted(item: Outgoing) {
+    const local = item.local
+    if (!local) return
+    if (local.files.length && (!item.queue || !item.waiting)) item.uploads = local.files
+    item.local = undefined
+    if (local.settings) rememberSettings(tab, local.settings)
     if (indicators[tab.key] === 'pending') indicators[tab.key] = 'busy'
     if (session.title === '新会话')
-      session.title = draft.value.trim().slice(0, 44) || files.value[0]?.name || '新会话'
+      session.title = local.text.slice(0, 44) || local.files[0]?.name || '新会话'
     session.updatedAt = new Date().toISOString()
-    draft.value = ''
-    files.value = []
     const row = host.sessions.find((v) => v.id === session.id)
     if (row) Object.assign(row, session)
     cacheLibrary(host)
-    void snapshot().catch(notify)
+    if (!disposed) void snapshot().catch(notify)
+  }
+  function forgetOutgoing(item: Outgoing) {
+    const key = 'outgoing/' + item.requestId
+    for (const other of outgoing) {
+      if (other.after === key) other.after = item.messageId ?? item.after
+    }
+    const index = outgoing.indexOf(item)
+    if (index >= 0) outgoing.splice(index, 1)
+  }
+  function reconcile(state: Writer, added: Message[]) {
+    if (!state.lease || (!outgoing.length && !state.outbox?.length)) return
+    const queue = new Map((state.outbox ?? []).map((m) => [m.id, m]))
+    let blocked = false
+    for (const m of queue.values()) {
+      const existing = outgoing.find((o) => o.requestId === m.id)
+      if (!existing) {
+        outgoing.push({ requestId: m.id, text: m.text, after: history.value.at(-1)?.id, waiting: true })
+      } else if (blocked || (m.mode === 'queue' && state.delivering && state.delivering !== m.id)) {
+        existing.waiting = true
+      }
+      blocked ||= !!m.failed
+    }
+    for (const item of [...outgoing]) {
+      const id = item.requestId
+      const queued = queue.get(id)
+      const receipt = state.receipts?.[id]
+      if (receipt) {
+        item.confirmed = true
+        item.messageId = receipt
+        item.waiting = false
+      } else if (queued) {
+        item.queue = queued
+        if (state.delivering === id || queued.attempting) {
+          if (state.delivering === id && state.deliveringMessageId) item.messageId = state.deliveringMessageId
+          item.waiting = false
+        }
+      } else if (item.queue && !item.confirmed && state.receipts) {
+        // Removed or taken back for editing while the transcript was open.
+        forgetOutgoing(item)
+        continue
+      }
+      if (receipt || queued) accepted(item)
+    }
+    if (added.length && outgoing.length) matchEchoes(outgoing, added, state)
+    if (!outgoing.some((item) => item.confirmed || (!state.receipts && item.messageId))) return
+    const seen = new Set(history.value.filter((m) => m.role === 'user').map((m) => m.id))
+    for (const item of [...outgoing]) {
+      // Local Codex commands can have a receipt without a transcript entry.
+      const command = agent(project) === 'Codex' && requiresIdle(item.text)
+      if (item.confirmed && (command || (item.messageId && seen.has(item.messageId)))) forgetOutgoing(item)
+      else if (!state.receipts && !queue.has(item.requestId) && item.messageId && seen.has(item.messageId)) {
+        accepted(item)
+        forgetOutgoing(item)
+      }
+    }
   }
   async function action(name: string, body: object = {}) {
     if (working.value) return
+    if (name === 'stop') {
+      const turn = stopTurn.value
+      if (!turn) return
+      stoppingTurn.value = turn
+      body = { turn }
+    }
     working.value = true
     try {
       if (name === 'takeover') writer.value = await request<Writer>(name, {})
@@ -406,6 +520,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
         if (name === 'release') writer.value = { state: 'available' }
       }
     } catch (e) {
+      if (name === 'stop') stoppingTurn.value = undefined
       notify(e)
     } finally {
       working.value = false
@@ -414,11 +529,10 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
 
   const order = ['model', 'reasoning_effort', 'fast-mode', 'mode']
-  const configuring = ref(false)
   let restoreLease = '',
     attempted = new Set<string>()
   async function restoreOptions(key: string, next: Live) {
-    if (!visible()) return
+    if (!visible() && !preparing.value) return
     if (restoreLease !== key) {
       restoreLease = key
       attempted = new Set()
@@ -431,7 +545,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
       approvals.value.length ||
       writer.value.state !== 'ready' ||
       writer.value.outbox?.length ||
-      retry.value
+      unconfirmed.value.some((m) => m.uncertain)
     )
       return
     const wanted = { ...defaults(tab), ...nextSettings.value }
@@ -450,7 +564,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
         configuring.value = false
         if (lease.value === key) reconnect.value++
       }
-      return
+      // Wait for the updated options before enabling the first send.
+      return true
     }
     if (
       Object.keys(nextSettings.value).length &&
@@ -463,7 +578,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     }
   }
   async function selectSetting(configId: string, value: string) {
-    if (!lease.value || working.value || retry.value || configuring.value) return
+    if (!lease.value || working.value || configuring.value) return
     if (running.value || writer.value.state === 'busy' || writer.value.outbox?.length) {
       const settings = { ...nextSettings.value, [configId]: value }
       const mode = live.value?.options?.find((o) => o.configId === 'mode')?.currentValue
@@ -487,7 +602,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   async function editQueue(item: QueueItem) {
     const key = lease.value
-    if (!key || working.value || retry.value || !loaded.value) return
+    if (!key || working.value || !loaded.value) return
     working.value = true
     try {
       if (
@@ -495,13 +610,13 @@ export function useSession(tab: Tab, visible: () => boolean) {
         !(await confirmAction('替换当前草稿？', '将取回排队消息和附件，覆盖此对话里现有的草稿。', '替换'))
       )
         return
-      const attachments = await queueFiles(tab, path, item, key)
+      const attachments = await queueFiles(tab, path.value, item, key)
       if (disposed || lease.value !== key || !writer.value.outbox?.some((m) => m.id === item.id))
         throw Error('队列已改变，请重新检查')
       // Write before removal so a crash between the two operations can be reconciled by ID.
       clearTimeout(draftTimer)
       draftTimer = 0
-      await saveDraft(tab, item.text, attachments, item.settings || {}, undefined, item.id)
+      await saveDraft(tab, item.text, attachments, item.settings || {}, unconfirmed.value, item.id)
       try {
         await request('outbox', { lease: key, id: item.id, action: 'remove' })
       } catch (e) {
@@ -518,6 +633,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
       files.value = attachments
       nextSettings.value = item.settings || {}
       writer.value.outbox = writer.value.outbox?.filter((m) => m.id !== item.id)
+      const edited = outgoing.find((m) => m.requestId === item.id)
+      if (edited) forgetOutgoing(edited)
       await snapshot()
     } catch (e) {
       notify(e)
@@ -526,17 +643,28 @@ export function useSession(tab: Tab, visible: () => boolean) {
       refresh()
     }
   }
-  const canSend = computed(
+  const stopTurn = computed(() =>
+    running.value &&
+    lease.value &&
+    !hasDraft.value &&
+    !working.value &&
+    !configuring.value &&
+    !stoppingTurn.value
+      ? live.value?.activeTurn
+      : undefined,
+  )
+  const canSubmit = computed(
     () =>
       loaded.value &&
+      !preparing.value &&
       !editingId &&
       !working.value &&
       !configuring.value &&
       !error.value &&
-      ['available', 'ready', 'busy'].includes(writer.value.state) &&
-      !!(draft.value.trim() || files.value.length),
+      ['available', 'ready', 'busy'].includes(writer.value.state),
   )
-  async function send(alternate = false) {
+  const canSend = computed(() => canSubmit.value && hasDraft.value)
+  function send(alternate = false) {
     if (!canSend.value) return
     const text = draft.value.trim()
     if (new TextEncoder().encode(text).length > 32768) return notify('消息不能超过 32 KB')
@@ -548,65 +676,115 @@ export function useSession(tab: Tab, visible: () => boolean) {
       return notify('目标只支持 4000 个字符以内的文字')
     if (Object.keys(nextSettings.value).length && host.info.queuedSettings !== '1')
       return notify('当前 Core 不支持带设置排队，请等待空闲')
+    const mode =
+      alternate && !queueOnly.value ? (delivery.value === 'queue' ? 'steer' : 'queue') : delivery.value
+    const local: LocalSend = {
+      requestId: crypto.randomUUID(),
+      mode,
+      settings: Object.keys(nextSettings.value).length ? { ...nextSettings.value } : undefined,
+      text,
+      files: files.value.slice(),
+    }
+    // Detach synchronously, before takeover, attachment encoding or any network request.
+    const item = reactive<Outgoing>({
+      requestId: local.requestId,
+      text,
+      local,
+      after: messages.value.at(-1)?.id,
+      historyAnchor: history.value.at(-1)?.id,
+      waiting:
+        mode === 'queue' && (running.value || writer.value.state === 'busy' || !!writer.value.outbox?.length),
+    })
+    outgoing.push(item)
+    draft.value = ''
+    files.value = []
+    nextSettings.value = {}
+    void deliver(item)
+  }
+
+  async function deliver(item: Outgoing) {
+    const local = item.local
+    if (!local || !canSubmit.value) return
+    const { requestId, text, mode, settings } = local
     working.value = true
+    sending.value = true
+    local.failure = undefined
     let submitted = false
-    const wasRetry = retry.value
     try {
+      // A pending send and the next editable draft share one atomic, encrypted snapshot.
+      await snapshot()
+      if (disposed || host.revoked || !item.local) return
       if (!lease.value) writer.value = await request<Writer>('takeover', {})
-      if (!lease.value) throw Error('正在接手，稍后再试')
+      if (!lease.value) throw Error('正在接手，请稍后重试')
       const key = lease.value
       const images = [],
         attachments = []
-      for (const f of files.value) {
+      for (const f of local.files) {
         const data = await base64(f)
-        if (['image/jpeg', 'image/png', 'image/gif'].includes(f.type))
-          images.push({ type: 'image', mimeType: f.type, data })
+        if (isImageUpload(f)) images.push({ type: 'image', mimeType: f.type, data })
         else attachments.push({ name: f.name, data })
       }
-      const mode =
-        alternate && !queueOnly.value ? (delivery.value === 'queue' ? 'steer' : 'queue') : delivery.value
-      pending ??= {
-        requestId: crypto.randomUUID(),
-        mode,
-        settings: Object.keys(nextSettings.value).length ? { ...nextSettings.value } : undefined,
-      }
-      await snapshot()
-      if (host.revoked || disposed || key !== lease.value) throw Error('会话已变化，请重新核对草稿')
+      if (disposed || host.revoked || !item.local) return
+      if (key !== lease.value) throw Error('会话已变化，请重新核对消息')
       submitted = true
       indicators[tab.key] = 'pending'
-      const result = await request<QueueItem>('prompts', {
+      const result = await request<QueueItem | { messageId: string }>('prompts', {
         lease: key,
-        ...pending,
+        requestId,
+        mode,
+        settings,
         text,
         images,
         files: attachments,
       })
-      if (result.id && result.mode === 'queue' && !writer.value.outbox?.some((i) => i.id === result.id)) {
-        writer.value.outbox = [...(writer.value.outbox || []), result]
+      // An updates response can acknowledge this exact request before the POST returns.
+      if (disposed || !item.local) return
+      if ('messageId' in result) {
+        item.confirmed = true
+        item.messageId = result.messageId
+      } else {
+        item.queue = result
+        if (!writer.value.outbox?.some((m) => m.id === requestId))
+          writer.value.outbox = [...(writer.value.outbox || []), result]
       }
-      accepted()
+      accepted(item)
+      reconcile(writer.value, [])
     } catch (e) {
-      retry.value = wasRetry || (submitted && (!(e instanceof CoreError) || e.status >= 500))
-      if (!retry.value) {
-        pending = undefined
-        if (indicators[tab.key] === 'pending') delete indicators[tab.key]
-      }
+      if (disposed || !item.local) return
+      local.uncertain = !!local.uncertain || (submitted && (!(e instanceof CoreError) || e.status >= 500))
+      local.failure = String(e)
+      if (!local.uncertain && indicators[tab.key] === 'pending') delete indicators[tab.key]
       await snapshot().catch(notify)
-      notify(e)
     } finally {
+      sending.value = false
       working.value = false
-      refresh()
+      if (!disposed) refresh()
     }
   }
-  function discardRetry() {
-    if (working.value) return
-    pending = undefined
-    retry.value = false
-    if (indicators[tab.key] === 'pending') delete indicators[tab.key]
-    void snapshot().catch(notify)
+  function retrySend(id: string) {
+    const item = outgoing.find((m) => m.requestId === id)
+    if (item?.local?.failure) void deliver(item)
+  }
+  async function editFailed(id: string) {
+    const item = outgoing.find((m) => m.requestId === id)
+    if (working.value || !item?.local?.failure) return
+    if (
+      (hasDraft.value || Object.keys(nextSettings.value).length) &&
+      !(await confirmAction('替换当前草稿？', '将这条消息和附件放回输入框，覆盖现有草稿。', '替换'))
+    )
+      return
+    if (disposed || working.value || !item.local?.failure || !outgoing.includes(item)) return
+    draft.value = item.local.text
+    files.value = item.local.files
+    nextSettings.value = item.local.settings || {}
+    forgetOutgoing(item)
+    if (indicators[tab.key] === 'pending' && !unconfirmed.value.some((m) => m.uncertain))
+      delete indicators[tab.key]
+    await snapshot().catch(notify)
   }
   return {
     path,
+    preparing,
     writer,
     live,
     running,
@@ -617,10 +795,16 @@ export function useSession(tab: Tab, visible: () => boolean) {
     attach,
     action,
     send,
+    hasDraft,
+    sending,
+    stopTurn,
+    stoppingTurn,
     working,
     canSend,
-    retry,
-    discardRetry,
+    draftLocked,
+    canSubmit,
+    retrySend,
+    editFailed,
     error,
     streamError,
     refresh: resync,

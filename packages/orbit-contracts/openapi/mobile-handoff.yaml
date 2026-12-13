@@ -30,6 +30,7 @@ paths:
                   lanAddresses: {type: string, description: 逗号分隔的私有 IPv4 候选列表，可为空。候选地址不能证明对端身份。}
                   conversationIndex: {const: '1', description: 支持一次读取整台电脑的会话目录}
                   accountUsage: {const: '1', description: 支持只读查询电脑登录账户的订阅额度}
+                  apiUsage: {const: '1', description: 支持 OpenAI 组织报表接口，密钥未配置时接口返回 503}
                   addProject: {const: '1', description: 支持浏览电脑文件夹及保存项目}
                   removeProject: {const: '1', description: 支持从本机对应助手的项目列表移除项目}
                   archiveCodexSession: {const: '1', description: 支持通过 Codex 归档会话}
@@ -37,6 +38,7 @@ paths:
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
                   pushDetails: {const: '1', description: 支持按设备选择任务通知是否包含对话标题和回复节选}
                   transcription: {const: '1', description: 已配置 OpenAI 转写且当前设备允许提问}
+                  speech: {const: '1', description: 已配置 OpenAI 朗读且当前设备允许提问}
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
@@ -44,9 +46,9 @@ paths:
         default: {$ref: '#/components/responses/Error'}
   /v1/usage/{provider}:
     parameters:
-      - {in: path, name: provider, required: true, schema: {enum: [codex, antigravity]}}
+      - {in: path, name: provider, required: true, schema: {enum: [codex, antigravity, openai]}}
     get:
-      description: 查询所选服务的订阅额度，需要此设备具有提问权限。未提供的数值字段省略。
+      description: 查询订阅额度或本月 OpenAI 组织报表，需要提问权限。openai 仅允许直接配对的管理设备或工作空间所有者查看。未提供的数值字段省略。
       responses:
         '200':
           description: 当前额度快照，所有时间为 Unix 秒。
@@ -57,6 +59,33 @@ paths:
                 required: [updatedAt]
                 properties:
                   updatedAt: {type: integer}
+                  api:
+                    type: object
+                    required: [start, sections]
+                    properties:
+                      start: {type: integer, description: UTC 月初}
+                      sections:
+                        type: array
+                        items:
+                          type: object
+                          required: [kind]
+                          properties:
+                            kind: {enum: [costs, completions, audio_transcriptions, audio_speeches]}
+                            through: {type: integer, description: 本项报表覆盖的截止时刻，不包含该时刻}
+                            error: {type: string, description: 本项查询失败时返回的安全提示}
+                            usd: {type: string, description: Costs 返回的美元金额合计，保留十进制精度}
+                            models:
+                              type: array
+                              items:
+                                type: object
+                                required: [model, requests]
+                                properties:
+                                  model: {type: string}
+                                  requests: {type: integer}
+                                  input: {type: integer, description: 输入 token 数}
+                                  output: {type: integer, description: 输出 token 数}
+                                  seconds: {type: number}
+                                  characters: {type: integer}
                   plan: {type: string}
                   windows:
                     type: array
@@ -90,6 +119,27 @@ paths:
                           properties:
                             title: {type: string}
                             expiresAt: {type: integer}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/speech:
+    post:
+      description: 已配对且允许提问的设备请求合成一段文本。只使用电脑上的 OpenAI 密钥和固定的 Realtime 模型。客户端不自动重发。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text, voice]
+              properties:
+                text: {type: string, minLength: 1, maxLength: 512}
+                voice: {type: string, enum: [marin, cedar, alloy, ash, ballad, coral, echo, sage, shimmer, verse]}
+      responses:
+        '200':
+          description: 完整的单声道 24 kHz 16 位 PCM 音频
+          content:
+            audio/wav:
+              schema: {type: string, format: binary}
         default: {$ref: '#/components/responses/Error'}
   /v1/transcriptions:
     post:

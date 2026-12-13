@@ -3,68 +3,149 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f2f2f7">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f4f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14151a" media="(prefers-color-scheme: dark)">
   <title>设备管理 · Orbit</title>
   <link rel="icon" href="/orbit-mark.png">
   <link rel="stylesheet" href="/admin.css">
   <script defer src="/admin.js"></script>
 </head>
 <body>
-  <header><h1>设备管理</h1></header>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="brand-mark" src="/orbit-mark.png" width="28" height="28" alt="Orbit">
+        <span class="brand-name">Orbit</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <h1>设备管理</h1>
+      </div>
+      <div id="service-pill" class="service-pill" aria-live="polite">
+        <span class="service-dot" aria-hidden="true"></span>
+        <span id="service-text">本机管理</span>
+      </div>
+    </div>
+  </header>
+
   <main>
-    <section class="pairing" aria-labelledby="pair-title">
-      <img class="mark" src="/orbit-mark.png" width="64" height="64" alt="Orbit">
-      <h2 id="pair-title">连接手机</h2>
-      <p>在手机上打开 Tailscale，<br>在 Orbit 粘贴配对链接，或扫描二维码。</p>
-      <button id="invite">
-        <img src="/scan-qr-code.svg" width="20" height="20" alt="">
-        生成配对链接和二维码
-      </button>
-
-      <section id="qr" class="group" hidden>
-        <img id="image" width="256" height="256" alt="Orbit 手机配对二维码">
-        <p>邀请 5 分钟内有效，仅可使用一次。</p>
-        <button id="copy-link">复制配对链接</button>
-        <input id="link-text" type="text" readonly hidden aria-label="配对链接">
-        <a id="link">打开手机配对页</a>
-      </section>
-      <p id="status" role="status"></p>
-
-      <section id="approval" class="group" hidden>
-        <h3>确认新设备</h3>
-        <strong id="who" dir="auto"></strong>
-        <p>请核对手机屏幕上的确认码。</p>
-        <strong id="code"></strong>
-        <div class="permissions">
-          <label><input type="checkbox" checked disabled> 读取项目和对话</label>
-          <label><input type="checkbox" id="pair-prompt"> 允许提问和执行任务</label>
-          <label><input type="checkbox" id="pair-share"> 管理这台电脑的授权</label>
-          <p id="share-note"></p>
+    <section class="card pairing" aria-labelledby="pair-title">
+      <div class="pairing-head">
+        <div class="pairing-lead">
+          <img class="mark" src="/orbit-mark.png" width="48" height="48" alt="Orbit">
+          <div class="pairing-copy">
+            <h2 id="pair-title">连接手机</h2>
+            <p>在手机上打开 Tailscale，在 Orbit 粘贴配对链接，或扫描二维码。</p>
+          </div>
         </div>
-        <div class="actions">
-          <button id="allow">确认配对</button>
-          <button id="deny" class="quiet">拒绝</button>
+        <button id="invite" class="btn btn-primary" type="button">
+          <img src="/scan-qr-code.svg" width="18" height="18" alt="">
+          <span>生成配对链接和二维码</span>
+        </button>
+      </div>
+
+      <p id="status" class="status-banner" role="status" aria-live="polite"></p>
+
+      <section id="qr" class="panel qr-panel" hidden>
+        <div class="qr-frame">
+          <img id="image" width="196" height="196" alt="Orbit 手机配对二维码">
+        </div>
+        <div class="qr-body">
+          <div class="qr-head">
+            <h3>使用 Orbit 扫描或粘贴链接</h3>
+            <button id="close-qr" class="btn-text" type="button">收起</button>
+          </div>
+          <p class="muted">邀请 5 分钟内有效，仅可使用一次。生成新链接会使旧链接失效。</p>
+          <div class="qr-actions">
+            <button id="copy-link" class="btn btn-tonal" type="button">复制配对链接</button>
+            <a id="link" class="btn btn-ghost">打开手机配对页</a>
+          </div>
+          <input id="link-text" class="link-field" type="text" readonly hidden aria-label="配对链接">
+        </div>
+      </section>
+
+      <section id="approval" class="panel approval-panel" hidden>
+        <div class="approval-head">
+          <span class="badge badge-pending">待确认</span>
+          <h3>确认新设备</h3>
+        </div>
+        <div class="approval-summary">
+          <div class="approval-item">
+            <span class="field-label">申请设备</span>
+            <strong id="who" dir="auto"></strong>
+          </div>
+          <div class="approval-item approval-code-wrap">
+            <span class="field-label">核对确认码</span>
+            <strong id="code"></strong>
+          </div>
+        </div>
+        <p class="muted approval-hint">请核对手机屏幕上的确认码，确认一致后再授予权限。</p>
+        <div class="permissions">
+          <label class="perm-row is-locked">
+            <span class="perm-copy">
+              <strong>读取项目和对话</strong>
+              <small>基础权限，配对后默认开启</small>
+            </span>
+            <input type="checkbox" class="switch" checked disabled>
+          </label>
+          <label class="perm-row">
+            <span class="perm-copy">
+              <strong>允许提问和执行任务</strong>
+              <small>可接手已有会话，让本机 Codex 执行请求</small>
+            </span>
+            <input type="checkbox" class="switch" id="pair-prompt">
+          </label>
+          <label class="perm-row">
+            <span class="perm-copy">
+              <strong>管理这台电脑的授权</strong>
+              <small>可查看、限制或撤销普通客户端访问</small>
+            </span>
+            <input type="checkbox" class="switch" id="pair-share">
+          </label>
+          <p id="share-note" class="perm-note"></p>
+        </div>
+        <div class="actions approval-actions">
+          <button id="allow" class="btn btn-primary" type="button">确认配对</button>
+          <button id="deny" class="btn btn-danger-subtle" type="button">拒绝</button>
         </div>
       </section>
     </section>
 
-    <section class="paired" id="workspace" hidden>
-      <h2>设备与授权</h2>
-      <div class="group">
-        <strong id="workspace-code"></strong>
-        <p id="workspace-message"></p>
-        <label id="workspace-option"><input type="checkbox" id="workspace-prompt"> 允许管理端授予提问权限</label>
-        <div class="actions">
-          <button id="workspace-allow">信任工作空间</button>
-          <button id="workspace-deny" class="quiet">拒绝</button>
+    <section class="section" id="workspace" hidden aria-labelledby="workspace-title">
+      <div class="section-head">
+        <h2 id="workspace-title">设备与授权</h2>
+        <span id="workspace-badge" class="badge"></span>
+      </div>
+      <div class="card workspace-card">
+        <div class="workspace-info">
+          <div class="workspace-fp">
+            <span class="fp-label">工作空间指纹</span>
+            <code id="workspace-code"></code>
+          </div>
+          <p id="workspace-message" class="muted"></p>
+        </div>
+        <label id="workspace-option" class="perm-row workspace-opt">
+          <span class="perm-copy">
+            <strong>允许管理端授予提问权限</strong>
+            <small>信任后，管理端可为新客户端开启提问能力</small>
+          </span>
+          <input type="checkbox" class="switch" id="workspace-prompt">
+        </label>
+        <div class="actions workspace-controls">
+          <button id="workspace-allow" class="btn btn-primary" type="button">信任工作空间</button>
+          <button id="workspace-deny" class="btn btn-danger-subtle" type="button">拒绝</button>
         </div>
       </div>
     </section>
 
-    <section class="paired" aria-labelledby="devices-title">
-      <h2 id="devices-title">已配对设备</h2>
-      <div id="devices" class="group"></div>
-      <p>允许提问后，设备可以接手已有会话，让电脑上的 Codex 执行请求。</p>
+    <section class="section" aria-labelledby="devices-title">
+      <div class="section-head">
+        <div class="section-title-group">
+          <h2 id="devices-title">已配对设备</h2>
+          <span id="devices-count" class="count-pill" hidden></span>
+        </div>
+      </div>
+      <div id="devices" class="card device-list"></div>
+      <p class="section-note">允许提问后，设备可以接手已有会话，让电脑上的 Codex 执行请求。</p>
     </section>
   </main>
 </body>

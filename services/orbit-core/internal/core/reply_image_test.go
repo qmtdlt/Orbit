@@ -21,7 +21,16 @@ type galleryCatalog struct {
 }
 
 func (a galleryCatalog) Catalog(context.Context) (*history.Catalog, error) {
-	return &history.Catalog{Projects: []history.Project{{ID: "project", Path: a.root}}, Sessions: map[string]history.Session{"thread": {ID: "thread", Project: "project"}}}, nil
+	return &history.Catalog{
+		Projects: []history.Project{
+			{ID: "project", Path: a.root},
+			{ID: "agy-project", Path: a.root},
+		},
+		Sessions: map[string]history.Session{
+			"thread":   {ID: "thread", Project: "project"},
+			"agy-conv": {ID: "agy-conv", Project: "agy-project"},
+		},
+	}, nil
 }
 
 func TestReplyImage(t *testing.T) {
@@ -73,4 +82,23 @@ func TestReplyImage(t *testing.T) {
 	if os.Symlink(other, filepath.Join(root, "alias.png")) == nil {
 		check("thread", "alias.png", token, 404)
 	}
+
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	agyDir := filepath.Join(userHome, ".gemini", "antigravity-cli", "brain", "conv")
+	if err := os.MkdirAll(agyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	agyImage := filepath.Join(agyDir, "render.png")
+	write(agyImage, pngBytes.Bytes())
+	otherAgyDir := filepath.Join(userHome, ".gemini", "antigravity-cli", "brain", "other")
+	if err := os.MkdirAll(otherAgyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	otherAgyImage := filepath.Join(otherAgyDir, "secret.png")
+	write(otherAgyImage, pngBytes.Bytes())
+	check("agy-conv", agyImage, token, 200)
+	check("agy-conv", otherAgyImage, token, 404)
+	check("thread", agyImage, token, 404)
 }

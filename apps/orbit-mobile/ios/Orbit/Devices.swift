@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum HostPlatform: String {
     case windows = "Windows"
@@ -70,24 +71,19 @@ struct DevicesView: View {
                 } description: {
                     Text("添加电脑后，在这里查看它的项目和对话。")
                 } actions: {
-                    Button("添加第一台设备", action: add).buttonStyle(.borderedProminent)
+                    Button("添加第一台设备", action: add).buttonStyle(OrbitProminentButtonStyle())
                 }
                 .padding(.top, 64)
             } else {
-                let columnCount = (usesDeviceRows || typeSize.isAccessibilitySize) ? 1 : 2
-                let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: columnCount)
-                LazyVGrid(columns: columns, spacing: usesDeviceRows ? 10 : 14) {
-                    ForEach(store.devices) { core in
-                        deviceCard(core)
-                    }
-                }.padding(.horizontal, pane.isSidebar ? 14 : 20).padding(.vertical, 8)
+                deviceGrid
+                    .padding(.horizontal, pane.isSidebar ? 14 : 20).padding(.vertical, 8)
                 recentSections
             }
         }
         .background {
             if pane.isSidebar { OrbitDevicePane.background } else { Self.pageBackground }
         }
-        .task(id: isVisible ? store.devices.map(\.id) : nil) {
+        .task(id: isVisible ? Set(store.devices.map(\.id)) : nil) {
             if isVisible { await libraries.load(store.devices) }
         }
         .refreshable {
@@ -125,8 +121,71 @@ struct DevicesView: View {
         } message: { device in Text(device.name) }
     }
 
+    @ViewBuilder private var deviceGrid: some View {
+        let count = (usesDeviceRows || typeSize.isAccessibilitySize) ? 1 : 2
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: count)
+        let spacing: CGFloat = usesDeviceRows ? 10 : 14
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            LazyVGrid(columns: columns, spacing: spacing) {
+                ForEach(store.devices) { core in
+                    deviceCard(core)
+                }
+                .reorderable()
+            }
+            .reorderContainer(for: Connection.self, isEnabled: store.devices.count > 1) { change in
+                switch change.destination.position {
+                case .before(let id): moveDevices(change.sources, to: .before(id))
+                case .end: moveDevices(change.sources, to: .end)
+                }
+            }
+        } else {
+            legacyDeviceGrid(columns: columns, spacing: spacing)
+        }
+        #else
+        legacyDeviceGrid(columns: columns, spacing: spacing)
+        #endif
+    }
+
+    // Keep drop targets stationary while the preview moves across the grid.
+    private func legacyDeviceGrid(columns: [GridItem], spacing: CGFloat) -> some View {
+        LazyVGrid(columns: columns, spacing: 0) {
+            ForEach(store.devices) { core in
+                if store.devices.count > 1 {
+                    deviceCard(core)
+                        .draggable(DeviceCardDrag(deviceID: core.id))
+                        .modifier(DeviceCardDropTarget(shape: cardShape, spacing: spacing, isVisible: isVisible) { source in
+                            moveDevices([source], to: .slot(core.id))
+                        })
+                } else {
+                    deviceCard(core).padding(.vertical, spacing / 2)
+                }
+            }
+        }
+        .padding(.vertical, -spacing / 2)
+    }
+
+    @discardableResult
+    private func moveDevices(_ sources: [UUID], to destination: DeviceCardDestination) -> Bool {
+        guard isVisible else { return false }
+        let current = store.devices.map(\.id)
+        let next = destination.moving(sources, in: current)
+        guard next != current else { return false }
+        do {
+            try store.workspace.reorder(next, store: store)
+            return true
+        } catch {
+            store.notice = error.localizedDescription
+            return false
+        }
+    }
+
+    private var cardShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: compactRow ? 16 : 22, style: .continuous)
+    }
+
     private func deviceCard(_ core: Connection) -> some View {
-        let shape = RoundedRectangle(cornerRadius: compactRow ? 16 : 22, style: .continuous)
+        let shape = cardShape
         return Group {
             if compactRow {
                 HStack(alignment: .center, spacing: 10) {
@@ -151,6 +210,7 @@ struct DevicesView: View {
         }
         .overlay { shape.strokeBorder(.primary.opacity(0.10), lineWidth: 0.75) }
         .contentShape(shape)
+        .contentShape([.contextMenuPreview, .dragPreview], shape)
         .contextMenu {
             Button("重命名", systemImage: "pencil") {
                 nameDraft = core.name
@@ -344,5 +404,63 @@ private struct RecentSection: View {
                 }
             }
         }
+    }
+}
+
+enum DeviceCardDestination {
+    case before(UUID), end, slot(UUID)
+
+    // Resolve IDs at drop time so a workspace refresh cannot invalidate saved indices.
+    func moving(_ sources: [UUID], in ids: [UUID]) -> [UUID] {
+        let moving = Set(sources)
+        let offsets = IndexSet(ids.indices.filter { moving.contains(ids[$0]) })
+        guard !offsets.isEmpty, offsets.count == sources.count else { return ids }
+        let destination: Int
+        switch self {
+        case .before(let id):
+            guard let index = ids.firstIndex(of: id) else { return ids }
+            destination = index
+        case .end:
+            destination = ids.endIndex
+        case .slot(let id):
+            guard offsets.count == 1, let from = offsets.first, let to = ids.firstIndex(of: id) else { return ids }
+            destination = from < to ? to + 1 : to
+        }
+        var result = ids
+        result.move(fromOffsets: offsets, toOffset: destination)
+        return result
+    }
+}
+
+private struct DeviceCardDrag: Codable, Transferable {
+    let deviceID: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(for: Self.self, contentType: .json).visibility(.ownProcess)
+    }
+}
+
+private struct DeviceCardDropTarget: ViewModifier {
+    let shape: RoundedRectangle
+    let spacing: CGFloat
+    let isVisible: Bool
+    let move: (UUID) -> Bool
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if targeted { shape.strokeBorder(.tint, lineWidth: 2).allowsHitTesting(false) }
+            }
+            .padding(.vertical, spacing / 2)
+            .dropDestination(for: DeviceCardDrag.self) { items, _ in
+                targeted = false
+                guard items.count == 1, let item = items.first else { return false }
+                return move(item.deviceID)
+            } isTargeted: { targeted = $0 }
+            .onChange(of: isVisible) { _, visible in
+                if !visible { targeted = false }
+            }
+            .onDisappear { targeted = false }
     }
 }
