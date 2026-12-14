@@ -93,7 +93,7 @@ fn visit_files(
     }
     if let Some(items) = value.get_mut("outgoing").and_then(Value::as_array_mut) {
         for item in items {
-            for file in item["files"].as_array_mut().ok_or(ERROR)? {
+            for file in item.get_mut("files").and_then(Value::as_array_mut).ok_or(ERROR)? {
                 visit(file)?;
             }
         }
@@ -144,8 +144,17 @@ fn write_draft(
             let Value::String(bytes) = raw else {
                 return Err(ERROR);
             };
-            let id = format!("{:x}", Sha256::digest(bytes.as_bytes()));
-            write_entry(k, &dir.join(&id), &format!("blob:{aad}:{id}"), bytes)?;
+            // Scope the digest so identical files in unrelated drafts don't
+            // leave identical names. Authentication also binds it to this draft.
+            let hash = Sha256::new()
+                .chain_update(aad.as_bytes())
+                .chain_update([0])
+                .chain_update(bytes.as_bytes())
+                .finalize();
+            let id = format!("{hash:x}");
+            if !ids.contains(&id) {
+                write_entry(k, &dir.join(&id), &format!("blob:{aad}:{id}"), bytes)?;
+            }
             file["blob"] = Value::String(id.clone());
             changed = true;
             id
@@ -172,7 +181,8 @@ fn write_draft(
     )?;
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            if !ids.iter().any(|id| entry.file_name() == id.as_str()) {
+            let name = entry.file_name();
+            if !ids.iter().any(|id| name.to_str() == Some(id.as_str())) {
                 let _ = fs::remove_file(entry.path());
             }
         }

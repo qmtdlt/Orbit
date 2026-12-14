@@ -21,11 +21,11 @@ type cachedBatch struct {
 }
 
 type batchLoad struct {
-	done  chan struct{}
+	done   chan struct{}
 	cancel context.CancelFunc
-	batch Batch
-	err   error
-	retry bool
+	batch  Batch
+	err    error
+	retry  bool
 }
 
 type Agents struct {

@@ -45,6 +45,14 @@ struct Writer: Decodable {
     var deliveringMessageId: String?
     var serialDelivery: Bool?
     var receipts: [String: String]?
+    var outboxVersion: String?
+
+    mutating func reuseOutbox(from previous: Writer) {
+        guard let version = previous.outboxVersion, version == outboxVersion,
+              let lease = previous.lease, lease == self.lease else { return }
+        outbox = previous.outbox
+        receipts = previous.receipts
+    }
 
     func allowsSubmission(chatDelivery: Bool) -> Bool {
         state == "available" || (lease != nil && (state == "ready" || (chatDelivery && state == "busy")))
@@ -73,7 +81,7 @@ struct Writer: Decodable {
         return settings
     }
 }
-struct Batch: Decodable { let reset: Bool; let cursor: String; let changes: [Message]; let writer: Writer }
+struct Batch: Decodable { let reset: Bool; let cursor: String; let changes: [Message]; var writer: Writer }
 struct Option: Decodable, Identifiable {
     var id: String { configId }
     let configId, currentValue: String
@@ -548,7 +556,19 @@ private struct OutgoingMessage {
             historyPass += 1
             let pass = historyPass
             do {
-                let batch: Batch = try await core.request(base + "updates", ["cursor": cursor])
+                // Only echo a version advertised by this writer. Use the
+                // original snapshot if a local queue edit races the response.
+                let previous = writer
+                var fields = ["cursor": cursor]
+                fields["outboxVersion"] = previous.outboxVersion
+                var batch: Batch
+                do {
+                    batch = try await core.request(base + "updates", fields)
+                } catch let failure as OrbitFailure where failure.status == 400 && previous.outboxVersion != nil {
+                    // A downgraded Core rejects unknown fields.
+                    batch = try await core.request(base + "updates", ["cursor": cursor])
+                }
+                batch.writer.reuseOutbox(from: previous)
                 if !batch.changes.isEmpty { await layouts.prepare(batch.changes) }
                 guard !Task.isCancelled, core.isPaired else { return }
                 // Older hosts do not return delivery IDs. Only match new history rows
@@ -1071,6 +1091,7 @@ private struct OutgoingMessage {
             let accepted: Bool = try await core.request(base + "outbox", ["lease": lease, "id": id, "action": operation.command])
             guard accepted else { throw OrbitFailure(message: "电脑未确认队列操作。") }
             writeGeneration += 1
+            writer.outboxVersion = nil
             switch operation {
             case .edit, .remove:
                 writer.outbox?.removeAll { $0.id == id }
@@ -1234,6 +1255,7 @@ private struct OutgoingMessage {
                     queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
                 }
                 if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
+                    writer.outboxVersion = nil
                     writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false, settings: item.settings)]
                 }
             }

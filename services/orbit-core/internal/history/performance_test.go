@@ -182,3 +182,23 @@ func BenchmarkUnchangedAntigravityBatch(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkTranscriptChunks(b *testing.B) {
+	frame := []byte(`{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"` +
+		strings.Repeat("x", 1024) + `"}}}`)
+	for _, chunks := range []int{512, 1024, 2048} {
+		b.Run(fmt.Sprintf("%dKiB", chunks), func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(chunks * 1024))
+			for b.Loop() {
+				tr := transcript{positions: map[string]int{}}
+				for range chunks {
+					tr.observe("s", "session/update", frame)
+				}
+				if tr.err != nil || len(tr.messages) != 1 || len(tr.messages[0].Text) != chunks*1024 {
+					b.Fatal("unexpected transcript", tr.err)
+				}
+			}
+		})
+	}
+}
