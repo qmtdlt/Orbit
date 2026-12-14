@@ -11,8 +11,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.IOException
@@ -146,13 +144,12 @@ private suspend fun probeConnections(context: Context, host: PairedHost, report:
     }
 }
 
-@Composable internal fun DiagnosticRows(report: ConnectionReport, canCopy: Boolean = true) {
-    val clipboard = LocalClipboardManager.current
+@Composable internal fun DiagnosticRows(report: ConnectionReport, clipboard: SharedClipboard, canCopy: Boolean = true) {
     var copied by remember(report, report.details) { mutableStateOf(false) }
     Text(report.details, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
     if (!canCopy) return
     FormRow(if (copied) "已复制，可粘贴到对话" else "复制诊断和提示词", icon = Icons.Rounded.ContentCopy, color = Blue, click = {
-        clipboard.setText(AnnotatedString(report.prompt()))
+        clipboard.copyText(report.prompt())
         copied = true
     })
 }
@@ -173,5 +170,5 @@ private suspend fun probeConnections(context: Context, host: PairedHost, report:
             }
         }
     }) { if (running) Spinner() }
-    report?.let { DiagnosticRows(it, canCopy = !running) }
+    report?.let { DiagnosticRows(it, core.store.clipboard, canCopy = !running) }
 }

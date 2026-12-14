@@ -13,6 +13,7 @@ mod system;
 mod system;
 
 use image::{DynamicImage, ImageFormat, ImageReader};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::Cursor,
@@ -22,7 +23,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_SIZE: u64 = 1 << 30;
@@ -40,6 +41,38 @@ enum Content {
     #[cfg(windows)]
     Dib(Vec<u8>),
     Paths(Vec<PathBuf>),
+}
+
+// Clipboard managers can re-announce one copy under several sequence numbers.
+// Keep only the last digest. A file at the same path may already have changed.
+#[derive(Clone, Copy, Default)]
+struct RecentCopy(Option<([u8; 32], Instant)>);
+
+impl RecentCopy {
+    fn duplicate(&mut self, raw: &Result<Content>, now: Instant) -> bool {
+        let (tag, bytes): (u8, &[u8]) = match raw {
+            Ok(Content::Text(value)) => (0, value.as_bytes()),
+            Ok(Content::Image(bytes)) => (1, bytes),
+            #[cfg(windows)]
+            Ok(Content::Dib(bytes)) => (2, bytes),
+            _ => {
+                self.0 = None;
+                return false;
+            }
+        };
+        let hash: [u8; 32] = Sha256::new()
+            .chain_update([tag])
+            .chain_update(bytes)
+            .finalize()
+            .into();
+        if self.0.is_some_and(|(last, at)| {
+            last == hash && now.duration_since(at) < Duration::from_secs(1)
+        }) {
+            return true;
+        }
+        self.0 = Some((hash, now));
+        false
+    }
 }
 
 enum Body {
@@ -171,7 +204,10 @@ fn image_source(bytes: Vec<u8>, dib: bool) -> Result<Source> {
 // the same system copy again with a later timestamp.
 pub struct Capture {
     clipboard: Option<(Arc<system::Watcher>, u64)>,
-    paths: Vec<PathBuf>,
+    pub observed_at: Option<u64>,
+    // Automatic captures reuse the exact bytes checked for duplicates.
+    // The manual clipboard command defers its read to the blocking worker.
+    sample: Option<Result<Content>>,
 }
 
 impl Capture {
@@ -182,19 +218,16 @@ impl Capture {
     }
 
     pub fn own_copy(&self) -> bool {
-        self.clipboard.is_some() && system::own_copy()
+        self.sample.is_none() && system::own_copy()
     }
 
-    pub fn prepare(&self, superseded: impl Fn() -> bool) -> Result<Source> {
+    pub fn prepare(&mut self, superseded: impl Fn() -> bool) -> Result<Source> {
+        let sample = self.sample.take();
         let stale = || superseded() || self.stale();
         if stale() {
             return Err("剪贴板已更新，请重新确认".into());
         }
-        let raw = if self.clipboard.is_some() {
-            system::read()?
-        } else {
-            Content::Paths(self.paths.clone())
-        };
+        let raw = sample.unwrap_or_else(|| system::read(false))?;
         if stale() {
             return Err("剪贴板已更新，请重新确认".into());
         }
@@ -229,7 +262,8 @@ impl Monitor {
         let seq = self.discard_pending();
         Capture {
             clipboard: Some((self.watcher.clone(), seq)),
-            paths: Vec::new(),
+            observed_at: None,
+            sample: None,
         }
     }
 }
@@ -240,7 +274,10 @@ impl Drop for Monitor {
     }
 }
 
-pub fn start_monitor(on_change: impl Fn(Capture) + Send + Sync + 'static) -> Result<Monitor> {
+pub fn start_monitor(
+    should_read: impl Fn(u64) -> bool + Send + 'static,
+    on_change: impl Fn(Capture) -> bool + Send + 'static,
+) -> Result<Monitor> {
     let watcher = Arc::new(system::Watcher::new()?);
     // Establish the baseline synchronously, without reading the current item.
     let seen = Arc::new(AtomicU64::new(watcher.sequence()));
@@ -253,11 +290,20 @@ pub fn start_monitor(on_change: impl Fn(Capture) + Send + Sync + 'static) -> Res
     thread::Builder::new()
         .name("orbit-clipboard".into())
         .spawn(move || {
+            let mut recent = RecentCopy::default();
             while !stop.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(400));
+                thread::sleep(Duration::from_millis(240));
                 let previous = seen.load(Ordering::Acquire);
                 let next = watcher.sequence();
-                if next == previous
+                if next == previous || stop.load(Ordering::Acquire) || (cfg!(windows) && next == 0)
+                {
+                    continue;
+                }
+                // Wait for the writer to finish advertising all formats. A manual
+                // command during this interval consumes the pending sequence.
+                let observed_at = crate::clipboard::now();
+                thread::sleep(Duration::from_millis(160));
+                if watcher.sequence() != next
                     || stop.load(Ordering::Acquire)
                     || seen
                         .compare_exchange(previous, next, Ordering::AcqRel, Ordering::Acquire)
@@ -265,10 +311,33 @@ pub fn start_monitor(on_change: impl Fn(Capture) + Send + Sync + 'static) -> Res
                 {
                     continue;
                 }
-                on_change(Capture {
+                // Don't read the payload when a newer offer has already won.
+                // On Windows a zero baseline means the sequence was unavailable.
+                if (cfg!(windows) && previous == 0) || !should_read(observed_at) {
+                    continue;
+                }
+                let sample = system::read(true);
+                if watcher.sequence() != next || stop.load(Ordering::Acquire) {
+                    continue;
+                }
+                if matches!(&sample, Ok(Content::Own)) {
+                    recent = RecentCopy::default();
+                    continue;
+                }
+                let mut candidate = recent;
+                if candidate.duplicate(&sample, Instant::now()) {
+                    continue;
+                }
+                if on_change(Capture {
                     clipboard: Some((watcher.clone(), next)),
-                    paths: Vec::new(),
-                });
+                    observed_at: Some(observed_at),
+                    sample: Some(sample),
+                }) {
+                    // A superseded read must not suppress the next real copy.
+                    recent = candidate;
+                } else {
+                    recent = RecentCopy::default();
+                }
             }
         })
         .map_err(|_| "无法启动系统剪贴板同步")?;
@@ -300,7 +369,8 @@ pub fn pick_file() -> Result<Option<Capture>> {
         .pick_files();
     Ok(picked.map(|paths| Capture {
         clipboard: None,
-        paths,
+        observed_at: None,
+        sample: Some(Ok(Content::Paths(paths))),
     }))
 }
 
@@ -332,4 +402,25 @@ pub fn save_file(name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Res
             .map_err(|_| "无法保存文件，目标可能已存在")?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_brief_repeats_but_allow_recopy_and_format_changes() {
+        let mut recent = RecentCopy::default();
+        let start = Instant::now();
+        let text = Ok(Content::Text("abc".into()));
+        assert!(!recent.duplicate(&text, start));
+        assert!(recent.duplicate(&text, start + Duration::from_millis(800)));
+        let later = start + Duration::from_secs(1);
+        assert!(!recent.duplicate(&text, later));
+        assert!(!recent.duplicate(&Ok(Content::Image(b"abc".to_vec())), later));
+        assert!(!recent.duplicate(&text, later));
+        let files = Ok(Content::Paths(vec![PathBuf::from("abc")]));
+        assert!(!recent.duplicate(&files, later));
+        assert!(!recent.duplicate(&files, later));
+    }
 }

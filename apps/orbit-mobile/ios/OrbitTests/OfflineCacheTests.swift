@@ -149,6 +149,31 @@ final class OfflineCacheTests: XCTestCase {
         XCTAssertEqual(unchanged?.pictures.count, 1)
     }
 
+    func testVideoDraftRetainsOriginalOutsideJSON() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("pending")
+        let original = root.appendingPathComponent("录屏.MOV")
+        let bytes = Data(repeating: 127, count: DraftVideo.chunkSize + 17)
+        try bytes.write(to: original)
+        let file = try DraftVideo.importMovie(original)
+        let prompt = PendingPrompt(requestId: "video-1", text: "查看录屏", mode: "queue", files: [file])
+        let upload = try await prompt.prepare(savingTo: target)
+        let files = try XCTUnwrap(upload.body.fields(lease: "lease", mode: "queue")["files"] as? [[String: Any]])
+        XCTAssertNil(files.first?["data"])
+        let metadata = try XCTUnwrap(files.first?["video"] as? [String: Any])
+        XCTAssertEqual(metadata["size"] as? Int, bytes.count)
+        XCTAssertEqual(metadata["id"] as? String, file.video?.id)
+        XCTAssertLessThan(try Data(contentsOf: target.appendingPathComponent("prompt.json")).count, 1024)
+        let recovered = await PendingPrompt.read(target)
+        try FileManager.default.removeItem(at: target)
+        let source = try XCTUnwrap(recovered?.files?.first?.video?.source)
+        let tail = try await source.read(offset: DraftVideo.chunkSize, count: 17)
+        XCTAssertEqual(tail, Data(bytes.suffix(17)))
+        XCTAssertEqual(try Data(contentsOf: source.url), bytes)
+    }
+
     func testPartialHistoryNeedsReplayAndNewPairingCannotReadOldMessages() async {
         let origin = URL(string: "https://orbit.example")!
         let old = OfflineCache(PairedHost(credentials: Credentials(origin: origin, ticket: UUID().uuidString)))

@@ -34,6 +34,10 @@ type frame struct {
 }
 
 type Client struct {
+	// Negotiated once, before the writer is published.
+	CanFork     bool
+	GoalActions []string
+	listener    *v1Listener
 	permissions permissions
 	cmd         *exec.Cmd
 	in          io.WriteCloser
@@ -83,6 +87,82 @@ func Start(ctx context.Context, argv []string) (*Client, error) {
 
 func (c *Client) Done() <-chan struct{} { return c.done }
 
+type v1Listener struct {
+	incoming chan frame
+	applied  chan struct{}
+	mu       sync.Mutex
+	notify   func(string, json.RawMessage)
+	sending  bool
+	queued   []frame
+	size     int
+}
+
+// A retained ACP v1 writer can receive available_commands_update after
+// session/new. At most one method at a time awaits a response.
+func (c *Client) StartListening(notify func(string, json.RawMessage)) {
+	l := &v1Listener{incoming: make(chan frame, 1), applied: make(chan struct{}, 1), notify: notify}
+	c.listener = l
+	go func() {
+		defer close(l.incoming)
+		defer c.in.Close()
+		for {
+			f, err := c.nextResponse(func(method string, p json.RawMessage) {
+				l.mu.Lock()
+				defer l.mu.Unlock()
+				// Keep draining stdout during large writes. Defer callbacks
+				// until the on-sent hook publishes the local prompt row.
+				if l.sending {
+					l.size += len(method) + len(p) + 128
+					if l.size > 32<<20 {
+						c.out.Close()
+						return
+					}
+					l.queued = append(l.queued, frame{Method: method, Params: p})
+					return
+				}
+				notify(method, p)
+			})
+			if err != nil {
+				return
+			}
+			// Publish even if the adapter has exited. Commit the result
+			// before processing later mode or transcript notifications.
+			l.incoming <- f
+			select {
+			case <-l.applied:
+			case <-c.done:
+				return
+			}
+		}
+	}()
+}
+
+func (c *Client) callListening(method string, params, result any, sent func()) (func(), error) {
+	l := c.listener
+	c.next++
+	l.mu.Lock()
+	l.sending = sent != nil
+	l.mu.Unlock()
+	err := c.request(method, params)
+	l.mu.Lock()
+	if err == nil && sent != nil {
+		sent()
+	}
+	for _, event := range l.queued {
+		l.notify(event.Method, event.Params)
+	}
+	l.sending, l.queued, l.size = false, nil, 0
+	l.mu.Unlock()
+	if err != nil {
+		return func() {}, err
+	}
+	f, ok := <-l.incoming
+	if !ok {
+		return func() {}, ProtocolError("writer disconnected")
+	}
+	return func() { l.applied <- struct{}{} }, c.decode(f, result)
+}
+
 func (c *Client) Close() {
 	c.stopClose()
 	c.in.Close()
@@ -98,23 +178,31 @@ func (c *Client) Close() {
 // Call consumes notifications before the response, including session history replay.
 // Server-supplied text, error data and stderr can contain private conversation content.
 func (c *Client) Call(method string, params any, result any, notify func(string, json.RawMessage)) error {
-	return c.CallWithSent(method, params, result, notify, nil)
+	applied, err := c.CallWithSent(method, params, result, notify, nil)
+	applied()
+	return err
 }
 
-// Publish a cancellable v1 turn only after its request is on the pipe.
-func (c *Client) CallWithSent(method string, params any, result any, notify func(string, json.RawMessage), sent func()) error {
+// Publish a cancellable v1 turn only after its request is on the pipe. The
+// caller must invoke the returned function after applying the result.
+func (c *Client) CallWithSent(method string, params any, result any, notify func(string, json.RawMessage), sent func()) (func(), error) {
+	// A retained v1 writer also receives announcements while idle. Keep
+	// notifications behind the on-sent callback until its turn is visible.
+	if c.listener != nil {
+		return c.callListening(method, params, result, sent)
+	}
 	c.next++
 	if err := c.request(method, params); err != nil {
-		return err
+		return func() {}, err
 	}
 	if sent != nil {
 		sent()
 	}
 	f, err := c.nextResponse(notify)
 	if err != nil {
-		return err
+		return func() {}, err
 	}
-	return c.decode(f, result)
+	return func() {}, c.decode(f, result)
 }
 
 // A notification shares the write lock but never consumes a request ID or response.

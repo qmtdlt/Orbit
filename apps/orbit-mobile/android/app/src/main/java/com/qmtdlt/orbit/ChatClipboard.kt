@@ -1,6 +1,7 @@
 package com.qmtdlt.orbit
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.*
@@ -27,37 +28,45 @@ private fun Chat.clipIssue(offer: ClipOffer, editor: TextFieldValue, bytes: Long
     }
 }
 
-private const val clipFreshWindowMs = 5 * 60 * 1000L
 // One automatic reconnect cycle is 5–6 seconds. Keep the existing row in
 // place during that cycle, but never allow a transfer over a missing link.
 private const val clipReconnectGraceMs = 8000L
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable internal fun ChatClipboard(chat: Chat, editor: TextFieldValue, focused: Boolean,
     update: (TextFieldValue) -> Unit, focus: () -> Unit): () -> Unit {
     val store = chat.core.store
     val board = store.clipboard
     var panel by remember(chat) { mutableStateOf(false) }
-    var dismissed by remember(chat) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val offer = board.remote
     val draftIssue = offer?.let { chat.clipIssue(it, editor) }
     val issue = offer?.unavailable(board) ?: draftIssue
-    val eligible = focused && !panel && !store.backgrounded && chat.pending == null &&
-        !chat.loadingAttachment && chat.editingQueueID == null && !board.loading &&
-        offer != null && offer.id != dismissed && draftIssue == null && offer.size <= clipLimit &&
-        System.currentTimeMillis() - offer.at <= clipFreshWindowMs
+    val eligible = focused && LocalWindowInfo.current.isWindowFocused && !panel && !store.backgrounded &&
+        chat.pending == null && !chat.loadingAttachment && chat.editingQueueID == null && !board.loading &&
+        offer != null && draftIssue == null && offer.size <= clipLimit
     val ready = issue == null && !chat.action
-    var revealed by remember(chat, offer) { mutableStateOf(false) }
-    LaunchedEffect(chat, eligible, ready, offer) {
-        if (eligible && !ready && revealed) delay(clipReconnectGraceMs)
-        revealed = eligible && ready
+    var remaining by remember(chat, offer, eligible) { mutableLongStateOf(0L) }
+    LaunchedEffect(chat, offer, eligible, ready) {
+        if (eligible && ready && offer != null && remaining == 0L) {
+            remaining = board.claimSuggestion(offer)
+        } else if (!ready && remaining > 0L) {
+            delay(clipReconnectGraceMs)
+            remaining = 0L
+        }
     }
-    val show = eligible && (ready || revealed)
+    // Link changes must not restart the expiry timer.
+    val show = eligible && remaining > 0L
+    if (show) LaunchedEffect(chat, offer, remaining) {
+        delay(remaining)
+        remaining = 0L
+    }
     val preview = clipPreview(board, offer, show)
     val current by rememberUpdatedState(editor)
     fun insert() {
         if (issue != null || offer == null || !board.available(offer) || board.loading || chat.loadingAttachment ||
             chat.action || chat.pending != null || chat.editingQueueID != null || store.backgrounded) return
+        remaining = 0L
         panel = false
         chat.notice = null
         chat.loadingAttachment = true
@@ -88,7 +97,6 @@ private const val clipReconnectGraceMs = 8000L
                         is DraftImage -> chat.images = chat.images + result
                         is DraftFile -> chat.files = chat.files + result
                     }
-                    dismissed = offer.id
                     focus()
                 } finally { file.delete() }
             } catch (e: Exception) {
@@ -100,7 +108,7 @@ private const val clipReconnectGraceMs = 8000L
 
     if (show && offer != null) {
         ClipSuggestionPill(offer, board.title(offer.source), preview, enabled = ready, reconnecting = issue != null,
-            click = ::insert, dismiss = { dismissed = offer.id })
+            click = ::insert, dismiss = { remaining = 0L })
     }
     if (panel) Sheet({ panel = false }) {
         val busy = chat.action || chat.loadingAttachment || chat.pending != null || chat.editingQueueID != null

@@ -17,6 +17,7 @@ internal const val clipBlock = 262144
 internal const val previewLimit = 96 * 1024
 internal const val clipLimit = 1L shl 30
 internal const val ownCopy = "com.qmtdlt.orbit.sharedClipboard"
+internal const val directCopy = "com.qmtdlt.orbit.directCopy"
 // Keep text well below Binder's shared transaction buffer after UTF-16 conversion.
 internal const val clipboardTextBudget = 400 * 1024
 internal const val clipSensitive = "android.content.extra.IS_SENSITIVE"
@@ -25,6 +26,7 @@ internal const val clipSensitive = "android.content.extra.IS_SENSITIVE"
 // older than another device's copy. Keep the source time for the merge.
 internal fun clipPublishTime(copiedAt: Long?, previous: Long?, now: Long): Long {
     val base = copiedAt?.takeIf { it in 1L..now } ?: now
+    if (copiedAt != null && previous != null && base < previous) return base
     return maxOf(base, (previous ?: 0L) + 1).coerceAtMost(now + 300000L)
 }
 
@@ -87,7 +89,10 @@ internal class ClipContent private constructor(val kind: String, val name: Strin
                 clip.description.extras?.getBoolean(ownCopy) == true) return null
             val item = clip.getItemAt(0)
             item.uri?.let { return fromUri(app, it) }
-            val text = item.text?.toString()?.takeIf { it.isNotEmpty() && !credential(it) } ?: return null
+            return item.text?.toString()?.let { fromText(it) }
+        }
+        fun fromText(text: String): ClipContent? {
+            if (text.isEmpty() || credential(text)) return null
             return ClipContent("text", "", text.encodeToByteArray().size.toLong(), text = text)
         }
         fun fromUri(app: Context, uri: Uri, asFile: Boolean = false): ClipContent {

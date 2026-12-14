@@ -3,6 +3,7 @@
 package com.qmtdlt.orbit
 
 import android.content.Intent
+import android.os.SystemClock
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -19,11 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.*
 import java.text.DateFormat
 import java.util.Date
@@ -125,9 +124,17 @@ private suspend fun jumpToEnd(state: LazyListState) {
                            preview: (ProjectHTML) -> Unit, dismissKeyboard: () -> Unit) {
     val autoRead = chat.core.store.autoRead
     var narration by remember { mutableStateOf(ReplyNarration()) }
-    var expanded by remember(chat.live?.turn) { mutableStateOf<String?>(null) }
     val messages = chat.messages
-    val progress = chat.transcriptProgress(messages)
+    val progress = chat.progress
+    val deadline = chat.progressDeadline
+    LaunchedEffect(chat, deadline) {
+        if (deadline == null) return@LaunchedEffect
+        delay(deadline - SystemClock.elapsedRealtime())
+        chat.refreshProgress(deadline)
+    }
+    val turn = chat.live?.let { it.turn ?: it.promptMessageId }
+    // The result starts folded even when the user was inspecting the same turn's live steps.
+    var expanded by remember(turn, progress?.live, progress?.hasDetails) { mutableStateOf(false) }
     val pages = TranscriptPages(messages.size)
     val state = rememberLazyListState(initialFirstVisibleItemIndex = pages.historyCount, initialFirstVisibleItemScrollOffset = 1_000_000)
     fun resetSpeech() {
@@ -148,16 +155,18 @@ private suspend fun jumpToEnd(state: LazyListState) {
         LazyColumn(Modifier.fillMaxSize().testTag("chat-transcript").clickable(onClick = dismissKeyboard), state, contentPadding = PaddingValues(
             start = 21.dp, end = 21.dp, top = 12.dp, bottom = 35.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
             items(pages.historyCount, key = { "page-$it" }) { page ->
-                rows(messages, pages.history(page), progress, chat, active, reader, dictating, expanded, { expanded = it }, preview)
+                rows(messages, pages.history(page), chat, reader, dictating, preview)
             }
             item("tail") {
                 Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
-                    if (!pages.tail.isEmpty()) rows(messages, pages.tail, progress, chat, active, reader, dictating, expanded, { expanded = it }, preview)
-                    progress.trailing?.let { progressRow(it, "trailing", expanded, active) { id -> expanded = id } }
+                    if (!pages.tail.isEmpty()) rows(messages, pages.tail, chat, reader, dictating, preview)
+                    if (progress != null) key(turn) {
+                        ChatProgressView(progress, expanded, active, chat.agent) { expanded = it }
+                    }
                 }
             }
         }
-        FollowChatEdge(state, expanded != null, dismissKeyboard)
+        FollowChatEdge(state, expanded, dismissKeyboard)
     }
     reader.error?.let { Alert("无法朗读", it, { reader.error = null }) }
 }
@@ -168,10 +177,9 @@ private suspend fun jumpToEnd(state: LazyListState) {
         ConversationImage(chat.core, chat.base + "images/" + image, local = local, user = message.role == "user")
     }
 }
-@Composable private fun rows(messages: List<Message>, range: IntRange, progress: TranscriptProgress, chat: Chat,
-                             active: Boolean, reader: ReplyReader, dictating: Boolean, expanded: String?,
-                             expand: (String?) -> Unit, preview: (ProjectHTML) -> Unit) {
-    val clipboard = LocalClipboardManager.current
+@Composable private fun rows(messages: List<Message>, range: IntRange, chat: Chat, reader: ReplyReader,
+                             dictating: Boolean, preview: (ProjectHTML) -> Unit) {
+    val clipboard = chat.core.store.clipboard
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
         for (i in range) {
             val message = messages[i]
@@ -193,13 +201,12 @@ private suspend fun jumpToEnd(state: LazyListState) {
                                     .combinedClickable(onLongClick = { menu = true }, onClick = {})
                                     .padding(horizontal = 15.dp, vertical = 10.dp), fontSize = 17.sp, lineHeight = 23.sp)
                                 DropdownMenu(menu, { menu = false }) {
-                                    DropdownMenuItem({ Text("复制") }, { clipboard.setText(AnnotatedString(message.text)); menu = false })
+                                    DropdownMenuItem({ Text("复制") }, { clipboard.copyText(message.text); menu = false })
                                 }
                             }
                         }
                     }
                 } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    progress.beforeReply[message.id]?.let { progressRow(it, "before/" + message.id, expanded, active, expand) }
                     messageImages(chat, message)
                     if (message.text.isNotEmpty()) AnswerText(message, chat, preview)
                     if (message.canReadAloud) ReplyActions(message, chat.finishedAt[message.id], reader, chat.core, dictating)
@@ -209,14 +216,14 @@ private suspend fun jumpToEnd(state: LazyListState) {
     }
 }
 @Composable private fun ReplyActions(message: Message, finished: Long?, reader: ReplyReader, core: Connection, dictating: Boolean) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = core.store.clipboard
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val reading = reader.active == message.id
     LaunchedEffect(copied) { if (copied) { delay(2000); copied = false } }
     Row(verticalAlignment = Alignment.CenterVertically) {
         ActionIcon(if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制回复", color = Muted, size = 17) {
-            clipboard.setText(AnnotatedString(message.text)); copied = true
+            clipboard.copyText(message.text); copied = true
         }
         ActionIcon(if (reading) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp, if (reading) "停止朗读" else "朗读回复", !dictating, Muted, 18) {
             reader.toggle(message.id, message.text, core)

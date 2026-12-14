@@ -81,13 +81,6 @@ struct ClipItem: Identifiable, Equatable {
         guard let current else { return true }
         return id != current.id && (at > current.at || (at == current.at && id > current.id))
     }
-
-    func mayMirrorPasteboard(from device: WorkspaceDeviceKind?, now: Int64) -> Bool {
-        // Other platforms and old offers replayed at reconnect cannot explain
-        // a newly changed Apple Universal Clipboard.
-        guard kind != .clear, at >= now - 3_000 else { return false }
-        return device == .mac || device == .iphone || device == .ipad
-    }
 }
 
 // Snapshots and downloads are private, short-lived files. A file provider's
@@ -215,10 +208,6 @@ private struct ClipSnapshot {
     @ObservationIgnored private var transport: ClipTransport?
     @ObservationIgnored private var activeRoutes = [String: ClipPeer]()
     @ObservationIgnored private var foreground = false
-    @ObservationIgnored private var pasteCount: Int?
-    @ObservationIgnored private var pendingPaste: (count: Int, observedAt: Int64, ready: ContinuousClock.Instant)?
-    @ObservationIgnored private var skipPasteUntil = ContinuousClock.now
-    @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var capture: Task<Void, Never>?
     @ObservationIgnored private var content: ClipFile?
     @ObservationIgnored private var waiting = [String: Pending]()
@@ -226,6 +215,28 @@ private struct ClipSnapshot {
     @ObservationIgnored private var previewID: String?
     private var preferenceKey: String { "orbit.clip.v1." + root + "." + localKey }
     private static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    // Keep only IDs and deadlines across chats and app restarts. Replaying an
+    // offer on reconnect must not extend its original suggestion window.
+    private static let suggestionKey = "orbit.clipboard.suggestions"
+    private static let suggestionWindow: Int64 = 30_000
+    private var suggested: [String: Int64] = UserDefaults.standard.dictionary(
+        forKey: SharedClipboard.suggestionKey
+    ) as? [String: Int64] ?? [:]
+
+    func canSuggest(_ item: ClipItem, alreadyVisible: Bool) -> Bool {
+        (alreadyVisible || suggested[item.id] == nil) && item.at + Self.suggestionWindow > Self.now
+    }
+
+    @discardableResult func claimSuggestion(_ item: ClipItem) -> Int64 {
+        let now = Self.now
+        let expires = item.at + Self.suggestionWindow
+        guard suggested[item.id] == nil, expires > now else { return 0 }
+        suggested = suggested.filter { $0.value > now }
+        suggested[item.id] = expires
+        UserDefaults.standard.set(suggested, forKey: Self.suggestionKey)
+        return min(Self.suggestionWindow, expires - now)
+    }
 
     func configure(_ roster: SpaceRoster, signing: Curve25519.Signing.PrivateKey) {
         let key = signing.publicKey.rawRepresentation.base64EncodedString()
@@ -290,8 +301,6 @@ private struct ClipSnapshot {
 
     func networkChanged() {
         guard foreground, !activeRoutes.isEmpty, let signing else { return }
-        // Keep observing and preparing the current local item across a
-        // network change. Its changeCount has already been consumed.
         stopNetwork()
         startNetwork(signing)
     }
@@ -305,8 +314,6 @@ private struct ClipSnapshot {
     private func refresh() {
         let routes = selected.filter { $0.value.needsConfirmation != true }
         if !enabled {
-            pasteCount = nil
-            skipPasteUntil = .now
             replace(nil)
         } else if let latest, latest.source != localKey && routes[latest.source] == nil {
             replace(nil)
@@ -317,18 +324,9 @@ private struct ClipSnapshot {
         guard foreground, let signing, !routes.isEmpty, transport == nil else { return }
         activeRoutes = routes
         startNetwork(signing)
-        if pasteCount == nil { pasteCount = UIPasteboard.general.changeCount }
-        watcher = Task { [weak self] in
-            while !Task.isCancelled {
-                self?.checkPasteboard()
-                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
-            }
-        }
     }
 
     private func stop() {
-        watcher?.cancel()
-        pendingPaste = nil
         capture?.cancel()
         if capturing && latest?.source == localKey { replace(nil) }
         capturing = false
@@ -349,50 +347,12 @@ private struct ClipSnapshot {
         cancelRequests()
     }
 
-    private func checkPasteboard() {
-        guard UIApplication.shared.applicationState == .active,
-              let previous = pasteCount else { return }
-        let count = UIPasteboard.general.changeCount
-        guard count != previous else { return }
-
-        // Universal Clipboard and an Orbit offer can arrive in either order.
-        // Only inspect the change count until the offer has had time to arrive.
-        let now = ContinuousClock.now
-        if now < skipPasteUntil {
-            skipPasteUntil = now
-            pasteCount = count
-            pendingPaste = nil
-            return
-        }
-        guard let pendingPaste, pendingPaste.count == count else {
-            let observedAt = max(Self.now, (latest?.at ?? 0) + 1)
-            self.pendingPaste = (count, observedAt, now.advanced(by: .milliseconds(1500)))
-            return
-        }
-        guard now >= pendingPaste.ready else { return }
-        // Don't give a delayed read a newer timestamp than a copy that won
-        // while waiting for a possible Universal Clipboard notification.
-        if let latest, latest.at > pendingPaste.observedAt {
-            pasteCount = count
-            self.pendingPaste = nil
-            return
-        }
-        publishPasteboard()
-    }
-
-    private func consumePasteboardChange() {
-        pendingPaste = nil
-        skipPasteUntil = .now
-        pasteCount = enabled ? UIPasteboard.general.changeCount : nil
-    }
-
-    func publishPasteboard() {
+    // Only consume the providers delivered by the system paste control.
+    // The general pasteboard may already contain a different item.
+    func publishPaste(_ providers: [NSItemProvider]) {
         guard transport != nil else { notice = "请先开启有效的共享设备。"; return }
-        let board = UIPasteboard.general
-        consumePasteboardChange()
-        guard board.numberOfItems == 1, let provider = board.itemProviders.first else {
-            invalidateLocalCopy()
-            notice = board.numberOfItems > 1 ? "一次只能共享一个项目。" : "未读取到内容，请允许粘贴或选择文件。"
+        guard providers.count == 1, let provider = providers.first else {
+            notice = providers.isEmpty ? "未收到可共享的内容。" : "一次只能共享一个项目。"
             return
         }
         let types = provider.registeredTypeIdentifiers
@@ -408,23 +368,38 @@ private struct ClipSnapshot {
                 guard let value = UTType($0) else { return false }
                 return value.conforms(to: .data) && !value.conforms(to: .url) && !value.conforms(to: .text)
             }) else {
-                invalidateLocalCopy()
-                notice = "无法读取文件，请点“选择文件共享”。"
+                notice = "无法读取文件，请点“选择文件”。"
                 return
             }
             importProvider(provider, type: type, name: provider.suggestedName, image: false)
-        } else if let text = board.string ?? board.url?.absoluteString {
-            publishText(text)
+        } else if provider.canLoadObject(ofClass: NSString.self) || provider.canLoadObject(ofClass: NSURL.self) {
+            publish {
+                let text = try await Self.pastedText(from: provider)
+                return try await Task.detached { try ClipSnapshot.text(text) }.value
+            }
         } else if let type = types.first(where: { UTType($0)?.conforms(to: .data) == true }) {
             importProvider(provider, type: type, name: provider.suggestedName, image: false)
         } else {
-            invalidateLocalCopy()
-            notice = "无法读取剪贴板，请允许粘贴或选择文件。"
+            notice = "无法读取粘贴内容，请点“选择文件”。"
+        }
+    }
+
+    static func pastedText(from provider: NSItemProvider) async throws -> String {
+        let type: NSItemProviderReading.Type = provider.canLoadObject(ofClass: NSString.self) ? NSString.self : NSURL.self
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadObject(ofClass: type) { value, error in
+                if let text = value as? String {
+                    continuation.resume(returning: text)
+                } else if let url = value as? URL, !url.isFileURL {
+                    continuation.resume(returning: url.absoluteString)
+                } else {
+                    continuation.resume(throwing: error ?? OrbitFailure(message: "无法读取文字或链接。"))
+                }
+            }
         }
     }
 
     func publishFile(_ url: URL) {
-        consumePasteboardChange()
         publish { try await Task.detached { try ClipSnapshot.copy(url) }.value }
     }
 
@@ -435,14 +410,7 @@ private struct ClipSnapshot {
         if enabled { options[.localOnly] = true }
         board.setItems([[UTType.utf8PlainText.identifier: value]], options: options)
 
-        // We already have the text. Skip the external pasteboard read and its delay.
-        guard enabled else { return }
-        consumePasteboardChange()
-        guard !privateLink, transport != nil else { return }
-        publishText(value)
-    }
-
-    private func publishText(_ value: String) {
+        guard enabled, !privateLink, transport != nil else { return }
         publish { try await Task.detached { try ClipSnapshot.text(value) }.value }
     }
 
@@ -485,7 +453,6 @@ private struct ClipSnapshot {
     }
 
     func clear() {
-        consumePasteboardChange()
         clearSharedItem()
     }
 
@@ -545,16 +512,6 @@ private struct ClipSnapshot {
             guard kind == .file ? ClipItem.safeName(name) : name.isEmpty || ClipItem.safeName(name) else { return }
             let item = ClipItem(id: id, at: at, source: channel.peer, kind: kind, name: name, size: size)
             if item.newer(than: latest) {
-                let device = members.first { $0.id == channel.peer }?.deviceKind
-                skipPasteUntil = .now
-                if item.mayMirrorPasteboard(from: device, now: Self.now) {
-                    if let pendingPaste {
-                        pasteCount = pendingPaste.count
-                        self.pendingPaste = nil
-                    } else {
-                        skipPasteUntil = .now.advanced(by: .seconds(3))
-                    }
-                }
                 replace(item)
             }
         case "get", "preview":
@@ -676,6 +633,7 @@ private struct ClipSnapshot {
         guard item == current, foreground else { throw CancellationError() }
         if item.source == localKey, let content { return content }
         guard progress == nil else { throw OrbitFailure(message: "正在取用共享内容，请稍候。") }
+        claimSuggestion(item)
         let token = UUID()
         fetchToken = token
         progress = 0
@@ -713,7 +671,6 @@ private struct ClipSnapshot {
             board.setItems([[type as String: data]], options: [.localOnly: true])
         default: return
         }
-        consumePasteboardChange()
     }
 }
 

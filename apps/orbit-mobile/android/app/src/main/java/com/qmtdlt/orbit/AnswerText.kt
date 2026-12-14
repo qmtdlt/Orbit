@@ -16,7 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
@@ -142,7 +141,7 @@ private fun formatted(value: String, linkColor: Color, fill: Color) = buildAnnot
 @Suppress("DEPRECATION")
 @Composable fun AnswerText(message: Message, chat: Chat, preview: (ProjectHTML) -> Unit) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = chat.core.store.clipboard
     val streaming = chat.live?.messageId == message.id && chat.live?.running == true
     val answer = remember(message.id) { RenderedAnswer(message.text, streaming, chat.layouts) }
     var copied by remember { mutableStateOf<Int?>(null) }
@@ -157,7 +156,7 @@ private fun formatted(value: String, linkColor: Color, fill: Color) = buildAnnot
                         Text(part.language.ifEmpty { "代码" }, Modifier.weight(1f), color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                         ActionIcon(if (copied == index) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制代码",
                             color = if (copied == index) Ink else Muted, size = 16) {
-                            clipboard.setText(AnnotatedString(part.value)); copied = index
+                            clipboard.copyText(part.value); copied = index
                         }
                     }
                     SelectionContainer { Text(part.value, Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 10.dp),

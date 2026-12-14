@@ -23,7 +23,11 @@ targets:
   Orbit:
     type: application
     platform: iOS
-    sources: [Orbit]
+    sources:
+      - path: Orbit
+      - path: ../../../packages/orbit-motion/assets/codex-status
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: swift-nio
         product: NIOCore

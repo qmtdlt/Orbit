@@ -49,6 +49,7 @@ class SSHTransport(private val context: android.content.Context, private val pro
                    private val destination: SSHDestination, private val output: suspend (ByteArray) -> Unit,
                    private val receive: (Event) -> Unit) {
     sealed interface Event {
+        data object Connecting : Event
         data class Verify(val fingerprint: String) : Event
         data object Unreachable : Event
         data object Connected : Event
@@ -63,13 +64,19 @@ class SSHTransport(private val context: android.content.Context, private val pro
     @Volatile private var shell: ChannelShell? = null
     @Volatile private var verified = false
     @Volatile private var rejected: Event? = null
-    @Volatile private var columns = 80
-    @Volatile private var rows = 24
+    private data class Size(val columns: Int, val rows: Int)
+    @Volatile private var size = Size(80, 24)
+    private var sentSize = size
     private var deadline: Job? = null
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    private fun notify(event: Event) { main.post { receive(event) } }
+    private fun notify(event: Event) {
+        main.post {
+            if (event != Event.Connected || !stopped.get()) receive(event)
+        }
+    }
     fun start() {
+        notify(Event.Connecting)
         deadline = scope.launch {
             delay(if (lan) 8000 else 20000)
             finish(if (verified) Event.Closed("SSH 登录超时。") else Event.Unreachable)
@@ -158,7 +165,8 @@ class SSHTransport(private val context: android.content.Context, private val pro
     }
     private fun requestTerminal(channel: ChannelShell) = with(channel) {
         setPty(true)
-        setPtyType("xterm-256color", columns, rows, 0, 0)
+        sentSize = size
+        setPtyType("xterm-256color", sentSize.columns, sentSize.rows, 0, 0)
     }
     @Volatile private var stdin: java.io.OutputStream? = null
     // JSch handles the PTY and shell requests in channel.connect(). Only publish
@@ -176,7 +184,9 @@ class SSHTransport(private val context: android.content.Context, private val pro
         deadline?.cancel()
         shell = channel
         stdin = writer
-        sendSize()
+        // The initial PTY request already included a size. A window-change can
+        // block waiting for a reply, so handle any intervening resize off the login path.
+        if (size != sentSize) queue.trySend { sendSize() }
         notify(Event.Connected)
     }
     fun send(bytes: ByteArray) {
@@ -186,11 +196,15 @@ class SSHTransport(private val context: android.content.Context, private val pro
     }
     fun resize(columns: Int, rows: Int) {
         if (columns !in 1..4096 || rows !in 1..4096) return
-        this.columns = columns
-        this.rows = rows
+        size = Size(columns, rows)
         if (shell != null) queue.trySend { sendSize() }
     }
-    private fun sendSize() { shell?.setPtySize(columns, rows, 0, 0) }
+    private fun sendSize() {
+        val current = size
+        if (current == sentSize) return
+        shell?.setPtySize(current.columns, current.rows, 0, 0)
+        sentSize = current
+    }
     private suspend fun channelRead(bytes: ByteArray) = withContext(Dispatchers.Main.immediate) { output(bytes) }
     private fun errorCaught(e: Exception) {
         finish(rejected ?: when {

@@ -1,0 +1,152 @@
+{
+  "parallel": {
+    "frames": 120,
+    "poster": 0,
+    "loop": true
+  },
+  "compact": {
+    "frames": 120,
+    "poster": 1,
+    "loop": true
+  },
+  "fetch": {
+    "frames": 120,
+    "poster": 2,
+    "loop": true
+  },
+  "working": {
+    "frames": 120,
+    "poster": 3,
+    "loop": true
+  },
+  "reply": {
+    "frames": 120,
+    "poster": 4,
+    "loop": true
+  },
+  "send": {
+    "frames": 120,
+    "poster": 5,
+    "loop": true
+  },
+  "sync": {
+    "frames": 120,
+    "poster": 6,
+    "loop": true
+  },
+  "reconnect": {
+    "frames": 120,
+    "poster": 7,
+    "loop": true
+  },
+  "waitHost": {
+    "frames": 120,
+    "poster": 8,
+    "loop": true
+  },
+  "pending": {
+    "frames": 120,
+    "poster": 9,
+    "loop": true
+  },
+  "approval": {
+    "frames": 120,
+    "poster": 10,
+    "loop": true
+  },
+  "paused": {
+    "frames": 24,
+    "poster": 11,
+    "loop": false
+  },
+  "stopping": {
+    "frames": 120,
+    "poster": 12,
+    "loop": true
+  },
+  "done": {
+    "frames": 34,
+    "poster": 13,
+    "loop": false
+  },
+  "failed": {
+    "frames": 34,
+    "poster": 14,
+    "loop": false
+  },
+  "stopped": {
+    "frames": 24,
+    "poster": 15,
+    "loop": false
+  },
+  "ended": {
+    "frames": 29,
+    "poster": 16,
+    "loop": false
+  },
+  "cancelled": {
+    "frames": 29,
+    "poster": 17,
+    "loop": false
+  },
+  "record": {
+    "frames": 29,
+    "poster": 18,
+    "loop": false
+  },
+  "thoughts": {
+    "frames": 29,
+    "poster": 19,
+    "loop": false
+  },
+  "thinking": {
+    "frames": 144,
+    "poster": 20,
+    "loop": true
+  },
+  "tools": {
+    "frames": 144,
+    "poster": 21,
+    "loop": true
+  },
+  "search": {
+    "frames": 144,
+    "poster": 22,
+    "loop": true
+  },
+  "reading": {
+    "frames": 120,
+    "poster": 23,
+    "loop": true
+  },
+  "editing": {
+    "frames": 120,
+    "poster": 24,
+    "loop": true
+  },
+  "recordActive": {
+    "frames": 72,
+    "poster": 18,
+    "loop": true
+  },
+  "plan": {
+    "frames": 21,
+    "poster": 25,
+    "loop": false
+  },
+  "planFirst": {
+    "frames": 21,
+    "poster": 26,
+    "loop": false
+  },
+  "planNext": {
+    "frames": 23,
+    "poster": 27,
+    "loop": false
+  },
+  "planDone": {
+    "frames": 57,
+    "poster": 28,
+    "loop": false
+  }
+}

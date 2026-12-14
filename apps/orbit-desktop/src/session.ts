@@ -23,6 +23,7 @@ import {
 } from './drafts'
 import { beforeClose, load, save } from './store'
 import { confirmAction } from './confirm'
+import { parseCommand, type GoalAction } from './slashCommands'
 import { completed, preferences } from './preferences'
 import { approvalDefaults, creationDefaults, engineSelection, rememberApproval } from './sessionPreferences'
 import {
@@ -115,6 +116,11 @@ export interface Live {
   phase: string
   planMode?: boolean
   canSetGoal?: boolean
+  commands?: string[]
+  commandStatus?: { messageId: string; text: string }
+  compaction?: 'in_progress' | 'completed' | 'failed' | 'cancelled'
+  goal?: { objective: string; status: string; tokensUsed?: number; timeUsedSeconds?: number }
+  goalActions?: GoalAction[]
   canListPlugins?: boolean
   plan?: { content: string; status: string }[]
   elapsedMs?: number
@@ -176,6 +182,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
   // A message taken back for editing owns its snapshot. Changing its picker
   // must not reconfigure the writer or set the next new conversation's defaults.
   let messageOnly = false
+  let clearingCommand = false
   let cursor = '',
     disposed = false
   let cacheTimer = 0
@@ -223,7 +230,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
     [draft, files, nextSettings],
     () => {
       if (!loaded.value || disposed) return
-      if (messageOnly && !draft.value && !files.value.length) {
+      if (!clearingCommand && messageOnly && !draft.value && !files.value.length) {
         messageOnly = false
         nextSettings.value = {}
       }
@@ -462,7 +469,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const messages = computed(() => {
     const rows = history.value.slice()
     const tip = live.value
-    if (tip?.text) {
+    // /status has its own panel. Keep the live offset intact for later deltas.
+    if (tip?.text && (!tip.commandStatus || tip.messageId !== tip.commandStatus.messageId)) {
       const index = tip.messageId ? rows.findIndex((m) => m.id === tip.messageId) : -1
       if (index >= 0) {
         if (tip.text.length > rows[index].text.length && tip.text.startsWith(rows[index].text)) {
@@ -728,6 +736,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
       if (!key || host.revoked) return
       let after = 0,
         offset = 0
+      let statusEpoch: number | undefined
       const utf8 = new TextEncoder()
       while (!cancelled) {
         try {
@@ -756,6 +765,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
           if (old?.planVersion && next.planVersion === old.planVersion && next.plan === undefined)
             next.plan = old.plan
           after = next.version
+          // /status has no transcript reply. Don't notify with an older answer.
+          if (next.commandStatus && next.commandStatus.messageId !== old?.commandStatus?.messageId)
+            statusEpoch = next.epoch
           live.value = next
           if (next.phase === 'idle' || next.activeTurn !== stoppingTurn.value) stoppingTurn.value = undefined
           if (next.activeTurn && next.phase !== 'idle') indicators[tab.key] = 'busy'
@@ -766,7 +778,12 @@ export function useSession(tab: Tab, visible: () => boolean) {
                 writer.value.state === 'ready' &&
                 !writer.value.outbox?.length))
           ) {
-            if (next.outcome === 'stopped' || next.outcome === 'failed' || (!old && !next.turnId))
+            if (
+              next.outcome === 'stopped' ||
+              next.outcome === 'failed' ||
+              (statusEpoch === next.epoch && !next.text) ||
+              (!old && !next.turnId)
+            )
               delete indicators[tab.key]
             else
               completed(
@@ -806,10 +823,27 @@ export function useSession(tab: Tab, visible: () => boolean) {
     if (!local) return
     if (local.files.length && (!item.queue || !item.waiting)) item.uploads = local.files
     item.local = undefined
+    const command = parseCommand(local.text)
+    if (host.info.slashCommands === '1' && agent(project) === 'Antigravity' && command?.name === 'plan') {
+      // Do not reapply a remembered approval mode after a deliberate toggle.
+      pendingApproval = undefined
+      attempted.add('mode')
+    }
+    if (
+      host.info.slashCommands === '1' &&
+      (command?.name === 'plan' || command?.name === 'status') &&
+      !command.text
+    ) {
+      // Local commands do not create a persisted conversation or a reply.
+      if (indicators[tab.key] === 'pending') delete indicators[tab.key]
+      if (!disposed) void snapshot().catch(notify)
+      return
+    }
     tab.firstId = undefined
     if (indicators[tab.key] === 'pending') indicators[tab.key] = 'busy'
     if (session.title === '新会话')
-      session.title = local.text.slice(0, 44) || local.files[0]?.name || '新会话'
+      session.title =
+        (command?.name === 'plan' ? command.text : local.text).slice(0, 44) || local.files[0]?.name || '新会话'
     session.updatedAt = new Date().toISOString()
     const row = host.sessions.find((v) => v.id === session.id)
     if (row) Object.assign(row, session)
@@ -880,8 +914,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
     if (!outgoing.some((item) => item.confirmed || (!state.receipts && item.messageId))) return
     const seen = new Set(history.value.filter((m) => m.role === 'user').map((m) => m.id))
     for (const item of [...outgoing]) {
-      // Local Codex commands can have a receipt without a transcript entry.
-      const command = agent(project) === 'Codex' && requiresIdle(item.text)
+      // Local commands can have a receipt without a transcript entry.
+      const command =
+        (agent(project) === 'Codex' && requiresIdle(item.text)) || item.messageId?.startsWith('orbit-plan-')
       if (item.confirmed && (command || (item.messageId && seen.has(item.messageId)))) forgetOutgoing(item)
       else if (!state.receipts && !queue.has(item.requestId) && item.messageId && seen.has(item.messageId)) {
         accepted(item)
@@ -953,6 +988,14 @@ export function useSession(tab: Tab, visible: () => boolean) {
         value = wanted[id]
       if (!option || !value || attempted.has(id) || !option.options?.some((o) => o.value === value)) continue
       attempted.add(id)
+      // An explicit /plan has priority over the last remembered approval setting.
+      if (
+        id === 'mode' &&
+        agent(project) === 'Antigravity' &&
+        option.currentValue === 'plan' &&
+        !nextSettings.value.mode
+      )
+        continue
       if (option.currentValue === value) continue
       configuring.value = true
       try {
@@ -1119,6 +1162,46 @@ export function useSession(tab: Tab, visible: () => boolean) {
       ['available', 'ready', 'busy'].includes(writer.value.state),
   )
   const canSend = computed(() => canSubmit.value && hasDraft.value)
+  // Side questions and goal controls have their own lifecycle. Only obtaining
+  // a missing lease competes with the main editor; polling never locks it.
+  async function commandRequest<T>(
+    name: 'side' | 'goal',
+    body: { action: string; requestId?: string; text?: string },
+  ) {
+    if (host.info.slashCommands !== '1') throw Error('请先更新电脑上的 Orbit Core')
+    const id = session.id
+    let key = lease.value
+    if (!key) {
+      if (!canSubmit.value || !id) throw Error('请等待对话连接后重试')
+      working.value = true
+      const connecting = acquireWriter()
+      pendingWrite = connecting.catch(() => undefined)
+      try {
+        key = await connecting
+      } catch (e) {
+        handleConflict(e)
+        throw e
+      } finally {
+        working.value = false
+      }
+    }
+    const current = () => !disposed && key === lease.value && id === session.id && !host.revoked
+    if (!current()) throw Error('对话已变化，请重新打开')
+    if (name === 'goal') {
+      const state = live.value ?? (await request<Live>('live', { lease: key, after: 0 }))
+      if (!current() || !state.goalActions?.some((a) => a === body.action))
+        throw Error('当前对话不支持这项目标操作')
+    }
+    const response = await request<T>(name, { lease: key, ...body })
+    if (!current()) throw Error('对话已变化，请重新打开')
+    return response
+  }
+  function clearCommand(value: string) {
+    if (draft.value !== value || files.value.length) return
+    clearingCommand = true
+    draft.value = ''
+    clearingCommand = false
+  }
   function send(alternate = false) {
     if (!canSend.value) return
     const original = { text: draft.value, settings: nextSettings.value, messageOnly }
@@ -1145,6 +1228,14 @@ export function useSession(tab: Tab, visible: () => boolean) {
       earlierSettings,
       !lease.value && host.info.queuedSettings === '1' ? sessionDefaults() : undefined,
     )
+    // AGY uses mode for /plan. A queued follow-up should inherit the
+    // preceding toggle unless the user explicitly selected a new value.
+    if (
+      agent(project) === 'Antigravity' &&
+      !original.settings.mode &&
+      writer.value.outbox?.some((item) => parseCommand(item.text)?.name === 'plan')
+    )
+      delete settings.mode
     const hasSettings = !!Object.keys(settings).length
     if (hasSettings && host.info.queuedSettings !== '1')
       return notify('当前 Core 不支持带设置排队，请等待空闲')
@@ -1260,6 +1351,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
   }
   function retrySend(id: string) {
     const item = outgoing.find((m) => m.requestId === id)
+    const command = item?.local && parseCommand(item.local.text)
+    if (command?.name === 'btw' || command?.control || item?.local?.text.trim() === '/')
+      return notify('请先编辑这条消息，再从输入框发送命令')
     if (item?.local?.failure) pendingWrite = deliver(item)
   }
   async function editFailed(id: string) {
@@ -1298,6 +1392,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
     files,
     attach,
     action,
+    commandRequest,
+    clearCommand,
     send,
     hasDraft,
     sending,

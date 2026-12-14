@@ -32,6 +32,7 @@ type submission struct {
 	Files                        []media.FileUpload
 }
 type queuedMessage struct {
+	PlanTarget     string            `json:"planTarget,omitempty"`
 	ID             string            `json:"id"`
 	Mode           string            `json:"mode"`
 	Text           string            `json:"text"`
@@ -144,8 +145,8 @@ func (s *Server) saveOutbox(id string, v *writeSession, next outbox) error {
 	return err
 }
 
-// Only recent receipts travel with writer snapshots. Antigravity has no
-// upstream idempotency keys, so keep displaced receipts locally for at
+// Only recent receipts travel with writer snapshots. Antigravity and local
+// mode toggles have no upstream idempotency keys. Keep those receipts for at
 // least one ticket lifetime. Copy and prune outside the global writer lock.
 func (b *outbox) limitReceipts(id string, now time.Time) {
 	const visible = 128
@@ -153,7 +154,8 @@ func (b *outbox) limitReceipts(id string, now time.Time) {
 	if n <= 0 {
 		return
 	}
-	if strings.HasPrefix(id, "agy-") {
+	agy := strings.HasPrefix(id, "agy-")
+	if agy || len(b.Older) != 0 || slices.ContainsFunc(b.Receipts[:n], func(r deliveryReceipt) bool { return strings.HasPrefix(r.MessageID, "orbit-plan-") }) {
 		older := make(map[string]savedReceipt, len(b.Older)+n)
 		for key, saved := range b.Older {
 			if now.Before(saved.Until) {
@@ -161,6 +163,9 @@ func (b *outbox) limitReceipts(id string, now time.Time) {
 			}
 		}
 		for _, r := range b.Receipts[:n] {
+			if !agy && !strings.HasPrefix(r.MessageID, "orbit-plan-") {
+				continue
+			}
 			older[r.ID] = savedReceipt{r.Hash, r.MessageID, now.Add(lifetime)}
 		}
 		b.Older = older
@@ -211,10 +216,12 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	}
 	s.writeMu.Lock()
 	v := s.owned(w, r, b.Lease)
-	s.writeMu.Unlock()
 	if v == nil {
+		s.writeMu.Unlock()
 		return
 	}
+	boxPath := v.box.path
+	s.writeMu.Unlock()
 	if b.Mode == "steer" && strings.HasPrefix(r.PathValue("sid"), "agy-") {
 		problem(w, 400, "Antigravity 请使用排队发送")
 		return
@@ -275,7 +282,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		m.Files = append(m.Files, ref)
 	}
 	hash := m.hash()
-	if total > 0 {
+	if total > 0 || len(m.Files) > 0 {
 		// Avoid writing orphan attachments for duplicates or a full queue.
 		s.lockOutbox(r.PathValue("sid"))
 		if s.owned(w, r, b.Lease) != v {
@@ -288,6 +295,10 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 			send(w, status, reply)
 			return
 		}
+		if err := v.validateCommand(r.PathValue("sid"), m.Text, true); err != nil {
+			problem(w, 400, err.Error())
+			return
+		}
 	}
 	for _, pixels := range pictures {
 		if err := s.media.Put(r.PathValue("sid"), pixels); err != nil {
@@ -296,6 +307,22 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 	}
 	for i, ref := range m.Files {
+		if ref.VideoSize > 0 {
+			if strings.HasPrefix(r.PathValue("sid"), "agy-") {
+				problem(w, 400, "仅支持向 Codex 上传视频")
+				return
+			}
+			err := s.media.AcceptVideo(r.PathValue("sid"), videoScope(boxPath, i), ref)
+			if errors.Is(err, media.ErrVideoMismatch) {
+				problem(w, 400, err.Error())
+				return
+			}
+			if err != nil {
+				problem(w, 507, "电脑无法保存视频")
+				return
+			}
+			continue
+		}
 		if err := s.media.PutFile(r.PathValue("sid"), ref, b.Files[i].Data); err != nil {
 			problem(w, 507, "电脑无法保存附件")
 			return
@@ -310,6 +337,11 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	}
 	status, reply := v.enqueueResult(m.ID, hash)
 	if status == 0 {
+		if err := v.validateCommand(id, m.Text, len(m.imageIDs()) > 0 || len(m.Files) > 0); err != nil {
+			s.writeMu.Unlock()
+			problem(w, 400, err.Error())
+			return
+		}
 		next := v.box
 		next.Items = append(slices.Clip(next.Items), m)
 		switch s.saveOutbox(id, v, next) {
@@ -367,6 +399,7 @@ func (s *Server) outboxFile(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Lease, ID string
 		Index     *int
+		Offset    *int64
 	}
 	if !body(w, r, &b) {
 		return
@@ -394,7 +427,17 @@ func (s *Server) outboxFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	data, err := s.media.ReadFile(r.PathValue("sid"), ref)
+	var data []byte
+	var err error
+	if ref.VideoSize > 0 {
+		if b.Offset == nil {
+			problem(w, 400, "请更新客户端后再编辑视频附件")
+			return
+		}
+		data, err = s.media.ReadVideoChunk(r.PathValue("sid"), ref, *b.Offset)
+	} else {
+		data, err = s.media.ReadFile(r.PathValue("sid"), ref)
+	}
 	if err != nil {
 		problem(w, 404, "附件已更改或无法读取")
 		return
@@ -602,6 +645,7 @@ func (s *Server) failDelivery(id string, v *writeSession, request string, settin
 // A model switch can replace the other choices. Apply approval last, then
 // verify the whole selection before admitting the prompt under that policy.
 var promptSettingOrder = []string{"model", "reasoning_effort", "fast-mode", "mode"}
+var deliverySettingOrder = append(slices.Clone(promptSettingOrder), acp.CollaborationMode)
 
 func (v *writeSession) applyPromptSettings(settings map[string]string) error {
 	client, ok := v.client.(liveWriter)
@@ -609,7 +653,7 @@ func (v *writeSession) applyPromptSettings(settings map[string]string) error {
 		return errors.New("session settings unavailable")
 	}
 	snapshot, _ := client.Snapshot()
-	for _, id := range promptSettingOrder {
+	for _, id := range deliverySettingOrder {
 		value, selected := settings[id]
 		if !selected {
 			continue
@@ -643,6 +687,12 @@ func (v *writeSession) promptSettings() map[string]string {
 	}
 	snapshot, _ := client.Snapshot()
 	values := make(map[string]string)
+	if snapshot.PlanMode != nil {
+		values[acp.CollaborationMode] = "default"
+		if *snapshot.PlanMode {
+			values[acp.CollaborationMode] = "plan"
+		}
+	}
 	for _, opt := range snapshot.Options {
 		if slices.Contains(promptSettingOrder, opt.ID) && opt.Current != "" {
 			values[opt.ID] = opt.Current
@@ -652,13 +702,21 @@ func (v *writeSession) promptSettings() map[string]string {
 }
 
 func (v *writeSession) restorePromptSettings(before map[string]string) error {
-	if maps.Equal(before, v.promptSettings()) {
+	matches := func() bool {
+		current := v.promptSettings()
+		if _, ok := before[acp.CollaborationMode]; !ok {
+			// Checkpoints created by older Cores predate /plan.
+			delete(current, acp.CollaborationMode)
+		}
+		return maps.Equal(before, current)
+	}
+	if matches() {
 		return nil
 	}
 	if err := v.applyPromptSettings(before); err != nil {
 		return err
 	}
-	if !maps.Equal(before, v.promptSettings()) {
+	if !matches() {
 		return errors.New("session settings rollback not confirmed")
 	}
 	return nil
@@ -755,7 +813,24 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 	key := v.owner + "-" + m.ID
 	var receipt string
 	var undo map[string]string
-	blocks, err := s.promptBlocks(id, key, m)
+	// Preserve m for retries, receipts and the durable request hash.
+	input := m
+	command, arg := slashCommand(m.Text)
+	err := v.validateCommand(id, m.Text, len(m.imageIDs()) > 0 || len(m.Files) > 0)
+	localPlan := command == "plan" && arg == ""
+	titleEligible := !localPlan && command != "status"
+	if command == "plan" {
+		input.Text = arg
+	} else if command != "" {
+		input.Text = "/" + command
+		if arg != "" {
+			input.Text += " " + arg
+		}
+	}
+	var blocks []media.Block
+	if err == nil {
+		blocks, err = s.promptBlocks(id, key, input)
+	}
 	rich, supported := v.client.(interface {
 		PromptBlocks([]media.Block, string) (string, error)
 	})
@@ -763,8 +838,12 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		err = errors.New("attachment input unavailable")
 	}
 	settingsFailed := false
+	if err == nil && command == "plan" {
+		input.Settings, err = s.planSettings(id, v, m, arg)
+		settingsFailed = err != nil
+	}
 	if err == nil {
-		undo, err = s.prepareSettings(id, v, m.Settings)
+		undo, err = s.prepareSettings(id, v, input.Settings)
 		settingsFailed = err != nil
 	}
 	if err == nil {
@@ -772,13 +851,17 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		if s.writers[id] != v || (!v.until.IsZero() && time.Now().After(v.until)) {
 			err = errWriterRetired
 		} else {
-			s.recordAttempt(id, promptTitle(m))
+			if titleEligible {
+				s.recordAttempt(id, promptTitle(input))
+			}
 		}
 		s.writeMu.Unlock()
 	}
 	if err == nil {
-		if len(blocks) == 0 {
-			receipt, err = v.client.Prompt(m.Text, key)
+		if localPlan {
+			receipt = "orbit-plan-" + m.ID
+		} else if len(blocks) == 0 {
+			receipt, err = v.client.Prompt(input.Text, key)
 		} else {
 			receipt, err = rich.PromptBlocks(blocks, key)
 		}
@@ -839,8 +922,10 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 			}
 			return
 		}
-		v.lastKey = m.ID
-		s.recordTitle(id, promptTitle(m))
+		if titleEligible {
+			v.lastKey = m.ID
+			s.recordTitle(id, promptTitle(input))
+		}
 		// A receipt must never turn into a retry just because the separate
 		// settings file could not be written. Retry on the next change/send.
 		if err := s.rememberSessionSettings(id, v); err != nil && !errors.Is(err, errWriterRetired) {

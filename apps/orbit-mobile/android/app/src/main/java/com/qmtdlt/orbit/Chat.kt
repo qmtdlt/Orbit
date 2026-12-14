@@ -1,5 +1,6 @@
 package com.qmtdlt.orbit
 
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import java.io.File
 import java.io.IOException
@@ -13,11 +14,13 @@ import kotlinx.serialization.json.*
 class Chat(val core: Connection, val sessionID: String, createdWith: Map<String, String>? = null) {
     val base = "v1/sessions/$sessionID/"
     val layouts = AnswerLayouts()
+    internal val commands = ChatCommands(this)
     private val storage = core.unconfirmed
     private val pendingFile = storage.file(sessionID)
     private val editFile = File(pendingFile.path + ".edit")
     private val firstFile = File(pendingFile.path + ".first")
-    private val preferences = SessionPreferences(core, if (sessionID.startsWith("agy-")) ProjectAgent.antigravity else ProjectAgent.codex)
+    val agent = if (sessionID.startsWith("agy-")) ProjectAgent.antigravity else ProjectAgent.codex
+    private val preferences = SessionPreferences(core, agent)
     var draft by mutableStateOf("")
     private var draftIntent by mutableStateOf<PromptIntent?>(null)
     private val saveFailure = "待发送消息尚未保存，请检查可用空间后重试。"
@@ -127,19 +130,24 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
     private val liveConfirmed get() = confirmedNetwork == core.readGeneration && streamError == null
     val stoppableTurn get() = live?.activeTurn?.takeIf { liveConfirmed && live?.running == true && turn.stopping == null }
     val permissions get() = if (writer.lease == null) emptyList() else if (liveConfirmed) live?.permissions ?: writer.permissions else writer.permissions
-    val progress: ChatProgress? get() = when {
-        writer.lease == null || syncError != null || streamError != null || permissions.isNotEmpty() || pending != null -> null
-        core.modern && !liveConfirmed -> ChatProgress(if (live == null) "正在同步状态…" else "正在重新连接…", "sync")
-        turn.stopping != null -> ChatProgress("正在停止…", "stop")
-        live?.running == true -> live?.let { ChatProgress.running(it) }
-        awaitingStart != null -> ChatProgress("正在投递…", "send")
-        !core.modern && writer.state == "busy" && writer.waitingItems.isEmpty() -> ChatProgress("等待电脑回复…", "clock")
-        else -> turn.completion
+    internal val progressDeadline get() = turn.codexProgress.deadline
+    internal fun refreshProgress(deadline: Long) {
+        if (progressDeadline != deadline) return
+        live?.takeIf { it.running }?.let { turn.codexProgress.advance(it, SystemClock.elapsedRealtime()) }
     }
-    fun transcriptProgress(messages: List<Message>): TranscriptProgress {
-        val show = liveConfirmed && syncError == null && writer.lease != null && permissions.isEmpty() &&
-            awaitingStart == null && turn.stopping == null && pending == null
-        return TranscriptProgress(progress, live.takeIf { show }, messages, sessionID.startsWith("agy-"))
+    val progress: ChatProgress? get() = when {
+        writer.lease == null || syncError != null || streamError != null || permissions.isNotEmpty() -> null
+        pending != null && (agent != ProjectAgent.codex || live?.running != true) -> null
+        core.modern && !liveConfirmed -> if (live == null) ChatProgress("正在同步状态…", "sync", "sync")
+            else ChatProgress("正在重新连接…", "sync", "reconnect")
+        turn.stopping != null -> ChatProgress("正在停止…", "stop", "stopping")
+        live?.running == true -> live?.let {
+            if (agent == ProjectAgent.codex) turn.codexProgress.progress(it)
+            else ChatProgress.running(it, agent)
+        }
+        awaitingStart != null -> ChatProgress("正在投递…", "send", "send")
+        !core.modern && writer.state == "busy" && writer.waitingItems.isEmpty() -> ChatProgress("等待电脑回复…", "clock", "waitHost")
+        else -> ChatProgress.finished(live.takeIf { liveConfirmed }, turn.completion)
     }
     private val currentReplySuggestion: String? get() {
         val suggestion = writer.suggestion ?: return null
@@ -171,7 +179,9 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
         val i = outgoing.indexOfFirst { it.requestID == requestID }
         if (i < 0) return
         val old = outgoing[i]
-        val confirmed = messageID.takeUnless { !sessionID.startsWith("agy-") && ChatSendMode.requiresIdle(old.text) }
+        val confirmed = messageID?.takeUnless {
+            it.startsWith("orbit-plan-") || (!sessionID.startsWith("agy-") && ChatSendMode.requiresIdle(old.text))
+        }
         outgoing.indices.forEach { j -> if (outgoing[j].afterID == old.id) outgoing[j] = outgoing[j].copy(afterID = confirmed ?: old.afterID) }
         if (confirmed != null && history.none { it.id == confirmed }) outgoing[i] = old.copy(messageID = confirmed)
         else outgoing.removeAt(i)
@@ -179,10 +189,24 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
     private fun clearPending(accepted: Boolean = false) {
         val current = core.pendingRequestIDs[sessionID]
         if (current == null || current == pending?.requestId) {
+            if (accepted && commands.isAgyPlan(pending?.text.orEmpty())) {
+                // Antigravity shares "mode" between approvals and /plan. Once Core
+                // owns this command, idle restoration must not undo its mode.
+                val lease = writer.lease
+                if (lease != null && "mode" in nextSettings) {
+                    val remaining = nextSettings - "mode"
+                    if (remaining.isEmpty()) core.nextTurnSettings.remove(sessionID)
+                    else core.nextTurnSettings[sessionID] = lease to remaining
+                }
+                restoreSettings = restoreSettings?.let {
+                    val initial = it.initial - "mode"
+                    if (initial.isEmpty() && nextSettings.isEmpty()) null else SessionRestore(initial)
+                }
+            }
             core.pendingRequestIDs.remove(sessionID)
             core.unsavedPrompts.remove(sessionID)
             runCatching {
-                if (accepted && history.isEmpty()) storage.keepFirst(pendingFile, firstFile)
+                if (accepted && history.isEmpty() && !commands.isTransient(pending?.text.orEmpty())) storage.keepFirst(pendingFile, firstFile)
                 else storage.write(pendingFile, null)
             }
         }
@@ -389,6 +413,7 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
                         core.activity.ended(sessionID, completed, event.text.orEmpty())
                     previews.receive(event, previous, historyPass + 1, interrupted)
                     turn.receive(event, previous, now)
+                    if (agent == ProjectAgent.codex) turn.codexProgress.receive(event, previous, SystemClock.elapsedRealtime())
                     live = event
                     if (event.running && event.messageId != null && !event.text.isNullOrEmpty() &&
                         (previous == null || previous.messageId != event.messageId || previous.text != event.text))
@@ -428,9 +453,11 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
     private fun setWriter(next: Writer) {
         writer.outbox.filter { next.receipts?.get(it.id) != null }.forEach { queueCache.remove(it.id) }
         if (writer.lease != next.lease) {
+            if (writer.lease != null) commands.detach()
             if (core.nextTurnSettings[sessionID]?.first != next.lease) core.nextTurnSettings.remove(sessionID)
             restoreSettings = next.lease?.let {
-                val initial = initialSettings.take(preferences.approval)
+                val approval = if (next.outbox.any { commands.isAgyPlan(it.text) }) emptyMap() else preferences.approval
+                val initial = initialSettings.take(approval)
                 if (initial.isNotEmpty() || core.nextTurnSettings[sessionID] != null) SessionRestore(initial) else null
             }
             queueCache.evictAll()
@@ -514,6 +541,7 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
         val task = core.scope.launch(start = CoroutineStart.LAZY) {
             try {
                 writeTask?.join()
+                commands.awaitWrites()
                 if (!core.isPaired) return@launch
                 var lease = writer.lease
                 if (lease == null && needsCreatedLease)
@@ -654,13 +682,15 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
         if (!canSend || !core.isPaired) return false
         val text = draft.trim()
         if (text.toByteArray().size > 32768) { notice = "请输入不超过 32 KB 的消息。"; return false }
-        if ((live?.canSetGoal == true || canLoadCodexTools) && text.takeWhile { !it.isWhitespace() } == "/goal") {
-            if (hasAttachments) { notice = "请先移除附件，目标只支持文字。"; return false }
-            if (text.drop(5).trim().length > 4000) { notice = "目标最多 4000 个字符。"; return false }
-        }
+        commands.intercept(text)?.let { return it }
         val mode = if (queueOnly) ChatSendMode.queued else draftIntent?.mode ?: requested
-        val settings = draftIntent?.settings?.takeIf { it.isNotEmpty() }
+        val selected = draftIntent?.settings?.takeIf { it.isNotEmpty() }
             ?: if (mode == ChatSendMode.queued) writer.settingsForNextPrompt(selections, live?.options.orEmpty()) else null
+        // Leave mode resolution to Core. A later prompt inherits a queued /plan
+        // unless the user explicitly chose a new mode for that prompt.
+        val inheritMode = commands.isAgyPlan(text) ||
+            ("mode" !in selections && writer.outbox.any { commands.isAgyPlan(it.text) })
+        val settings = if (inheritMode) selected?.minus("mode")?.takeIf { it.isNotEmpty() } else selected
         if (settings != null && core.hostInfo.isNotEmpty() && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1")) {
             notice = "当前电脑端不支持带新设置排队，请等本轮结束后发送，或更新 Orbit Core。"
             return false
@@ -682,6 +712,11 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
     fun retry(id: String) {
         val item = pending ?: return
         if (core.pendingRequestIDs[sessionID]?.let { it != id } == true) return
+        if (SlashInput.parse(item.text)?.name == "btw") {
+            rejected = true
+            notice = "请移除这条旧请求，使用旁问单独发送。"
+            return
+        }
         if (!action && core.isPaired && writer.allowsSubmission(core.chatDelivery) && id == item.requestId) beginSending(item, null)
     }
     fun discardRejected(id: String) {
@@ -744,7 +779,7 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
             val show = mode != "queue" || (writer.state == "ready" && live?.running != true)
             if (show) {
                 if (live?.running != true) { awaitingStart = item.requestId; turn = TurnStatus() }
-                showOutgoing(item.requestId, item.text, imageIDs, item.files.map { it.name })
+                if (!commands.isTransient(item.text)) showOutgoing(item.requestId, item.text, imageIDs, item.files.map { it.name })
             }
             val blocks = item.images.map { fields("type" to "image", "mimeType" to it.mimeType, "data" to it.encoded) }
             val body = fields("lease" to lease, "text" to item.text, "requestId" to item.requestId, "mode" to mode,
@@ -757,7 +792,7 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
                 return
             }
             ack.messageId?.let { resolveOutgoing(item.requestId, it) }
-            if (!show && mode == "queue" && ack.id != null && writer.receipts?.get(ack.id) == null) {
+            if ((!show || commands.isAgyPlan(item.text)) && mode == "queue" && ack.id != null && writer.receipts?.get(ack.id) == null) {
                 if (item.images.isNotEmpty() || item.files.isNotEmpty()) {
                     queueCache.put(ack.id, QueuedAttachments(item.images, item.files))
                     if (queueCache.snapshot().size > 24) queueCache.remove(queueCache.snapshot().keys.first())

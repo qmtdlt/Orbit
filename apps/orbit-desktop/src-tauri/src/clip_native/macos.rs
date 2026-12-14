@@ -29,14 +29,18 @@ pub(super) fn own_copy() -> bool {
     })
 }
 
-pub(super) fn read() -> Result<Content> {
+pub(super) fn read(automatic: bool) -> Result<Content> {
     autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
         let Some(types) = board.types() else {
             return Ok(Content::Empty);
         };
         let types: Vec<String> = types.iter().map(|s| s.to_string()).collect();
-        if types.iter().any(|s| s == MARKER) {
+        // Don't materialize Universal Clipboard data just to relay it again.
+        if types
+            .iter()
+            .any(|s| s == MARKER || (automatic && s == "com.apple.is-remote-clipboard"))
+        {
             return Ok(Content::Own);
         }
         if types.iter().any(|s| {

@@ -10,6 +10,7 @@ let follow = null;
 let hostName = "";
 let deviceId = "";
 let chatDelivery = false;
+let slashCommands = false;
 async function api(path, data, signal, keepalive = false) {
   const res = await fetch(path, data === undefined ? {signal} : {
     method: "POST", headers: {"Content-Type":"application/json", "X-Orbit-Permissions":"1"}, body: JSON.stringify(data), signal, keepalive
@@ -53,6 +54,7 @@ async function start() {
   try {
     const host = await api("/v1/host");
     chatDelivery = host.chatDelivery === "1";
+    slashCommands = host.slashCommands === "1";
     paired=true; el("claim").hidden=true; hostName=host.name; deviceId=host.deviceId || "";
     document.querySelector(".mode").textContent=hostName+(host.mode==="prompt"?" · 可提问":" · 只读");
     await browse();
@@ -74,6 +76,140 @@ function canSend(view) {
   const state = view.writer?.state;
   return !view.loadingImage && (state === "available" || state === "ready" || (state === "busy" && chatDelivery));
 }
+
+const commandLabels = {compact:"压缩上下文", btw:"顺便问一下", goal:"追求目标", plan:"方案模式", review:"审查代码", status:"查看会话状态"};
+function commandInput(text) {
+  const match = /^\/\s*(compact|btw|goal|plan|review|status)(?=\s|$)/i.exec(text);
+  if (!match) return;
+  const name = match[1].toLowerCase(), arg = text.slice(match[0].length).trim();
+  const control = name === "goal" && /^(?:pause|resume|clear)?$/i.test(arg);
+  return {name, arg, control};
+}
+
+function displayCommands(view) {
+  if (!slashCommands || !view.writer) return;
+  const input = el("question"), text = input.value.trimStart(), menu = el("commands");
+  const available = view.writer.lease ? view.live?.commands || [] :
+    Object.keys(commandLabels).filter(name => !view.agy || !["review","status"].includes(name));
+  const names = /^\/[a-z]*$/i.test(text) && !input.readOnly && canSend(view) ?
+    Object.keys(commandLabels).filter(name => available.includes(name) && ("/"+name).startsWith(text.toLowerCase())) : [];
+  menu.hidden = !names.length;
+  menu.replaceChildren(...names.map(name => {
+    const button = node("button", "");
+    button.type = "button";
+    button.append(node("code", "/"+name), node("span", commandLabels[name]));
+    button.onclick = () => { input.value = "/"+name+" "; input.focus?.(); displayCommands(view); };
+    return button;
+  }));
+  const command = commandInput(text), busy = view.writer.state === "busy" && chatDelivery;
+  el("steer").hidden = !busy || view.writer.serialDelivery || !!command;
+  if (!view.pending) el("send").textContent = command?.name === "btw" ? "旁问" :
+    command?.control ? "管理目标" : busy ? "排队发送" : "发送";
+}
+el("question").oninput = () => { if (follow) displayCommands(follow); };
+
+function displayCommandState(view) {
+  const state = el("command-state"), live = view.live;
+  state.replaceChildren();
+  if (live?.planMode || (view.agy && live?.options?.some(o => o.configId === "mode" && o.currentValue === "plan")))
+    state.append(node("p", "方案模式"));
+  const compact = {in_progress:"正在压缩上下文…", completed:"上下文已压缩", failed:"压缩失败", cancelled:"已取消压缩"};
+  if (compact[live?.compaction]) state.append(node("p", compact[live.compaction]));
+  const status = live?.commandStatus;
+  el("command-status").hidden = !status;
+  if (!status) el("command-status").open = false;
+  if (el("command-result").textContent !== (status?.text || "")) el("command-result").textContent = status?.text || "";
+  const goal = live?.goal;
+  if (goal) {
+    const labels = {active:"目标进行中", paused:"目标已暂停", blocked:"目标受阻", limited:"目标受限", complete:"目标已完成"};
+    state.append(node("p", (labels[goal.status] || "当前目标") + " · " + goal.objective));
+    if (goal.tokensUsed != null) state.append(node("p", "已用 " + goal.tokensUsed + " Token · " + (goal.timeUsedSeconds || 0) + " 秒"));
+    for (const [action, title] of Object.entries({pause:"暂停",resume:"恢复",clear:"清除目标"})) {
+      if (!live.goalActions?.includes(action) || (action === "pause" && goal.status !== "active") ||
+          (action === "resume" && ["active","complete"].includes(goal.status))) continue;
+      const button = node("button", title);
+      button.type = "button"; button.className = "quiet"; button.disabled = view.working;
+      button.onclick = () => writeAction("goal", {action});
+      state.append(button);
+    }
+  }
+  const side = view.side;
+  el("side-toggle").hidden = !side;
+  el("side-toggle").textContent = (view.sideOpen ? "收起旁问" : "查看旁问") + (side?.running ? " · 回答中…" : "");
+  el("side-form").hidden = !side || !view.sideOpen;
+  el("side-retention").hidden = !view.agy;
+  el("side-stop").hidden = !side?.running;
+  el("side-send").hidden = !!side?.running;
+  el("side-clear").disabled = !side?.requestId || side.running || view.working;
+  el("side-send").disabled = el("side-stop").disabled = view.working;
+}
+
+function resetCommands(view) {
+  if (!slashCommands) return;
+  view.live = view.side = null;
+  view.sideOpen = false;
+  view.sidePending = null;
+  clearTimeout(view.sideTimer);
+  view.sideRead?.abort();
+  view.sideRead = null;
+  if (view === follow) {
+    el("side-question").value = "";
+    el("side-messages").replaceChildren();
+    displayCommandState(view);
+  }
+}
+
+function showSide(view, side) {
+  const list = el("side-messages");
+  const pinned = !view.side || list.scrollHeight - list.scrollTop - list.clientHeight < 64;
+  view.side = side;
+  displayCommandState(view);
+  // Keep scroll position and text selection while waiting for a reply.
+  if (side.messages.length < list.children.length) list.replaceChildren();
+  side.messages.forEach((message, i) => {
+    const row = list.children[i] || node("article", "");
+    row.className = message.role === "user" ? "message user" : "message";
+    if (row.textContent !== message.text) row.textContent = message.text;
+    if (!list.children[i]) list.append(row);
+  });
+  if (pinned) list.scrollTop = list.scrollHeight;
+  el("side-note").textContent = side.error || (side.running ? "正在回答…" : "旁问会参考主对话上下文，问答单独显示。");
+  clearTimeout(view.sideTimer);
+  if (side.running) view.sideTimer = setTimeout(() => readSide(view), 850);
+}
+
+async function readSide(view) {
+  if (follow !== view || view.leaving || !view.side?.running || view.sideRead || document.hidden || !navigator.onLine) return;
+  const request = view.sideRead = new AbortController();
+  const timeout = setTimeout(() => request.abort(), 15000);
+  try {
+    const result = await api(view.base + "/side", {lease:view.writer.lease, action:"read"}, request.signal);
+    if (follow === view && view.sideRead === request) showSide(view, result);
+  } catch (err) {
+    if (follow === view && view.sideRead === request) {
+      el("side-note").textContent = err.status ? err.message : "正在重新连接旁问…";
+      if (![401,403,409].includes(err.status)) view.sideTimer = setTimeout(() => readSide(view), 2000);
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (view.sideRead === request) view.sideRead = null;
+  }
+}
+el("side-toggle").onclick = () => {
+  if (!follow?.side) return;
+  follow.sideOpen = !follow.sideOpen;
+  displayCommandState(follow);
+};
+el("side-form").onsubmit = e => {
+  e.preventDefault();
+  const text = el("side-question").value.trim();
+  if (text && !follow?.side?.running) writeAction("side", {action:"ask", text});
+};
+el("side-stop").onclick = () => writeAction("side", {action:"cancel", requestId:follow?.side?.requestId});
+el("side-clear").onclick = () => {
+  if (window.confirm("清空旁问？下一次提问将从主对话重新开始。"))
+    writeAction("side", {action:"clear", requestId:follow?.side?.requestId});
+};
 
 function displayWriter(view) {
   const state = view.writer?.state;
@@ -132,6 +268,7 @@ function displayWriter(view) {
   };
   el("write-note").textContent = hints[state] || view.note ||
     (view.pending ? "上次发送尚未确认，可以用原编号重试。" : state === "busy" ? "正在回复…" : "");
+  if (slashCommands) { displayCommands(view); displayCommandState(view); }
 }
 
 function clearPending(view, sent) {
@@ -158,6 +295,27 @@ async function writeAction(action, extra = {}) {
   if (action === "prompts" && (!canSend(view) || (!view.pending && !el("question").value.trim() && !view.image))) return;
   const acquiring = action === "prompts" && view.writer.state === "available";
   const retry = !!view.pending;
+  const input = el("question"), text = input.value.trim();
+  const command = action === "prompts" && commandInput(text);
+  const reject = note => { view.note = note; displayWriter(view); };
+  if (command?.name === "btw" && (!slashCommands || retry)) {
+    if (retry) clearPending(view, false);
+    return reject("请通过新版电脑端的旁问面板发送。");
+  }
+  if (slashCommands && action === "prompts" && !retry) {
+    if (text === "/") return reject("请选择一条命令。");
+    if (view.agy && ["review","status"].includes(command?.name)) return reject("Antigravity 不支持此命令。");
+    if (command && view.live && !view.live.commands?.includes(command.name)) return reject("当前会话不支持此命令。");
+    if (command && view.image && !(command.name === "plan" && command.arg)) return reject("请先移除图片再使用此命令。");
+    if (command?.name === "btw") {
+      if (command.arg && (view.side?.running || el("side-question").value?.trim())) return reject("请先处理当前旁问。");
+      action = "side";
+      extra = command.arg ? {action:"ask", text:command.arg} : {action:"read"};
+    } else if (command?.control) {
+      action = "goal";
+      extra = {action:command.arg.toLowerCase()};
+    }
+  }
   view.working = true;
   view.note = acquiring ? "正在连接会话…" : action === "prompts" ? "正在发送…" : "";
   view.revision++;
@@ -175,14 +333,51 @@ async function writeAction(action, extra = {}) {
     displayWriter(view);
     if (acquiring) {
       view.writer = await api(view.base + "/takeover", {}, request.signal);
-      if (!view.pending) { view.note = ""; return; } // The previous attempt was acknowledged.
+      if (action === "prompts" && !view.pending) { view.note = ""; return; } // The previous attempt was acknowledged.
       if (!view.writer.lease || !canSend(view)) throw new Error("会话尚未就绪，请稍后发送。");
       view.note = "正在发送…";
       if (view === follow && !view.leaving) displayWriter(view);
     }
+    if (action === "goal" || action === "side") {
+      if (follow !== view || view.leaving || !view.writer.lease) return;
+      view.note = "";
+      if (action === "goal" || !view.live) {
+        view.live = await api(view.base + "/live", {lease:view.writer.lease, after:0}, request.signal);
+        if (follow !== view || view.leaving) return;
+      }
+      if (command && !view.live.commands?.includes(command.name)) throw Error("当前会话不支持此命令。");
+      if (action === "goal") {
+        const goal = view.live.goal;
+        if (!extra.action) {
+          if (goal) input.value = "";
+          else view.note = "请在 /goal 后填写目标和完成条件。";
+          return;
+        }
+        if (!goal || !view.live.goalActions?.includes(extra.action)) throw Error("当前会话不支持此目标操作。");
+        if (extra.action === "clear" && !window.confirm("清除当前目标？\n" + goal.objective)) return;
+      } else {
+        clearTimeout(view.sideTimer);
+        view.sideRead?.abort(); view.sideRead = null;
+        if (extra.action === "ask") {
+          if (view.sidePending?.text !== extra.text) view.sidePending = {requestId:crypto.randomUUID(), text:extra.text};
+          extra.requestId = view.sidePending.requestId;
+        }
+      }
+    }
     const body = {lease:view.writer.lease, ...(action === "prompts" ? view.pending : extra)};
     submitted = true;
     const result = await api(view.base + "/" + action, body, request.signal);
+    if (view === follow && !view.leaving && (action === "goal" || action === "side")) {
+      if (command && input.value.trim() === text) input.value = "";
+      if (action === "side") {
+        if (extra.action === "ask" || extra.action === "clear") view.sidePending = null;
+        if (!command && extra.action === "ask" && el("side-question").value.trim() === extra.text) el("side-question").value = "";
+        view.sideOpen = true;
+        showSide(view, result);
+        if (command) el("side-form").scrollIntoView?.({block:"nearest"});
+        if (command && !command.arg) el("side-question").focus?.();
+      }
+    }
     if (action === "prompts") {
       clearPending(view, true);
       view.note = result.id ? "电脑已接收。" : "已发送。";
@@ -193,11 +388,16 @@ async function writeAction(action, extra = {}) {
     // must retain the original request ID, even if a new lease is needed.
     if (action === "prompts" && (submitted ? [400,413,429,507].includes(err.status) : !retry)) clearPending(view, false);
     if (err.code === "session_occupied") {
+      resetCommands(view);
       view.writer = {state:"occupied"};
     } else if (err.code === "thread_active_writer") {
       view.note = "电脑正在使用此对话，请稍后再发送。";
     } else {
       view.note = err.status || err.name === "Error" ? err.message : "连接中断，请恢复连接后重试。";
+    }
+    if (action === "side" && view === follow && !view.leaving) {
+      el("side-note").textContent = view.note;
+      if (view.side?.running) readSide(view);
     }
   } finally {
     clearTimeout(timeout);
@@ -248,6 +448,8 @@ function pauseFollow() {
   clearTimeout(follow.timer);
   if (follow.request) follow.request.abort();
   follow.request = null;
+  clearTimeout(follow.sideTimer);
+  follow.sideRead?.abort(); follow.sideRead = null;
 }
 
 function releaseWriter(view) {
@@ -262,6 +464,7 @@ function closeFollow() {
   if (!follow) return;
   pauseFollow();
   follow.leaving = true;
+  resetCommands(follow);
   el("writer").hidden = true;
   // Do not let a release overtake a prompt still being submitted.
   if (!follow.working) releaseWriter(follow);
@@ -279,7 +482,7 @@ function applyBatch(view, batch) {
     if (!article) {
       article = document.createElement("article");
       article.className = "message " + change.role;
-      article.append(node("small", change.role === "user" ? "你" : "Codex"), document.createTextNode(""));
+      article.append(node("small", change.role === "user" ? "你" : view.agy ? "Antigravity" : "Codex"), document.createTextNode(""));
       content.append(article);
       view.articles.set(change.id, article);
     }
@@ -322,15 +525,29 @@ async function syncFollow() {
     if (view !== follow || view.request !== request) return;
     if (!view.working && revision === view.revision) {
       if (view.writer?.state !== batch.writer?.state) view.note = "";
+      if (view.writer?.lease !== batch.writer?.lease) resetCommands(view);
       view.writer = batch.writer;
       displayWriter(view);
     }
     applyBatch(view, batch);
     show("跟读中 · 自动显示电脑已保存的消息");
     view.delay = 3000;
+    // Read capabilities only while already holding the writer. Browsing never takes it over.
+    if (slashCommands && view.writer?.lease && !view.working) {
+      const live = await api(view.base + "/live", {lease:view.writer.lease, after:0}, request.signal).catch(err => {
+        if (err.status === 401) throw err;
+        return null; // A missing or temporarily unavailable live feed must not stop transcript updates.
+      });
+      if (live && view === follow && view.request === request && revision === view.revision) {
+        view.live = live;
+        displayCommands(view);
+        displayCommandState(view);
+      }
+    }
   } catch (err) {
     if (view !== follow || view.request !== request) return;
     if (err.status === 401) {
+      resetCommands(view);
       follow = null;
       paired = false;
       el("writer").hidden=true;el("question").value="";
@@ -364,6 +581,7 @@ function wakeFollow() {
     if (!navigator.onLine) show("网络已断开，联网后自动补齐。");
   } else {
     syncFollow();
+    readSide(follow);
   }
 }
 
@@ -383,7 +601,7 @@ async function browse() {
       const storage = "orbit-pending:"+deviceId+":"+session;
       const pending = JSON.parse(sessionStorage.getItem(storage) || "null");
       if (pending) el("question").value = pending.text;
-      follow = {base, storage, pending, path: base+"/updates", cursor: "", articles: new Map(),
+      follow = {base, storage, pending, agy:session.startsWith("agy-"), path: base+"/updates", cursor: "", articles: new Map(),
         loaded: false, delay: 3000, timer: null, request: null, revision:0, working:false, note:""};
       await syncFollow();
       return;

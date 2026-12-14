@@ -7,7 +7,7 @@ enum QueueAction: String {
 }
 
 struct QueuedMessage: Identifiable, Decodable {
-    struct FileRef: Decodable { let name: String; let id: String? }
+    struct FileRef: Decodable { let name: String; let id: String?; var videoSize: Int? }
     let id, mode, text: String
     let image: String?
     var images: [String]?
@@ -37,7 +37,7 @@ final class QueuedAttachments {
     }
 
     var byteCount: Int {
-        images.reduce(0) { $0 + $1.data.count } + files.reduce(0) { $0 + $1.data.count }
+        images.reduce(0) { $0 + $1.data.count } + files.reduce(0) { $0 + ($1.video?.size ?? $1.data.count) }
     }
 
     @MainActor static func load(_ item: QueuedMessage, core: Connection, base: String, lease: String) async throws -> QueuedAttachments {
@@ -64,6 +64,12 @@ final class QueuedAttachments {
             images.append(try DraftImage(queued: data))
         }
         for (index, ref) in refs.enumerated() {
+            if let size = ref.videoSize {
+                let video = try await DraftVideo.download(core: core, base: base, lease: lease, message: item.id,
+                                                          index: index, id: ref.id, size: size)
+                files.append(DraftFile(name: ref.name, data: Data(), video: video))
+                continue
+            }
             let data = try await core.fetch(base + "outbox/file", ["lease": lease, "id": item.id, "index": index]).0
             try check(data, id: ref.id)
             files.append(DraftFile(name: ref.name, data: data))

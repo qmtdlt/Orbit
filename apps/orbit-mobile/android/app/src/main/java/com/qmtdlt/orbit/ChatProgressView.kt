@@ -80,26 +80,48 @@ private fun planIcon(status: String) = when (status) {
     val modifier = if (thought.length > 800) Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()) else Modifier
     SelectionContainer { Text(thought, modifier, fontSize = 13.sp, color = Muted, lineHeight = 18.sp) }
 }
-@Composable fun progressRow(progress: ChatProgress, fallback: String, expandedID: String?, active: Boolean, expand: (String?) -> Unit) {
-    val id = progress.steps.firstOrNull()?.id ?: fallback
-    ChatProgressView(progress, progress.hasDetails && expandedID == id, active) { expand(if (it) id else null) }
+@Composable private fun PlanSummary(plan: List<Live.PlanStep>, expanded: Boolean, active: Boolean, iconSize: DpSize) {
+    val completed = plan.count { it.status == "completed" }
+    val label = if (expanded) "计划" else (plan.firstOrNull { it.status == "in_progress" }
+        ?: plan.lastOrNull { it.status == "completed" } ?: plan.first()).content
+    val text = "$label（$completed/${plan.size}）"
+    val motion = when {
+        completed == plan.size -> "planDone"
+        completed == 0 -> "plan"
+        completed == 1 -> "planFirst"
+        else -> "planNext"
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        CodexStatusIcon(motion, active, activityIcon("list"), iconSize, planCompleted = completed)
+        Hint(text)
+    }
 }
-@Composable private fun ChatProgressView(progress: ChatProgress, expanded: Boolean, active: Boolean, expand: (Boolean) -> Unit) {
+@Composable internal fun ChatProgressView(progress: ChatProgress, expanded: Boolean, active: Boolean,
+                                          agent: ProjectAgent, expand: (Boolean) -> Unit) {
     Column(Modifier.testTag("chat-progress")) {
-        Row(Modifier.fillMaxWidth().testTag("tool-activity-summary").heightIn(min = if (progress.hasDetails) 44.dp else 24.dp)
+        val antigravity = agent == ProjectAgent.antigravity
+        val scale = if (antigravity) 2f / 3f else 1f
+        val iconSize = DpSize(50.dp * scale, 40.dp * scale)
+        Row(Modifier.fillMaxWidth().testTag("tool-activity-summary").heightIn(min = if (antigravity && !progress.hasDetails) 24.dp else 44.dp)
             .clickable(progress.hasDetails) { expand(!expanded) },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Glyph(activityIcon(progress.icon), size = 18, color = Muted)
+            key(progress.motionId) {
+                CodexStatusIcon(progress.motionId, active, activityIcon(progress.icon), iconSize)
+            }
             ProgressText(progress.title, progress.animated && active, Modifier.weight(1f, fill = false))
             if (progress.live && progress.steps.isNotEmpty() && !progress.title.startsWith("正在执行 "))
-                Text("· ${progress.steps.size} 项", fontSize = 12.sp, color = Muted)
+                Text("· ${progress.steps.size} 项", fontSize = 12.sp, color = Muted, maxLines = 1)
             if (progress.hasDetails) Glyph(if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight, size = 15, color = Muted)
         }
         if (progress.hasDetails && (expanded || progress.hasLivePreview)) {
-            Row(Modifier.fillMaxWidth().padding(start = 9.dp, bottom = 6.dp).height(IntrinsicSize.Min)
+            Row(Modifier.fillMaxWidth().padding(start = iconSize.width / 2, bottom = 6.dp).height(IntrinsicSize.Min)
                 .clickable(!expanded) { expand(true) }) {
                 VerticalDivider(color = Rail)
                 Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Keep the icon mounted when switching between the preview and the full list.
+                    if (antigravity && progress.plan.isNotEmpty()) {
+                        PlanSummary(progress.plan, expanded, active && progress.live, iconSize)
+                    }
                     if (expanded) {
                         progress.plan.forEach {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -109,10 +131,6 @@ private fun planIcon(status: String) = when (status) {
                         }
                         progress.thought?.takeIf(String::isNotBlank)?.let { thoughtDetails(it) }
                     } else {
-                        val plan = progress.plan
-                        (plan.firstOrNull { it.status == "in_progress" } ?: plan.lastOrNull { it.status == "completed" } ?: plan.firstOrNull())?.let {
-                            Hint("${it.content}（${plan.count { step -> step.status == "completed" }}/${plan.size}）")
-                        }
                         progress.thoughtSnippet?.let {
                             Hint(it.heading)
                             if (it.body.isNotBlank()) Text(it.body, fontSize = 13.sp, lineHeight = 18.sp, color = Muted, maxLines = if (it.heading == null) 4 else 3)

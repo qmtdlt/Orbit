@@ -199,13 +199,11 @@ struct ClipboardView: View {
     private var quickShareSection: some View {
         Section {
             HStack(spacing: 10) {
-                Button { clipboard.publishPasteboard() } label: {
-                    Label("本机剪贴板", systemImage: "doc.on.clipboard")
-                        .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity)
+                PasteButton(supportedContentTypes: [.image, .text, .url, .data]) { providers in
+                    clipboard.publishPaste(providers)
                 }
-                .buttonStyle(.bordered)
                 .controlSize(.regular)
+                .accessibilityHint("将粘贴的内容共享给已开启的设备")
 
                 Button { selecting = true } label: {
                     Label("选择文件", systemImage: "folder")
@@ -219,7 +217,7 @@ struct ClipboardView: View {
         } header: {
             Text("从本机共享")
         } footer: {
-            Text("Orbit 在前台时检测新复制，系统可能会询问粘贴权限；取用时才传输内容。")
+            Text("在 Orbit 内点复制会自动共享。在其他 App 复制后，点这里的“粘贴”才会共享。")
         }
     }
 
@@ -551,9 +549,7 @@ fileprivate extension UIResponder {
 }
 
 @MainActor @Observable final class ClipboardDraftModel {
-    static let freshWindowMs: Int64 = 5 * 60 * 1000
-
-    var hidden: String?
+    var revealedID: String?
     var work: Task<Void, Never>?
     var selectedRange: ClipboardSelection?
     var insertedDraft: String?
@@ -562,12 +558,11 @@ fileprivate extension UIResponder {
 
     func activeItem(chat: Chat, clipboard: SharedClipboard, phase: ScenePhase,
                     focused: Bool, creating: Bool) -> ClipItem? {
-        guard phase == .active, focused, let item = clipboard.remote,
-              item.id != hidden else { return nil }
-        if work != nil { return item }
+        guard phase == .active, focused, let item = clipboard.remote else { return nil }
+        if work != nil { return revealedID == item.id ? item : nil }
+        guard chat.editingQueueID == nil, !chat.loadingAttachment, clipboard.progress == nil else { return nil }
+        guard clipboard.canSuggest(item, alreadyVisible: revealedID == item.id) else { return nil }
         guard problem(item, chat: chat, clipboard: clipboard, creating: creating) == nil else { return nil }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        guard nowMs - item.at <= Self.freshWindowMs else { return nil }
         return item
     }
 
@@ -610,6 +605,7 @@ fileprivate extension UIResponder {
 
     func resetForChat() {
         work?.cancel()
+        revealedID = nil
         error = nil
         selectedRange = nil
         insertedDraft = nil
@@ -619,9 +615,8 @@ fileprivate extension UIResponder {
         work?.cancel()
     }
 
-    func hide(_ id: String) {
-        work?.cancel()
-        hidden = id
+    func endSuggestion(_ id: String) {
+        if revealedID == id { revealedID = nil }
     }
 
     func take(_ item: ClipItem, chat: Chat, clipboard: SharedClipboard,
@@ -633,7 +628,9 @@ fileprivate extension UIResponder {
         let liveCursor = cursor(chat: chat, focused: focused, allowAnyKind: true, clipboard: clipboard)
         let captured = liveCursor ?? (selectedRange?.range(in: original) != nil ? selectedRange : nil)
         func report(_ message: String) {
-            if fromSheet { chat.notice = message } else { self.error = message }
+            if fromSheet || revealedID != item.id || !clipboard.canSuggest(item, alreadyVisible: true) {
+                chat.notice = message
+            } else { self.error = message }
         }
         if item.kind == .text, !fromSheet, !original.isEmpty, captured == nil {
             report("请先在输入框中确认光标位置，再插入文字")
@@ -695,7 +692,7 @@ fileprivate extension UIResponder {
                 case .file: target.files.append(DraftFile(name: item.name, data: data))
                 case .clear: return
                 }
-                hidden = item.id
+                endSuggestion(item.id)
                 onFocus()
             } catch is CancellationError {
                 if !Task.isCancelled && item == clipboard.current { report("取用已中断，请重试。") }
@@ -773,7 +770,8 @@ struct ClipboardSuggestionPill: View {
                     .disabled(model.work != nil || chat.loadingAttachment || clipboard.progress != nil)
 
                     Button {
-                        model.hide(item.id)
+                        model.cancel()
+                        model.endSuggestion(item.id)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.semibold))
@@ -795,6 +793,15 @@ struct ClipboardSuggestionPill: View {
                 .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
                 .padding(.bottom, 6)
                 .id(item.id)
+                .task(id: item.id) {
+                    let remaining = clipboard.claimSuggestion(item)
+                    guard remaining > 0 else { return }
+                    model.revealedID = item.id
+                    do { try await Task.sleep(for: .milliseconds(remaining)) }
+                    catch { return }
+                    if model.work == nil { model.endSuggestion(item.id) }
+                }
+                .onDisappear { model.endSuggestion(item.id) }
                 .task(id: clipboard.connectionID(for: item)) { await clipboard.loadPreview(for: item) }
             }
         }

@@ -27,7 +27,7 @@ const CHANGED: &str = "剪贴板已更新，请重新确认";
 const OFFLINE: &str = "来源设备离线，请在对方设备上打开 Orbit";
 const TOO_LARGE: &str = "超过共享剪贴板 1 GiB 上限";
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -130,6 +130,16 @@ struct Board {
     notice: Option<String>,
 }
 impl Board {
+    fn publication_time(&self, observed_at: Option<u64>) -> Option<u64> {
+        let last = self.version().map_or(0, |v| v.at);
+        // A newer remote offer or explicit command may have arrived during
+        // debounce. Never re-date the pending system event to overtake it.
+        match observed_at {
+            Some(at) => (at > last).then_some(at),
+            None => Some(now().max(last + 1)),
+        }
+    }
+
     fn version(&self) -> Option<&Offer> {
         self.preparing
             .as_ref()
@@ -209,7 +219,7 @@ impl Node {
         });
         json!({"item":item,"links":links,"notice":board.notice})
     }
-    fn publish(&self, capture: Option<clip_native::Capture>) -> Result<bool, String> {
+    fn publish(&self, mut capture: Option<clip_native::Capture>) -> Result<bool, String> {
         if !self.running() {
             return Err("共享设置已变更，请重试".into());
         }
@@ -228,9 +238,13 @@ impl Node {
             if !self.running() {
                 return Err("共享设置已变更，请重试".into());
             }
+            let Some(at) = state.publication_time(capture.as_ref().and_then(|c| c.observed_at))
+            else {
+                return Ok(false);
+            };
             let offer = Offer {
                 id: Uuid::new_v4().to_string(),
-                at: now().max(state.version().map_or(0, |v| v.at + 1)),
+                at,
                 name: String::new(),
                 kind: "clear".into(),
                 size: 0,
@@ -249,7 +263,7 @@ impl Node {
             (offer, retired)
         };
         let reserved = |state: &Board| self.running() && state.preparing.as_ref() == Some(&offer);
-        let result = if let Some(input) = &capture {
+        let result = if let Some(input) = &mut capture {
             if retired_local {
                 self.changed();
             }
@@ -586,11 +600,21 @@ pub async fn clip_configure(
         canceled: AtomicBool::new(false),
         receiving: Mutex::new(()),
     });
+    let check = node.clone();
     let capture = node.clone();
-    let monitor = clip_native::start_monitor(move |input| {
+    let monitor = clip_native::start_monitor(
+        move |at| {
+            check.running()
+                && check
+                    .state
+                    .lock()
+                    .unwrap()
+                    .publication_time(Some(at))
+                    .is_some()
+        },
         // Capture failures are exposed through the board notice.
-        let _ = capture.publish(Some(input));
-    })?;
+        move |input| capture.publish(Some(input)).unwrap_or(false),
+    )?;
     let mut slot = state.inner().0.lock().unwrap();
     if epoch != state.inner().1.load(Ordering::Acquire) {
         return Ok(());
@@ -687,6 +711,18 @@ mod tests {
             name: String::new(),
             size: 1,
         }
+    }
+
+    #[test]
+    fn delayed_monitor_event_cannot_replace_a_newer_offer() {
+        let mut board = Board::default();
+        assert!(board.accept_remote("phone", text(20)));
+        assert_eq!(board.publication_time(Some(10)), None);
+        assert_eq!(board.publication_time(Some(20)), None);
+        assert_eq!(board.publication_time(Some(21)), Some(21));
+        board.preparing = Some(text(30));
+        assert_eq!(board.publication_time(Some(25)), None);
+        assert!(board.publication_time(None).unwrap() > 30);
     }
 
     #[test]

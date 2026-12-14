@@ -56,6 +56,31 @@ export const clipItem = computed(() => clipStatus.value.item)
 export const remoteItem = computed(() =>
   clipItem.value?.key === localKey.value ? undefined : clipItem.value,
 )
+// Keep only offer IDs and deadlines across tabs and app restarts. A reconnect
+// can replay an offer, but must never start a new suggestion window.
+const suggestionKey = 'orbit.clipboard.suggestions'
+const suggestionWindowMs = 30_000
+let suggested: Record<string, number> = {}
+export function claimClipSuggestion(item: ClipboardItem) {
+  const now = Date.now()
+  const expires = item.at + suggestionWindowMs
+  if (expires <= now || suggested[item.id]) return 0
+  try {
+    const saved = JSON.parse(localStorage.getItem(suggestionKey) || '{}')
+    if (saved && typeof saved === 'object') suggested = { ...saved, ...suggested }
+  } catch {
+    // Storage may be unavailable. Still deduplicate within this process.
+  }
+  suggested = Object.fromEntries(Object.entries(suggested).filter(([, end]) => end > now))
+  if (suggested[item.id]) return 0
+  suggested[item.id] = expires
+  try {
+    localStorage.setItem(suggestionKey, JSON.stringify(suggested))
+  } catch {
+    // Keep the in-memory record.
+  }
+  return Math.min(suggestionWindowMs, expires - now)
+}
 export const sourceName = computed(() =>
   clipItem.value?.key === localKey.value
     ? '本机'
@@ -304,6 +329,7 @@ export async function receiveClip<T>(item: ClipboardItem, action: 'copy' | 'save
   if (clipBusy.value) throw Error('正在接收其他内容')
   if (remoteItem.value?.id !== item.id) throw Error('共享剪贴板已更新，请重新确认')
   if (clipProblem.value) throw Error(clipProblem.value)
+  claimClipSuggestion(item)
   clipBusy.value = true
   progress.value = 0
   try {

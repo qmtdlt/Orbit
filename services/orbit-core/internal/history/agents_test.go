@@ -14,6 +14,25 @@ import (
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 )
 
+func TestAntigravityNegotiatedSlashCommands(t *testing.T) {
+	w := agySession{id: "s", client: &acp.Client{CanFork: true}}
+	event := func(body string) {
+		w.observe("session/update", json.RawMessage(`{"sessionId":"s","update":`+body+`}`))
+	}
+	event(`{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact"},{"name":"goal"},{"name":"logout"}]}`)
+	event(`{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]}]}`)
+	first, _ := w.Snapshot()
+	if !slices.Equal(first.Commands, []string{"compact", "goal", "plan", "btw"}) || first.Goal != nil || len(first.GoalActions) > 0 {
+		t.Fatalf("invalid AGY capabilities: %+v", first)
+	}
+	event(`{"sessionUpdate":"available_commands_update","availableCommands":[]}`)
+	event(`{"sessionUpdate":"current_mode_update","currentModeId":"plan"}`)
+	second, _ := w.Snapshot()
+	if !slices.Equal(second.Commands, []string{"plan", "btw"}) || second.Options[0].Current != "plan" || first.Options[0].Current != "default" {
+		t.Fatalf("stale AGY command or mode: %+v", second)
+	}
+}
+
 func TestAntigravityTurnStatus(t *testing.T) {
 	w := agySession{client: &acp.Client{}}
 	w.live.Start("prompt")

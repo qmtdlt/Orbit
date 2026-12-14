@@ -37,6 +37,13 @@ func (s Store) dir(session string) string {
 	return filepath.Join(string(s), fmt.Sprintf("%x", sha256.Sum256([]byte(session))))
 }
 func AtomicWrite(path string, data []byte) error {
+	return atomicWrite(path, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+func atomicWrite(path string, write func(*os.File) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -45,7 +52,7 @@ func AtomicWrite(path string, data []byte) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(data)
+	err = write(f)
 	if err == nil {
 		err = f.Sync()
 	}

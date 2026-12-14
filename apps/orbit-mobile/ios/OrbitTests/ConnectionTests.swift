@@ -12,17 +12,21 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(ClipPeer.instanceBase("oc-0123"))
     }
 
-    func testOnlyRecentAppleCopiesCanSuppressPasteboardChanges() {
+    @MainActor
+    func testShareUsesTheProviderDeliveredByPasteButton() async throws {
+        let delivered = NSItemProvider(object: "点按粘贴时的文字" as NSString)
+        let text = try await SharedClipboard.pastedText(from: delivered)
+        XCTAssertEqual(text, "点按粘贴时的文字")
+        XCTAssertTrue(ClipItem.validText(text))
+
+        let privateLink = NSItemProvider(object: "orbit://private" as NSString)
+        let link = try await SharedClipboard.pastedText(from: privateLink)
+        XCTAssertFalse(ClipItem.validText(link))
+    }
+
+    func testRepeatedClipboardOfferDoesNotBecomeNewer() {
         let copy = ClipItem(id: UUID().uuidString.lowercased(), at: 10_000, source: "peer",
                             kind: .text, name: "", size: 1)
-        XCTAssertFalse(copy.mayMirrorPasteboard(from: .windows, now: 10_100))
-        XCTAssertFalse(copy.mayMirrorPasteboard(from: .android, now: 10_100))
-        XCTAssertFalse(copy.mayMirrorPasteboard(from: .androidTablet, now: 10_100))
-        XCTAssertFalse(copy.mayMirrorPasteboard(from: .linux, now: 10_100))
-        XCTAssertFalse(copy.mayMirrorPasteboard(from: nil, now: 10_100))
-        XCTAssertTrue(copy.mayMirrorPasteboard(from: .mac, now: 10_100))
-        XCTAssertTrue(copy.mayMirrorPasteboard(from: .iphone, now: 10_100))
-        XCTAssertFalse(copy.mayMirrorPasteboard(from: .ipad, now: 15_000))
         let replay = ClipItem(id: copy.id, at: 10_200, source: "peer", kind: .text, name: "", size: 1)
         XCTAssertFalse(replay.newer(than: copy))
     }
@@ -287,8 +291,13 @@ final class ConnectionTests: XCTestCase {
         for path in ["pair/request", "v1/push", "v1/projects", "v1/projects/folder/remove"] {
             XCTAssertNil(OrbitHTTP.readTimeout(path, body: [:]), path)
         }
-        for action in ["takeover", "prompts", "stop", "permission", "outbox", "config", "release", "unknown"] {
+        for action in ["takeover", "prompts", "stop", "permission", "outbox", "config", "release", "goal", "side", "unknown"] {
             XCTAssertNil(OrbitHTTP.readTimeout("v1/sessions/thread/" + action, body: [:]), action)
+        }
+        let side = "v1/sessions/thread/side"
+        XCTAssertNotNil(OrbitHTTP.readTimeout(side, body: ["action": "read"]))
+        for action in ["ask", "cancel", "clear"] {
+            XCTAssertNil(OrbitHTTP.readTimeout(side, body: ["action": action]), action)
         }
     }
 
@@ -321,5 +330,28 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(ChatSendMode.requiresIdle("/future-command argument"))
         XCTAssertFalse(ChatSendMode.requiresIdle("/$skill argument"))
         XCTAssertFalse(ChatSendMode.requiresIdle("/Users/example/notes"))
+    }
+
+    func testSlashMenuUsesAdvertisedCommandsAndOnlyCompletesTheFirstWord() {
+        let available = ["plan", "btw", "logout", "compact", "custom"]
+        XCTAssertEqual(ChatCommand.suggestions(for: " /", available: available), [.compact, .btw, .plan])
+        XCTAssertEqual(ChatCommand.suggestions(for: "/PL", available: available), [.plan])
+        for text in ["/", "/goal"] {
+            XCTAssertTrue(ChatCommand.suggestions(for: text, available: []).isEmpty)
+        }
+        for text in ["/plan ", "/btw\n问题", "/Users/path", "/$skill", "解释 /compact"] {
+            XCTAssertTrue(ChatCommand.suggestions(for: text, available: available).isEmpty)
+        }
+    }
+
+    func testCommandsPreserveMultilineQuestionsAndIgnorePaths() throws {
+        let input = try XCTUnwrap(ChatCommand.parse("  /btw\t 这是哪里？\n能举个例子吗？  "))
+        XCTAssertEqual(input.command, .btw)
+        XCTAssertEqual(input.argument, "这是哪里？\n能举个例子吗？")
+        XCTAssertEqual(ChatCommand.parse("/ btw 顺便问")?.command, .btw)
+        XCTAssertEqual(ChatCommand.parse("/plan")?.argument, "")
+        for text in ["解释 /btw", "/btw/foo", "/btw2", "/$goal", " /goal.txt", "/goal\\file"] {
+            XCTAssertNil(ChatCommand.parse(text))
+        }
     }
 }

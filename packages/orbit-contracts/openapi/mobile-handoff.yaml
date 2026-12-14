@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Orbit 手机会话接续
-  version: 1.7.0
+  version: 1.8.0
 security:
   - device: []
 paths:
@@ -45,6 +45,7 @@ paths:
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   chatDelivery: {const: '1', description: 支持为消息指定发送方式}
+                  slashCommands: {const: '1', description: 支持会话命令、目标操作和旁问。接手后按 live.commands 和 live.goalActions 显示当前可用功能。旧版未声明时保留原有方案和目标入口，禁止将旁问或目标操作降级为普通提问。}
                   chatAttachmentCount: {type: string, pattern: '^[1-9][0-9]*$', examples: ['9'], description: 每条消息的图片和文件合计数量上限}
                   chatAttachmentBytes: {type: string, pattern: '^[1-9][0-9]*$', examples: ['20971520'], description: 每条消息的图片和文件经 Base64 解码后合计字节上限}
                   chatImageBytes: {type: string, pattern: '^[1-9][0-9]*$', examples: ['8388608'], description: 单张图片经 Base64 解码后的字节上限}
@@ -536,6 +537,17 @@ paths:
     parameters:
       - {$ref: '#/components/parameters/session'}
     post:
+      description: |
+        slashCommands 为字符串 1 时，按 live.commands 选择命令。仅识别正文开头完整的命令名，忽略大小写和首尾空白，参数以空白分隔。正文中的提及、/Users/me/code 和 /$skill 保持原样。
+        主对话命令建议用 queue，须等当前回合空闲才投递，steer 和 sendNow 不能让命令插入运行中的回合。入队和投递时都会核对会话能力。只有带任务正文的 /plan 可以附带图片或文件。
+
+        - `/plan` 在投递时切换普通和方案模式，不发送提问。`/plan 任务` 先开启方案模式，再发送去掉前缀的正文，任务开头不能嵌套其他命令。
+        - `/compact` 压缩上下文。Codex 不接受参数，Antigravity 可附加说明。
+        - `/goal 目标` 设置目标。Codex 的目标正文最多 4000 个 UTF-16 码元。单独输入 `/goal` 时由客户端显示 live.goal 或提示补充目标。pause、resume 和 clear 走 goal 接口。
+        - `/review` 可附加审查要求。`/status` 不接受参数，Codex 的结果见 live.commandStatus。
+        - `/btw` 仅打开旁问面板，有问题时去掉命令前缀调用 side 接口。向 prompts 发送 `/btw` 会返回 400。
+
+        单独的 /plan 和 /status 不生成首条会话标题。两者都可能只有投递回执，不能等待 updates 出现对应的历史记录。
       requestBody:
         required: true
         content:
@@ -574,14 +586,14 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/QueuedMessage'}
         '200':
-          description: 提问已插入，通过 updates 读取后续回复
+          description: 投递已确认。普通提问通过 updates 读取后续回复，命令结果以 live 为准。
           content:
             application/json:
               schema:
                 type: object
                 required: [messageId]
                 properties:
-                  messageId: {type: string}
+                  messageId: {type: string, description: 投递回执编号。单独的 /plan 返回以 orbit-plan- 开头的合成编号。/status 的回执与 live.commandStatus 中的助手回复编号用途不同。}
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/outbox:
     parameters:
@@ -683,7 +695,7 @@ paths:
               required: [lease]
               properties:
                 lease: {type: string}
-                whenIdle: {type: boolean, default: false, description: 仅当主机声明 releaseWhenIdle 时可传。为 true 时等待正在提交的消息、回复、审批及可执行队列完成后释放。失败队列保留供原设备核对。}
+                whenIdle: {type: boolean, default: false, description: 仅当主机声明 releaseWhenIdle 时可传。为 true 时等待正在提交的消息、回复、旁问、审批及可执行队列完成后释放。失败队列保留供原设备核对。}
       responses:
         '200':
           description: 已释放，或已接受空闲后自动释放的请求。重复跟读不会撤销此请求。
@@ -728,8 +740,33 @@ paths:
                   elapsedMs: {type: integer, minimum: 0, description: 已结束回合的耗时毫秒数。起点未知时省略。}
                   outcome: {type: string, enum: [completed, stopped, failed], description: 回合如何结束。单项工具的结果由 activity 表示。}
                   promptMessageId: {type: string, description: 启动本轮的用户消息编号，中途补充不会更换该编号。}
-                  planMode: {type: boolean, description: 当前是否处于方案模式。适配器未提供切换能力时省略。}
-                  canSetGoal: {type: boolean, description: 当前会话提供 /goal 命令}
+                  commands:
+                    type: array
+                    description: 当前租约可用的命令名，小写且不含前导斜杠。空数组表示当前没有可用命令。旧版 Core 可省略。
+                    items: {type: string, enum: [compact, plan, goal, btw, review, status]}
+                  planMode: {type: boolean, description: Codex 当前是否处于方案模式，未提供切换能力时省略。Antigravity 使用 options 中 configId 为 mode 的 currentValue。}
+                  canSetGoal: {type: boolean, description: 兼容旧客户端的 Codex 目标入口。支持 slashCommands 时以 commands 为准。}
+                  compaction: {type: string, enum: [in_progress, completed, failed, cancelled], description: 当前回合的上下文压缩状态。未收到状态时省略，回合正常结束不代表压缩成功。}
+                  commandStatus:
+                    type: object
+                    description: Codex 最近一次 /status 的完整临时结果，保留到下一次查询或释放租约。每次整体替换，独立于 text 的 append 和 offset，不追加到主对话历史。
+                    required: [messageId, text]
+                    properties:
+                      messageId: {type: string, description: 临时助手回复的编号，可用于去重。}
+                      text: {type: string, description: 截至本次响应的状态文本。}
+                  goal:
+                    type: object
+                    description: 适配器报告的当前目标。未提供或清除后省略。
+                    required: [objective, status]
+                    properties:
+                      objective: {type: string}
+                      status: {type: string, examples: [active, paused, blocked, limited, complete]}
+                      tokensUsed: {type: integer, description: 已使用的 token 数}
+                      timeUsedSeconds: {type: integer, description: 已使用的秒数}
+                  goalActions:
+                    type: array
+                    description: 适配器支持的目标操作，执行前还须核对 goal.status。省略时不提供操作入口。
+                    items: {type: string, enum: [pause, resume, clear]}
                   canListPlugins: {type: boolean, description: 可查询当前 Codex 项目的已启用插件和会话技能}
                   messageId: {type: string}
                   text: {type: string}
@@ -773,6 +810,85 @@ paths:
                             properties:
                               name: {type: string}
                               value: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/goal:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: |
+        仅持有写入租约且有提问权限的设备可以操作当前 Codex 目标。设置新目标时通过 prompts 发送 `/goal 目标`。
+        需要 live.goal 且 action 在 live.goalActions 内。pause 仅用于 active，clear 清除现有目标，两者在主回合运行中也可用。
+        resume 仅用于 paused、blocked 或 limited，会启动新回合，须等待主回合、待发送队列和设置恢复完成。
+        操作冲突或目标状态改变时返回 409，适配器未确认时返回 502。请核对最新 live 状态后再操作。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [lease, action]
+              properties:
+                lease: {type: string}
+                action: {type: string, enum: [pause, resume, clear]}
+      responses:
+        '200':
+          description: 操作已确认，后续目标状态通过 live 同步。
+          content:
+            application/json:
+              schema: {type: boolean, const: true}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/side:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: |
+        持有写入租约且有提问权限的设备使用 /btw 时调用。每个租约有一个独立的多轮旁问，可与主回合并行。旁问不进入主对话的历史、队列或完成通知。
+        Codex 使用临时只读分支。Antigravity 可能保留分支记录，清空仅重置面板。释放租约后丢弃 Core 中的旁问状态。
+
+        - ask 要求 live.commands 包含 btw。每次新问题使用新 requestId，一次只能处理一个问题。仅最近一条问题可用相同编号和正文重试，返回当前快照。沿用已清空、已被后续问题替代或正文不符的编号返回 409。
+        - read 随时读取完整快照。running 为 true 时可定期轮询，以每次返回的 messages 替换面板内容。
+        - cancel 仅停止当前旁问，保留已有内容供继续追问。clear 停止旁问并清空面板。两者都要带上次快照的 requestId，编号过期时返回 409。
+
+        已有 64 条消息或已有正文加新问题超过 384 KiB 时，ask 返回 409，需清空后再提问。单次回答超过 128 KiB 或运行超过 15 分钟时停止，错误见快照的 error。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [lease, action]
+              properties:
+                lease: {type: string}
+                action: {type: string, enum: [ask, read, cancel, clear]}
+                requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$'}
+                text: {type: string, description: 去掉 /btw 前缀的纯文字问题。去除首尾空白后不能为空，最多 32768 个 UTF-8 字节。}
+              allOf:
+                - if: {properties: {action: {enum: [ask, cancel, clear]}}}
+                  then: {required: [requestId]}
+                - if: {properties: {action: {const: ask}}}
+                  then: {required: [text]}
+      responses:
+        '200':
+          description: 当前旁问快照。ask 立即返回，创建分支或回答失败时通过后续 read 获取错误。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages, running]
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      type: object
+                      required: [role, text]
+                      properties:
+                        role: {type: string, enum: [user, assistant]}
+                        text: {type: string}
+                  running: {type: boolean}
+                  requestId: {type: string, description: 最近一条旁问的请求编号，未提问或已清空时省略。}
+                  error: {type: string, description: 旁问已停止或失败的说明。}
         default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/permission:
     parameters:
@@ -967,7 +1083,7 @@ components:
           properties:
             replyId: {type: string}
             text: {type: string}
-        receipts: {type: [object, 'null'], additionalProperties: {type: string}, description: 持有设备最近已投递的请求编号到历史消息编号的映射。旧版 Core 省略此字段。}
+        receipts: {type: [object, 'null'], additionalProperties: {type: string}, description: 持有设备最近已投递的请求编号到投递回执编号的映射。部分命令没有对应的历史消息。旧版 Core 省略此字段。}
         delivering: {type: string, description: 正在投递的待发送消息编号}
         state: {enum: [readOnly, available, occupied, opening, ready, busy]}
         lease: {type: string}

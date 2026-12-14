@@ -1410,6 +1410,7 @@ dialog p {
   grid-row: 2;
 }
 .thread {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;

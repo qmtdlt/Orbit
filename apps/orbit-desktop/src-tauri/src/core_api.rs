@@ -537,6 +537,8 @@ fn allowed(path: &str, post: bool) -> bool {
                         | "takeover"
                         | "prompts"
                         | "stop"
+                        | "goal"
+                        | "side"
                         | "release"
                         | "config"
                         | "permission"
@@ -834,6 +836,15 @@ mod tests {
     fn writer_status_is_read_only() {
         assert!(allowed("sessions/one/writer", false));
         assert!(!allowed("sessions/one/writer", true));
+    }
+
+    #[test]
+    fn chat_controls_require_post_for_one_session() {
+        for action in ["goal", "side"] {
+            assert!(allowed(&format!("sessions/agy-one/{action}"), true));
+            assert!(!allowed(&format!("sessions/one/{action}"), false));
+            assert!(!allowed(&format!("sessions/one/{action}/ask"), true));
+        }
     }
 
     #[test]

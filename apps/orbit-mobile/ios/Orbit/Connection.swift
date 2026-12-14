@@ -114,6 +114,7 @@ enum OrbitHTTP {
         case ("v1/sessions/{id}/outbox/file", false): return 105
         case ("v1/conversations", true), ("v1/projects", true), ("v1/projects/{id}/sessions", true): return 30
         case ("v1/sessions/{id}/live", false): return 32 // Core waits up to 20s for a change.
+        case ("v1/sessions/{id}/side", false) where body?["action"] as? String == "read": return 15
         case ("v1/sessions/{id}/updates", false):
             return (body?["cursor"] as? String)?.isEmpty == false ? 15 : 45
         default: return nil
@@ -146,18 +147,20 @@ enum OrbitHTTP {
 
     static func fetch(_ path: String, _ body: [String: Any]?, at origin: URL, ticket: String?,
                       session: URLSession? = nil, timeout: TimeInterval = 105,
-                      pairedOrigin: URL? = nil, audio: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+                      pairedOrigin: URL? = nil, audio: Data? = nil, video: VideoChunk? = nil) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         var req = URLRequest(url: origin.appendingPathComponent(path))
         req.timeoutInterval = timeout
         if let ticket {
             req.setValue("__Host-orbit-device=" + ticket, forHTTPHeaderField: "Cookie")
         }
-        if body != nil || audio != nil {
+        if body != nil || audio != nil || video != nil {
             req.httpMethod = "POST"
             req.setValue((pairedOrigin ?? origin).absoluteString, forHTTPHeaderField: "Origin")
             req.setValue("1", forHTTPHeaderField: "X-Orbit-Permissions")
-            if let audio {
+            if let video {
+                video.apply(to: &req)
+            } else if let audio {
                 req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
                 req.httpBody = audio
             } else if let body {
@@ -907,10 +910,11 @@ struct SessionPreferences {
         }
     }
 
-    func fetch(_ path: String, _ body: [String: Any]? = nil, audio: Data? = nil) async throws -> (Data, HTTPURLResponse) {
+    func fetch(_ path: String, _ body: [String: Any]? = nil, audio: Data? = nil,
+               video: VideoChunk? = nil) async throws -> (Data, HTTPURLResponse) {
         // A submitted recording may already have incurred a charge. Use the
         // normal paired transfer channel, never the automatic read retry.
-        let readTimeout = audio == nil ? OrbitHTTP.readTimeout(path, body: body) : nil
+        let readTimeout = audio == nil && video == nil ? OrbitHTTP.readTimeout(path, body: body) : nil
         let channel = HostSessions.Channel(path)
         var timeout = readTimeout ?? (["v1/workspace", "v1/workspace/invite", QuickPromptTransfer.path,
                                        "v1/access", "v1/access/policy"].contains(path) ? 10 : 105)
@@ -941,7 +945,7 @@ struct SessionPreferences {
             do {
                 let result = try await OrbitHTTP.fetch(path, fields, at: current.endpoint.url,
                                                        ticket: record.credentials.ticket, session: session, timeout: timeout,
-                                                       pairedOrigin: record.credentials.origin, audio: audio)
+                                                       pairedOrigin: record.credentials.origin, audio: audio, video: video)
                 guard isPaired, !Task.isCancelled else { throw CancellationError() }
                 if readTimeout != nil, generation != router.generation { throw URLError(.cancelled) }
                 router.connected(current)

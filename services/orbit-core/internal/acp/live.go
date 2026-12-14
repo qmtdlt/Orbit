@@ -82,26 +82,31 @@ func (t *TurnStatus) Finish(outcome string) {
 
 type Live struct {
 	TurnStatus
-	PlanMode         *bool        `json:"planMode,omitempty"`
-	CanSetGoal       bool         `json:"canSetGoal,omitempty"`
-	CanListPlugins   bool         `json:"canListPlugins,omitempty"`
-	Permissions      []Permission `json:"permissions,omitempty"`
-	LatestActivityID string       `json:"latestActivityId,omitempty"`
-	ActiveTurn       uint64       `json:"activeTurn,omitempty"`
-	Epoch            uint64       `json:"epoch"`
-	Append           bool         `json:"append,omitempty"`
-	Activity         []Activity   `json:"activity,omitempty"`
-	ActivityVersion  uint64       `json:"activityVersion,omitempty"`
-	Thought          string       `json:"thought,omitempty"`
-	ThoughtVersion   uint64       `json:"thoughtVersion,omitempty"`
-	Plan             []PlanStep   `json:"plan,omitempty"`
-	PlanVersion      uint64       `json:"planVersion,omitempty"`
-	Version          uint64       `json:"version"`
-	Phase            string       `json:"phase"`
-	PromptMessageID  string       `json:"promptMessageId,omitempty"`
-	ID               string       `json:"messageId,omitempty"`
-	Text             string       `json:"text,omitempty"`
-	Options          []Option     `json:"options"`
+	Commands         []string       `json:"commands"`
+	GoalActions      []string       `json:"goalActions,omitempty"`
+	Goal             *Goal          `json:"goal,omitempty"`
+	Compaction       string         `json:"compaction,omitempty"`
+	CommandStatus    *CommandStatus `json:"commandStatus,omitempty"`
+	PlanMode         *bool          `json:"planMode,omitempty"`
+	CanSetGoal       bool           `json:"canSetGoal,omitempty"`
+	CanListPlugins   bool           `json:"canListPlugins,omitempty"`
+	Permissions      []Permission   `json:"permissions,omitempty"`
+	LatestActivityID string         `json:"latestActivityId,omitempty"`
+	ActiveTurn       uint64         `json:"activeTurn,omitempty"`
+	Epoch            uint64         `json:"epoch"`
+	Append           bool           `json:"append,omitempty"`
+	Activity         []Activity     `json:"activity,omitempty"`
+	ActivityVersion  uint64         `json:"activityVersion,omitempty"`
+	Thought          string         `json:"thought,omitempty"`
+	ThoughtVersion   uint64         `json:"thoughtVersion,omitempty"`
+	Plan             []PlanStep     `json:"plan,omitempty"`
+	PlanVersion      uint64         `json:"planVersion,omitempty"`
+	Version          uint64         `json:"version"`
+	Phase            string         `json:"phase"`
+	PromptMessageID  string         `json:"promptMessageId,omitempty"`
+	ID               string         `json:"messageId,omitempty"`
+	Text             string         `json:"text,omitempty"`
+	Options          []Option       `json:"options"`
 }
 
 type PromptSuggestion struct {
@@ -116,6 +121,12 @@ type Completion struct {
 }
 
 type liveFeed struct {
+	commands         []string
+	goal             *Goal
+	goalActivity     time.Time
+	compaction       string
+	statusPending    bool
+	commandStatus    *CommandStatus
 	planMode         *bool
 	canSetGoal       bool
 	skills           []Command
@@ -217,6 +228,7 @@ func (l *liveFeed) setOptions(raw []json.RawMessage) {
 }
 
 func (l *liveFeed) setCommands(commands []Command) {
+	menu := MenuCommands(commands)
 	goal := false
 	skills := []Command{}
 	seen := map[string]bool{}
@@ -233,6 +245,7 @@ func (l *liveFeed) setCommands(commands []Command) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.canSetGoal, l.skills = goal, skills
+	l.commands = menu
 	l.signal()
 }
 
@@ -259,6 +272,13 @@ func (w *Writer) SnapshotSince(known LiveVersions) (Live, <-chan struct{}) {
 	data, changed := w.live.snapshotSince(known)
 	if w.client != nil {
 		data.Permissions = w.PendingPermissions()
+		data.GoalActions = w.client.GoalActions
+		if w.client.CanFork {
+			data.Commands = append(data.Commands, "btw")
+		}
+	}
+	if data.PlanMode != nil {
+		data.Commands = append(data.Commands, "plan")
 	}
 	data.CanListPlugins = w.cwd != ""
 	return data, changed
@@ -305,6 +325,7 @@ func (l *liveFeed) snapshotSince(known LiveVersions) (Live, <-chan struct{}) {
 		reply = reply[known.Offset:]
 	}
 	return Live{
+		Commands: append([]string{}, l.commands...), Goal: l.goal, Compaction: l.compaction, CommandStatus: l.commandStatus,
 		TurnStatus: turn, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
 		Phase: l.phase, PromptMessageID: l.promptMessageID, ID: l.id, Text: string(reply), Append: delta, Options: l.options,
 		Activity: activity, ActivityVersion: l.activityVersion, LatestActivityID: latest,
@@ -321,6 +342,8 @@ func unfinishedTool(step Activity) bool {
 // Called before the listener starts. A resume can replay many historic
 // running/idle pairs. Only preserve a still-running turn, with unknown start.
 func (l *liveFeed) finishReplay() {
+	l.commandStatus, l.statusPending = nil, false
+	l.compaction = ""
 	l.awaitingStart = time.Time{}
 	l.turn = TurnStatus{}
 	if l.running {
@@ -405,6 +428,8 @@ func activityTitle(s string) string {
 }
 
 func (l *liveFeed) resetPreview(promptID string) {
+	l.statusPending = false
+	l.compaction = ""
 	// Retain just the counter until running confirms the new turn.
 	l.turn = TurnStatus{TurnID: l.turn.TurnID}
 	l.promptMessageID = promptID
@@ -436,6 +461,7 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 			// change which prompt started the turn.
 			if l.promptMessageID == "" && id != "" {
 				l.promptMessageID = id
+				l.markStatusPrompt(content)
 				if !l.running {
 					l.awaitingStart = time.Now()
 				}
@@ -444,6 +470,7 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 			return
 		}
 		l.resetPreview(id)
+		l.markStatusPrompt(content)
 		if id != "" {
 			l.awaitingStart = time.Now()
 		}
@@ -513,6 +540,22 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 				return
 			}
 		}
+		if l.statusPending {
+			var text strings.Builder
+			if kind == "agent_message_chunk" && l.commandStatus != nil && l.commandStatus.MessageID == id {
+				text.WriteString(l.commandStatus.Text)
+			}
+			for _, b := range blocks {
+				if b.Type == "text" && text.Len()+len(b.Text) <= 32<<10 {
+					text.WriteString(b.Text)
+				}
+			}
+			if text.Len() != 0 {
+				l.commandStatus = &CommandStatus{MessageID: id, Text: text.String()}
+				l.signal()
+			}
+			return
+		}
 		if l.id != id {
 			// A single phone poll can cover several tool calls and the start
 			// of the next reply. Record their order at the event source.
@@ -550,6 +593,20 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 
 // Caller holds mu. Idle snapshots filter unfinished tools.
 func (l *liveFeed) finish(outcome string) {
+	statusOnly := l.statusPending
+	l.statusPending = false
+	if l.running && l.goal != nil && l.goal.Status == "active" {
+		l.goalActivity = time.Now()
+	}
+	if l.compaction == "in_progress" {
+		l.compaction = "failed"
+		if outcome == "stopped" {
+			l.compaction = "cancelled"
+		} else if outcome == "completed" {
+			// A normal turn boundary alone isn't proof of compaction.
+			l.compaction = ""
+		}
+	}
 	if len(l.activity) != 0 && l.phase != "idle" {
 		l.activityVersion = l.version + 1
 	}
@@ -557,7 +614,7 @@ func (l *liveFeed) finish(outcome string) {
 	if l.running {
 		l.running = false
 		l.turn.Finish(outcome)
-		if l.onCompletion != nil {
+		if l.onCompletion != nil && !statusOnly {
 			go l.onCompletion(Completion{Outcome: outcome, Reply: l.reply.String()})
 		}
 	}

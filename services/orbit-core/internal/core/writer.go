@@ -18,6 +18,8 @@ const writerIdle = 5 * time.Minute
 var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 type writeSession struct {
+	side                *sideConversation
+	sideRequests        map[string]string
 	box                 outbox
 	savedSettings       sessionSettings
 	boxRevision         uint64
@@ -84,6 +86,9 @@ func (s *Server) stopWriter(id string, v *writeSession) {
 		return
 	}
 	delete(s.writers, id)
+	if v.side != nil {
+		v.side.close()
+	}
 	close(v.stop)
 	if v.operating || v.stopping {
 		v.cancel()
@@ -245,7 +250,7 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 // for the whole answer. Never count time spent waiting for the user's approval.
 func (v *writeSession) deliveryExpired(now time.Time) bool {
 	if p, ok := v.client.(permissionWriter); ok && len(p.PendingPermissions()) > 0 {
-		if v.delivering != "" {
+		if !v.deliverySince.IsZero() {
 			v.deliverySince = now
 		}
 		return false
@@ -257,7 +262,7 @@ func (v *writeSession) deliveryExpired(now time.Time) bool {
 			return now.Sub(t) >= 75*time.Second
 		}
 	}
-	if v.delivering == "" || v.deliverySince.IsZero() {
+	if v.deliverySince.IsZero() {
 		return false
 	}
 	if source, ok := v.client.(interface{ LastActivity() time.Time }); ok {
@@ -285,6 +290,9 @@ func (v *writeSession) wakeDispatch() {
 // Called under writeMu. Automatic cleanup can leave a failed queue on disk
 // for its owner to retry. Manual release still requires an empty queue.
 func (v *writeSession) canRelease(automatic bool) bool {
+	if v.side != nil && v.side.Running {
+		return false
+	}
 	if v.client == nil || v.operating || v.stopping || v.delivering != "" || v.pendingWrites != 0 {
 		return false
 	}
@@ -292,6 +300,9 @@ func (v *writeSession) canRelease(automatic bool) bool {
 		return false
 	}
 	if p, ok := v.client.(permissionWriter); ok && len(p.PendingPermissions()) > 0 {
+		return false
+	}
+	if source, ok := v.client.(interface{ GoalContinuing() bool }); automatic && ok && source.GoalContinuing() {
 		return false
 	}
 	return !v.client.Busy()
@@ -408,9 +419,12 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
-	if v := s.writers[id]; v != nil && v.owner == d.ID && v.client != nil {
-		v.pendingWrites++
-		defer s.finishPendingWrite(v)
+	pinned := s.writers[id]
+	if pinned != nil && pinned.owner == d.ID && pinned.client != nil {
+		pinned.pendingWrites++
+		defer s.finishPendingWrite(pinned)
+	} else {
+		pinned = nil
 	}
 	s.writeMu.Unlock()
 	// Only grant the longer body deadline to authorized uploads. The regular
@@ -429,6 +443,13 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	if len(b.Settings) != 0 && b.Mode != "queue" {
 		problem(w, 400, "带会话设置的消息需要排队发送")
 		return
+	}
+	if name, _ := slashCommand(b.Text); pinned != nil && pinned.lease == b.Lease && (name == "goal" || name == "compact" || name == "review" || name == "status") {
+		if source, ok := pinned.client.(interface{ WaitForCommands(context.Context) }); ok {
+			ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+			source.WaitForCommands(ctx)
+			cancel()
+		}
 	}
 	if b.Mode != "" {
 		s.enqueue(w, r, b)
@@ -460,6 +481,11 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
 		s.writeMu.Unlock()
 		problem(w, 409, "当前正在回复，请稍后重试")
+		return
+	}
+	if err := v.validateCommand(id, m.Text, false); err != nil {
+		s.writeMu.Unlock()
+		problem(w, 400, err.Error())
 		return
 	}
 	next := v.box

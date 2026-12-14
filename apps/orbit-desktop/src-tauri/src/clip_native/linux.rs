@@ -75,7 +75,7 @@ pub(super) fn own_copy() -> bool {
         .unwrap_or(false)
 }
 
-pub(super) fn read() -> Result<Content> {
+pub(super) fn read(_automatic: bool) -> Result<Content> {
     on_main(|| {
         let board = clipboard();
         let targets = board.wait_for_targets().unwrap_or_default();

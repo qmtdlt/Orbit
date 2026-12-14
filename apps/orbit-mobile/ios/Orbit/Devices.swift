@@ -461,7 +461,7 @@ private struct RecentSection: View {
                     .foregroundStyle(.secondary)
                     .font(.caption)
                 }
-                .lineLimit(2)
+                .lineLimit(row.conversationCore == nil ? 2 : 1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let core = row.conversationCore {

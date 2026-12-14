@@ -83,12 +83,19 @@ suspend fun authenticate(context: android.content.Context, reason: String) = sus
         click = {
             val board = requireNotNull(store.app.getSystemService(ClipboardManager::class.java))
             val data = ClipData.newPlainText("Orbit", value)
-            data.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+            val token = uuid()
+            val marker = "com.qmtdlt.orbit.invite"
+            data.description.extras = PersistableBundle().apply {
+                putBoolean(clipSensitive, true)
+                putString(marker, token)
+            }
             board.setPrimaryClip(data)
             copied = true
             store.scope.launch {
                 delay(120000)
-                runCatching { if (board.primaryClip?.getItemAt(0)?.text?.toString() == value) board.clearPrimaryClip() }
+                runCatching {
+                    if (board.primaryClipDescription?.extras?.getString(marker) == token) board.clearPrimaryClip()
+                }
             }
         })
 }
@@ -365,7 +372,7 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
                     FormRow("加入诊断", click = { expanded = !expanded }) {
                         Glyph(if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, color = Muted)
                     }
-                    if (expanded) DiagnosticRows(report)
+                    if (expanded) DiagnosticRows(report, store.clipboard)
                 }
             }
         }

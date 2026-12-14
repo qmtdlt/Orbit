@@ -1,0 +1,2154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orbit SSH 移动端键盘 · 交互原型</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page-bg: #0c0d10;
+  --panel-bg: #15171c;
+  --panel-2: #1c1f26;
+  --line: #282c36;
+  --line-soft: #20232c;
+  --text: #f2f3f7;
+  --sub: #a6aab8;
+  --muted: #727786;
+  --accent: #4e9cff;
+  --accent-bg: rgba(78, 156, 255, 0.22);
+  --accent-border: rgba(78, 156, 255, 0.58);
+  --amber: #f5a623;
+  --amber-bg: rgba(245, 166, 35, 0.16);
+  --danger: #ff6b63;
+  --danger-bg: rgba(255, 107, 99, 0.15);
+  --green: #4cd98b;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Monaco, "JetBrains Mono", Consolas, monospace;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; background: var(--page-bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; background: none; border: none; padding: 0; margin: 0; cursor: pointer; user-select: none; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* App Shell */
+.app {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* Top Prototype Bar */
+.topbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 18px;
+  background: var(--panel-bg);
+  border-bottom: 1px solid var(--line);
+  z-index: 20;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: 4px;
+}
+.brand-mark {
+  width: 28px; height: 28px; border-radius: 8px;
+  background: linear-gradient(135deg, #3a86ff, #6b5bff);
+  display: grid; place-items: center;
+  font-weight: 700; font-size: 13px; letter-spacing: -0.5px; color: #fff;
+  box-shadow: 0 2px 10px rgba(78,156,255,0.3);
+}
+.brand h1 { font-size: 14.5px; font-weight: 650; margin: 0; letter-spacing: -0.2px; }
+.brand small { display: block; font-size: 11px; color: var(--muted); }
+
+.ctrl-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ctrl-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-right: 2px;
+  white-space: nowrap;
+}
+.seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #0f1115;
+  border: 1px solid var(--line);
+}
+.seg button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sub);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background .15s, color .15s;
+}
+.seg button:hover { color: var(--text); background: rgba(255,255,255,0.05); }
+.seg button[aria-pressed="true"] {
+  background: var(--panel-2);
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.45), inset 0 0 0 1px rgba(255,255,255,0.08);
+}
+.topbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.pill-btn {
+  height: 30px; padding: 0 11px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  font-size: 12px; color: var(--sub);
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.pill-btn:hover { color: var(--text); border-color: #3a4050; }
+.pill-btn[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent-border); color: #dcebff; }
+
+/* Main Workspace */
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  min-height: 0;
+  overflow: hidden;
+}
+.app.focus-mode .workspace { grid-template-columns: minmax(0, 1fr); }
+.app.focus-mode .inspector { display: none; }
+
+/* Stage */
+.stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px 20px;
+  overflow: auto;
+  background:
+    radial-gradient(circle at 50% 15%, rgba(78,156,255,0.07), transparent 55%),
+    radial-gradient(circle at 80% 85%, rgba(107,91,255,0.05), transparent 50%),
+    var(--page-bg);
+}
+.stage-hint {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 16px;
+}
+.stage-hint span { display: inline-flex; align-items: center; gap: 5px; }
+.stage-hint kbd {
+  font: 11px var(--mono);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--sub);
+}
+
+/* Device Frame Wrapper (auto-scaled nicely) */
+.device-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.device {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  overflow: hidden;
+  border: 10px solid #1e2026;
+  transform-origin: center center;
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(255, 255, 255, 0.09),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+/* Device dimensions */
+.device[data-device="iphone"] { width: 393px; height: 812px; border-radius: 48px; }
+.device[data-device="android"] { width: 392px; height: 804px; border-radius: 34px; border-width: 8px; }
+.device[data-device="ipad-land"],
+.device[data-device="ipad-hw"] { width: 980px; height: 676px; border-radius: 30px; border-width: 12px; }
+.device[data-device="ipad-port"] { width: 720px; height: 900px; border-radius: 30px; border-width: 12px; }
+
+/* Status bar inside device */
+.dev-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 22px 4px;
+  background: #121316;
+  font-size: 12px;
+  font-weight: 600;
+  color: #f4f4f6;
+  user-select: none;
+}
+.device[data-device="iphone"] .dev-status { padding: 12px 26px 6px; position: relative; }
+.notch {
+  display: none;
+  position: absolute;
+  left: 50%; top: 9px;
+  transform: translateX(-50%);
+  width: 104px; height: 26px;
+  border-radius: 16px;
+  background: #000;
+}
+.device[data-device="iphone"] .notch { display: block; }
+.status-right { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #ddd; }
+.vpn-tag {
+  font-size: 9px; font-weight: 700; padding: 1px 4px;
+  border: 1px solid rgba(255,255,255,0.45); border-radius: 4px; line-height: 1.1;
+}
+.bat {
+  padding: 1px 5px; border-radius: 5px; background: rgba(255,255,255,0.2);
+  font-size: 10px; font-weight: 700;
+}
+
+/* App Nav Bar inside device (matches screenshot!) */
+.dev-nav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 14px 10px;
+  background: #121316;
+  border-bottom: 1px solid rgba(255,255,255,0.07);
+  user-select: none;
+}
+.dev-nav-btn {
+  width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(255,255,255,0.08);
+  border: 1px solid rgba(255,255,255,0.08);
+  display: grid; place-items: center;
+  color: #eceef4;
+}
+.dev-nav-btn:hover { background: rgba(255,255,255,0.14); }
+.dev-nav-title { text-align: center; line-height: 1.25; }
+.dev-nav-title strong { display: block; font-size: 15px; font-weight: 650; color: #fff; }
+.dev-nav-title span { font-size: 11px; color: #8c909c; }
+
+/* Simulated Terminal Viewport */
+.terminal {
+  flex: 1;
+  min-height: 0;
+  background: #000;
+  padding: 10px 12px;
+  overflow-y: auto;
+  font: 13px/1.46 var(--mono);
+  color: #e8eaef;
+  cursor: text;
+  position: relative;
+  scrollbar-width: thin;
+  scrollbar-color: #2b2e38 transparent;
+}
+.terminal-line { white-space: pre-wrap; word-break: break-all; min-height: 1.46em; }
+.t-dim { color: #858a99; }
+.t-host-mac { color: #d676d9; }
+.t-host-win { color: #54b8ff; }
+.t-host-linux { color: #5cd68d; }
+.t-path { color: #82b4ff; }
+.t-ok { color: #4cd98b; }
+.t-warn { color: #f5a623; }
+.t-err { color: #ff6b63; }
+.t-cursor {
+  display: inline-block;
+  min-width: 7.8px;
+  background: #e8eaef;
+  color: #000;
+  vertical-align: text-bottom;
+  animation: blink 1.1s steps(1) infinite;
+}
+@keyframes blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0.25; } }
+
+.term-toast {
+  position: absolute;
+  top: 10px; right: 10px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(26, 29, 38, 0.92);
+  border: 1px solid rgba(255,255,255,0.12);
+  color: #e5ecff;
+  font: 11.5px/1.3 var(--font);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity .16s, transform .16s;
+  z-index: 5;
+  backdrop-filter: blur(8px);
+}
+.term-toast.show { opacity: 1; transform: translateY(0); }
+
+.term-rows-badge {
+  position: absolute;
+  bottom: 6px; right: 10px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.07);
+  color: #7c8294;
+  font: 10.5px var(--mono);
+  pointer-events: none;
+}
+
+/* =========================================================
+   HOTKEY DECK (THE STAR OF THE DESIGN!)
+   ========================================================= */
+.hotkey-deck {
+  flex: none;
+  background: #14151a;
+  border-top: 1px solid rgba(255,255,255,0.11);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  position: relative;
+}
+
+/* Top Guide Strip (~32px) */
+.deck-bar {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+}
+.deck-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.deck-tabs::-webkit-scrollbar { display: none; }
+.deck-tab {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: #848998;
+  transition: background .15s, color .15s;
+  white-space: nowrap;
+}
+.deck-tab:hover { color: #d5d8e2; }
+.deck-tab.active {
+  background: rgba(255,255,255,0.12);
+  color: #fff;
+}
+
+.deck-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.mod-chip {
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font: 600 10.5px/21px var(--mono);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: #cce3ff;
+  display: none;
+}
+.mod-chip.show { display: inline-flex; align-items: center; gap: 3px; }
+.mod-chip.locked { background: var(--accent); color: #051120; border-color: var(--accent); }
+
+.os-badge {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(255,255,255,0.07);
+  border: 1px solid rgba(255,255,255,0.08);
+  font-size: 11px;
+  font-weight: 550;
+  color: #cfd4e2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.os-badge:hover { background: rgba(255,255,255,0.13); }
+.os-dot { width: 6px; height: 6px; border-radius: 50%; }
+.os-dot.mac { background: #58a6ff; }
+.os-dot.win { background: #38bdf8; }
+.os-dot.linux { background: #4cd98b; }
+
+.bar-icon-btn {
+  width: 26px; height: 24px;
+  border-radius: 6px;
+  display: grid; place-items: center;
+  color: #9ba0ae;
+}
+.bar-icon-btn:hover { background: rgba(255,255,255,0.1); color: #fff; }
+.bar-icon-btn.active { background: var(--accent-bg); color: #b9d8ff; }
+
+/* Swipeable Pager (Expanded State: ~116px phone / ~124px iPad) */
+.deck-pager {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  cursor: grab;
+  height: 116px;
+}
+.deck-pager:active { cursor: grabbing; }
+.deck-pager::-webkit-scrollbar { display: none; }
+
+.device[data-device="ipad-land"] .deck-pager,
+.device[data-device="ipad-hw"] .deck-pager,
+.device[data-device="ipad-port"] .deck-pager {
+  height: 124px;
+}
+
+.deck-page {
+  flex: 0 0 100%;
+  width: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  padding: 6px 8px 8px;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+
+/* Grid templates inside each page */
+.k-grid {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+/* Phone Core Page: Left 3 cols + gap + Right 3 cols D-Pad */
+.k-grid.phone-core {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 6px repeat(3, minmax(0, 1fr));
+  column-gap: 5px;
+}
+/* iPad Landscape Core Page: Left 5 cols + gap + Right 3 cols D-Pad */
+.k-grid.ipad-land-core {
+  max-width: 900px;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) 14px repeat(3, minmax(0, 1fr));
+  column-gap: 7px;
+}
+/* iPad Portrait Core Page: Left 4 cols + gap + Right 3 cols D-Pad */
+.k-grid.ipad-port-core {
+  max-width: 680px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) 14px repeat(3, minmax(0, 1fr));
+  column-gap: 7px;
+}
+
+.k-grid.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.k-grid.cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.k-grid.cols-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); column-gap: 5px; }
+.k-grid.cols-8 { grid-template-columns: repeat(8, minmax(0, 1fr)); column-gap: 6px; }
+.device[data-device="ipad-land"] .k-grid.cols-5,
+.device[data-device="ipad-land"] .k-grid.cols-6,
+.device[data-device="ipad-hw"] .k-grid.cols-5,
+.device[data-device="ipad-hw"] .k-grid.cols-6 { max-width: 820px; column-gap: 8px; }
+.device[data-device="ipad-land"] .k-grid.cols-8,
+.device[data-device="ipad-hw"] .k-grid.cols-8 { max-width: 880px; column-gap: 8px; }
+
+/* Keycaps in Hotkey Deck */
+.hk {
+  position: relative;
+  border-radius: 10px;
+  background: #272932;
+  border: 1px solid rgba(255,255,255,0.08);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.05);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  color: #f3f5fa;
+  transition: transform .07s ease, background .1s ease, border-color .12s ease;
+  min-width: 0;
+  padding: 2px 3px;
+}
+.hk:hover { background: #313440; }
+.hk:active, .hk.pressed {
+  transform: scale(0.95);
+  background: #3d4252;
+}
+.hk .main {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+}
+.hk.sym .main { font: 600 17px/1 var(--mono); }
+.hk.arrow .main { font-size: 18px; line-height: 1; }
+.hk .sub {
+  font-size: 9.5px;
+  color: #8f95a6;
+  line-height: 1.05;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* Key semantic variants */
+.hk.arrow {
+  background: #2e323f;
+  border-color: rgba(255,255,255,0.12);
+}
+.hk.arrow:hover { background: #383d4d; }
+.hk.danger {
+  background: rgba(255, 107, 99, 0.14);
+  border-color: rgba(255, 107, 99, 0.30);
+  color: #ffb8b3;
+}
+.hk.danger .sub { color: #e28e88; }
+.hk.danger:hover { background: rgba(255, 107, 99, 0.22); }
+.hk.mod-once {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: #dcecff;
+}
+.hk.mod-once .sub { color: #9fc7ff; }
+.hk.mod-lock {
+  background: var(--accent);
+  border-color: #83bcff;
+  color: #061326;
+}
+.hk.mod-lock .sub { color: #0b264a; font-weight: 600; }
+.hk.toggle-on {
+  background: rgba(76, 217, 139, 0.18);
+  border-color: rgba(76, 217, 139, 0.45);
+  color: #a6f2c7;
+}
+.hk.ghost {
+  background: transparent;
+  border: 1px dashed rgba(255,255,255,0.06);
+  box-shadow: none;
+  pointer-events: none;
+}
+.k-spacer { pointer-events: none; }
+
+/* Page dots inside deck bottom edge */
+.deck-dots {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 0 5px;
+}
+.deck-dot {
+  width: 5px; height: 5px; border-radius: 99px;
+  background: rgba(255,255,255,0.2);
+  transition: width .18s, background .18s;
+}
+.deck-dot.active { width: 16px; background: rgba(255,255,255,0.75); }
+
+/* Collapsed Slim Bar (44px) */
+.deck-collapsed {
+  display: none;
+  height: 46px;
+  padding: 5px 8px;
+  align-items: center;
+  gap: 6px;
+}
+.deck-collapsed .hk { height: 34px; flex: 1; border-radius: 8px; flex-direction: row; gap: 4px; }
+.deck-collapsed .hk .main { font-size: 12.5px; }
+.deck-collapsed .hk.arrow { flex: 0 0 38px; }
+.deck-collapsed .hk.expand-btn { flex: 0 0 auto; padding: 0 10px; background: rgba(78,156,255,0.16); border-color: rgba(78,156,255,0.35); color: #cde2ff; }
+.deck-collapsed .os-badge { height: 34px; padding: 0 9px; border-radius: 8px; }
+
+.hotkey-deck.collapsed .deck-bar,
+.hotkey-deck.collapsed .deck-pager,
+.hotkey-deck.collapsed .deck-dots { display: none; }
+.hotkey-deck.collapsed .deck-collapsed { display: flex; }
+
+/* =========================================================
+   SYSTEM SOFTWARE KEYBOARD MOCKUPS (iPhone / Android / iPad)
+   ========================================================= */
+.sys-kb {
+  flex: none;
+  user-select: none;
+  transition: height .2s ease;
+}
+.sys-kb.hidden { display: none; }
+
+/* iPhone iOS 26 Dark Rounded Keyboard (~282px) */
+.kb-iphone {
+  background: #1c1d21;
+  border-radius: 22px 22px 0 0;
+  padding: 10px 4px 8px;
+  border-top: 1px solid rgba(255,255,255,0.08);
+}
+.kb-row {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  margin-bottom: 9px;
+}
+.kb-row:last-of-type { margin-bottom: 4px; }
+.sk {
+  height: 42px;
+  flex: 1;
+  max-width: 36px;
+  border-radius: 7px;
+  background: #46474d;
+  color: #fff;
+  font: 400 20px/1 var(--font);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 0 rgba(0,0,0,0.45);
+  position: relative;
+}
+.sk:active { background: #646670; transform: translateY(1px); }
+.sk.fn { background: #2e2f35; font-size: 14px; font-weight: 500; max-width: 46px; flex: 1.3; }
+.sk.wide { max-width: none; flex: 4.6; font-size: 14px; color: #c7cad4; }
+.sk.ret { max-width: 88px; flex: 2.2; background: #2e2f35; font-size: 15px; }
+.sk.space-pin { justify-content: flex-end; padding-right: 10px; font-size: 12px; color: #9ea2b0; }
+.kb-ios-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 22px 4px;
+  color: #a6aab6;
+}
+.home-bar {
+  width: 134px; height: 5px; border-radius: 99px;
+  background: rgba(255,255,255,0.32);
+  margin: 4px auto 2px;
+}
+
+/* Android Material Dark Gboard (~274px) */
+.kb-android {
+  background: #181a1e;
+  padding: 6px 4px 6px;
+  border-top: 1px solid rgba(255,255,255,0.06);
+}
+.kb-android .kb-row { gap: 4px; margin-bottom: 7px; }
+.kb-android .sk {
+  height: 44px;
+  border-radius: 6px;
+  background: #30333a;
+  font-size: 18px;
+  max-width: none;
+  box-shadow: none;
+}
+.kb-android .sk:active { background: #484d58; }
+.kb-android .sk.fn { background: #24272d; flex: 1.4; font-size: 13px; }
+.kb-android .sk.ret { background: #3b6fb8; color: #fff; flex: 1.65; border-radius: 18px; }
+.kb-android .sk.wide { flex: 4.5; border-radius: 8px; }
+.kb-android-nav {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 28px 2px; color: #8c919e;
+}
+
+/* iPad Full QWERTY Keyboard (~288px) */
+.kb-ipad {
+  background: #1b1c20;
+  padding: 8px 10px 10px;
+  border-top: 1px solid rgba(255,255,255,0.08);
+}
+.kb-ipad .kb-row { gap: 6px; margin-bottom: 7px; }
+.kb-ipad .sk {
+  height: 46px;
+  max-width: none;
+  border-radius: 8px;
+  background: #43454d;
+  font-size: 18px;
+  flex-direction: column;
+}
+.kb-ipad .sk small {
+  font-size: 10px;
+  color: #9ba0ae;
+  line-height: 1;
+  margin-bottom: 2px;
+}
+.kb-ipad .sk.fn { background: #2c2e36; flex: 1.45; font-size: 13px; }
+.kb-ipad .sk.fn-lg { background: #2c2e36; flex: 1.85; font-size: 13px; }
+.kb-ipad .sk.wide { flex: 5.5; font-size: 13px; color: #9ea2b0; }
+
+/* Hardware Keyboard Bottom Safe Bar */
+.hw-safe-bar {
+  display: none;
+  height: 18px;
+  background: #14151a;
+  align-items: center;
+  justify-content: center;
+}
+.device[data-device="ipad-hw"] .hw-safe-bar { display: flex; }
+
+/* =========================================================
+   RIGHT SIDEBAR: MATRIX + LIVE INSPECTOR + EXPERIMENTS
+   ========================================================= */
+.inspector {
+  background: var(--panel-bg);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+  gap: 16px;
+}
+.card {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 13px 14px;
+}
+.card h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 650;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.card h2 small { font-size: 11px; font-weight: 450; color: var(--muted); }
+
+/* Live Wire Monitor */
+.wire-box {
+  background: #0d0f14;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 11px;
+  font: 12px/1.55 var(--mono);
+  min-height: 92px;
+  max-height: 155px;
+  overflow-y: auto;
+}
+.wire-entry {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 10px;
+  padding: 3px 0;
+  border-bottom: 1px dashed rgba(255,255,255,0.06);
+}
+.wire-entry:last-child { border-bottom: none; }
+.wire-key { color: #84baff; font-weight: 600; white-space: nowrap; }
+.wire-seq { color: #9be5b8; word-break: break-all; }
+.wire-note { grid-column: 1 / -1; font: 11px var(--font); color: var(--muted); margin-top: -3px; }
+
+/* Scenario Matrix Table */
+.matrix-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.matrix-item {
+  text-align: left;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: #14161c;
+  border: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color .15s, background .15s;
+}
+.matrix-item:hover { border-color: #3a4154; background: #191c24; }
+.matrix-item.active { border-color: var(--accent-border); background: rgba(78,156,255,0.1); }
+.matrix-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 12.5px; font-weight: 600; color: #eef1f8;
+}
+.tag {
+  font-size: 10.5px; font-weight: 550; padding: 1px 6px; border-radius: 99px;
+  background: rgba(255,255,255,0.08); color: var(--sub);
+}
+.matrix-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+
+/* Experiment Toggles */
+.opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+}
+.opt-row:last-child { border-bottom: none; padding-bottom: 0; }
+.opt-row strong { display: block; font-size: 12.5px; font-weight: 560; }
+.opt-row small { display: block; font-size: 11px; color: var(--muted); }
+.switch {
+  width: 38px; height: 22px; border-radius: 99px;
+  background: #303542; position: relative; flex: none;
+  transition: background .16s;
+}
+.switch::after {
+  content: ""; position: absolute; left: 2px; top: 2px;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; transition: transform .16s;
+}
+.switch[aria-pressed="true"] { background: var(--accent); }
+.switch[aria-pressed="true"]::after { transform: translateX(16px); }
+
+.note-list {
+  margin: 0; padding-left: 16px;
+  font-size: 12px; color: var(--sub); line-height: 1.55;
+}
+.note-list li { margin-bottom: 5px; }
+.note-list strong { color: #eef1f8; }
+
+/* Responsive Narrow Screen */
+@media (max-width: 1080px) {
+  .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+  .inspector { max-height: 36vh; border-left: none; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- Top Controls -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">SSH</div>
+      <div>
+        <h1>Orbit 移动端 SSH 键盘原型</h1>
+        <small>手机端（iPhone / Android 统一）+ iPad 端 · 支持点击、长按连发与左右滑动</small>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <span class="ctrl-label">设备形态</span>
+      <div class="seg" id="deviceSeg">
+        <button data-device="iphone" aria-pressed="true">iPhone</button>
+        <button data-device="android" aria-pressed="false">Android</button>
+        <button data-device="ipad-land" aria-pressed="false">iPad 横屏</button>
+        <button data-device="ipad-port" aria-pressed="false">iPad 竖屏</button>
+        <button data-device="ipad-hw" aria-pressed="false">iPad 实体键盘</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <span class="ctrl-label">远程系统</span>
+      <div class="seg" id="osSeg">
+        <button data-os="mac" aria-pressed="true">macOS</button>
+        <button data-os="win" aria-pressed="false">Windows</button>
+        <button data-os="linux" aria-pressed="false">Linux</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <span class="ctrl-label">热区状态</span>
+      <div class="seg" id="stateSeg">
+        <button data-state="expanded" aria-pressed="true">展开大键</button>
+        <button data-state="collapsed" aria-pressed="false">折叠单行</button>
+        <button data-state="kb-hidden" aria-pressed="false">收起软键盘</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <button class="pill-btn" id="focusBtn" aria-pressed="false">专注预览</button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Device Stage -->
+    <main class="stage" id="stage">
+      <div class="device-wrap" id="deviceWrap">
+        <section class="device" id="device" data-device="iphone">
+          <!-- Status Bar -->
+          <div class="dev-status">
+            <span>20:08</span>
+            <div class="notch"></div>
+            <div class="status-right">
+              <span class="vpn-tag">VPN</span>
+              <span>5G</span>
+              <span class="bat">70</span>
+            </div>
+          </div>
+
+          <!-- App Nav Bar -->
+          <div class="dev-nav">
+            <button class="dev-nav-btn" title="关闭终端" id="navClose">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+            <div class="dev-nav-title">
+              <strong id="hostTitle">Mac</strong>
+              <span id="hostSubtitle">SSH · 局域网 · macOS</span>
+            </div>
+            <button class="dev-nav-btn" title="切换系统方案" id="navGear">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+          </div>
+
+          <!-- Simulated Terminal -->
+          <div class="terminal" id="terminal" tabindex="0">
+            <div class="term-toast" id="termToast"></div>
+            <div id="termContent"></div>
+            <div class="term-rows-badge" id="rowsBadge">~18 行可见</div>
+          </div>
+
+          <!-- Custom Swipeable Hotkey Deck -->
+          <div class="hotkey-deck" id="hotkeyDeck">
+            <!-- Expanded Top Guide Bar -->
+            <div class="deck-bar">
+              <div class="deck-tabs" id="deckTabs"></div>
+              <div class="deck-actions">
+                <button class="mod-chip" id="modChip" title="点击清除修饰键"></button>
+                <button class="os-badge" id="osBadge" title="点击循环切换 macOS / Windows / Linux">
+                  <span class="os-dot mac" id="osDot"></span>
+                  <span id="osBadgeText">macOS</span>
+                </button>
+                <button class="bar-icon-btn" id="collapseBtn" title="折叠为单行">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+                <button class="bar-icon-btn" id="kbToggleBtn" title="收起 / 展开系统键盘">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="12" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8M9 20l3 2 3-2"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Swipeable Pages -->
+            <div class="deck-pager" id="deckPager"></div>
+
+            <!-- Page Dots -->
+            <div class="deck-dots" id="deckDots"></div>
+
+            <!-- Collapsed Slim Strip (44px) -->
+            <div class="deck-collapsed" id="deckCollapsed"></div>
+          </div>
+
+          <!-- System Software Keyboard Mockup -->
+          <div class="sys-kb" id="sysKb"></div>
+
+          <!-- Hardware Keyboard Bottom Safe Bar -->
+          <div class="hw-safe-bar"><div class="home-bar" style="margin:0"></div></div>
+        </section>
+      </div>
+
+      <div class="stage-hint">
+        <span>👆 在热键区 <strong>左右拖动 / 滑动</strong> 可切换分类</span>
+        <span>⌨️ 可直接点下方软键盘或用电脑物理键盘输入</span>
+        <span>🔁 单击 <kbd>Ctrl</kbd> 一次生效 · 双击锁定</span>
+        <span>⏱️ 长按 <kbd>↑ ↓ ← →</kbd> 可连续触发</span>
+      </div>
+    </main>
+
+    <!-- Right Sidebar: Scenario Breakdown & Wire Monitor -->
+    <aside class="inspector">
+      <!-- Live Wire Inspector -->
+      <div class="card">
+        <h2>
+          实时键值 &amp; SSH 序列监视器
+          <button style="font-size:11px;color:var(--accent)" id="clearWireBtn">清空</button>
+        </h2>
+        <div class="wire-box" id="wireBox">
+          <div style="color:var(--muted)">点击左侧任意热键或键盘字母，这里会实时显示实际发送到 SSH PTY 的字节 / 转义序列。</div>
+        </div>
+      </div>
+
+      <!-- Scenario Matrix -->
+      <div class="card">
+        <h2>
+          梳理：全部 5 种客户端场景
+          <small>点击直达预览</small>
+        </h2>
+        <div class="matrix-list" id="matrixList">
+          <button class="matrix-item active" data-preset="iphone-expanded">
+            <div class="matrix-head"><span>1. iPhone · 标准展开态</span><span class="tag">手机统一布局</span></div>
+            <div class="matrix-desc">系统原生圆角软键盘 + 上方 148pt 大键热区（约键盘 1/2 高），2 大行 + 倒 T 方向键，精简为 3 页：常用 / 符号 / 更多。</div>
+          </button>
+          <button class="matrix-item" data-preset="android-expanded">
+            <div class="matrix-head"><span>2. Android · 标准展开态</span><span class="tag">与 iPhone 同套热区</span></div>
+            <div class="matrix-desc">与 iPhone 100% 复用同一套热键区规格，Compose 配合 imePadding 贴在系统输入法上方。</div>
+          </button>
+          <button class="matrix-item" data-preset="ipad-land-expanded">
+            <div class="matrix-head"><span>3. iPad 横屏 · 软键盘态</span><span class="tag">大屏专属分区</span></div>
+            <div class="matrix-desc">彻底禁用 SwiftTerm 坏符号键盘，保留完整 QWERTY；热区按左/中/右拇指分区，一屏放下核心+导航+倒 T。</div>
+          </button>
+          <button class="matrix-item" data-preset="ipad-port-expanded">
+            <div class="matrix-head"><span>4. iPad 竖屏 · 软键盘态</span><span class="tag">中宽自适应</span></div>
+            <div class="matrix-desc">左 4 列控制区 + 右 3 列倒 T 方向键，控制最大键宽，不拉伸变形，上方终端纵向视野极佳。</div>
+          </button>
+          <button class="matrix-item" data-preset="ipad-hw-collapsed">
+            <div class="matrix-head"><span>5. iPad · 外接实体键盘态</span><span class="tag">自动单行精简</span></div>
+            <div class="matrix-desc">连接妙控/蓝牙键盘无软键盘时，自动缩成 46pt 单行条（补齐实体 Esc、粘滞键、粘贴与一键展开）。</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Interactive Experiments -->
+      <div class="card">
+        <h2>细节方案对比实验 <small>随时切换手感</small></h2>
+        <div class="opt-row">
+          <div>
+            <strong>↑ 方向键两侧填充辅助键</strong>
+            <small>关闭＝留白防误触；开启＝放 ⇧Tab / ↵（iPad 放 PgUp/PgDn）</small>
+          </div>
+          <button class="switch" id="flankSwitch" aria-pressed="false"></button>
+        </div>
+        <div class="opt-row">
+          <div>
+            <strong>显示按键副标签</strong>
+            <small>例如在 ⌘← 下方标注“行首”、^C 下方标注“中断”</small>
+          </div>
+          <button class="switch" id="subSwitch" aria-pressed="true"></button>
+        </div>
+      </div>
+
+      <!-- OS Mapping Summary -->
+      <div class="card">
+        <h2>三大远程系统差异设计</h2>
+        <ul class="note-list">
+          <li><strong>macOS</strong>：保留真粘滞 <code>Ctrl</code> / <code>⌥</code>，同时把 Mac 肌肉记忆翻译成真生效的终端动作（<code>⌘V</code> 粘贴、<code>⌘K</code> 清屏、<code>⌘←/→</code>→<code>^A/^E</code>、<code>⌥←/→</code>→<code>ESC b/f</code>、<code>⌘⌫</code>→<code>^U</code>）。</li>
+          <li><strong>Windows</strong>：适配 PowerShell / CMD，突出 <code>Home/End</code>、<code>^←/^→</code>、<code>cls</code>、<code>F7 历史</code>，并把 <code>\ : % ;</code> 提到符号页前排。</li>
+          <li><strong>Linux</strong>：适配 Bash / Zsh / Vim / Tmux，突出 <code>^A/^E/^R/^W/^U/^L/^D/^Z</code>、<code>Alt+B/F</code>、<code>^B (tmux)</code> 与 <code>/ ~ | &gt;</code> 符号。</li>
+        </ul>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------------------
+  const state = {
+    device: "iphone",     // iphone | android | ipad-land | ipad-port | ipad-hw
+    os: "mac",            // mac | win | linux
+    viewState: "expanded",// expanded | collapsed | kb-hidden
+    page: 0,              // 0..4
+    ctrl: 0,              // 0 off | 1 once | 2 locked
+    alt: 0,               // 0 off | 1 once | 2 locked
+    scrollMode: false,    // mouse vs scrollback toggle
+    flankKeys: false,     // experiment: fill flanking slots beside Up arrow
+    showSub: true,        // show secondary Chinese hints
+    kbShift: false,
+    kbSymbols: false,
+    lastCtrlTap: 0,
+    lastAltTap: 0,
+    // Simulated terminal buffer
+    history: [
+      "git status -sb",
+      "ls -la apps/orbit-mobile",
+      "codex --model gpt-5.4",
+      "npm run dev"
+    ],
+    histIdx: 4,
+    lines: [],
+    input: "",
+    cursor: 0,
+    clipboard: "git log --oneline -n 5"
+  };
+
+  const PAGES = [
+    { id: "core", label: "常用" },
+    { id: "sym",  label: "符号" },
+    { id: "more", label: "更多" }
+  ];
+
+  const OS_META = {
+    mac:   { name: "macOS",   host: "Mac",           dot: "mac",   prompt: () => `<span class="t-host-mac">mac zhanghao</span> <span class="t-dim">in</span> <span class="t-path">~</span> <span class="t-dim">at 20:08 &gt;</span> ` },
+    win:   { name: "Windows", host: "Windows PC",    dot: "win",   prompt: () => `<span class="t-host-win">PS C:\\Users\\zhanghao&gt;</span> ` },
+    linux: { name: "Linux",   host: "Ubuntu Server", dot: "linux", prompt: () => `<span class="t-host-linux">zhanghao@dev-box</span>:<span class="t-path">~</span>$ ` }
+  };
+
+  // ---------------------------------------------------------------------------
+  // Key Definitions per OS & Page
+  // ---------------------------------------------------------------------------
+  function k(main, opts = {}) {
+    return { main, ...opts };
+  }
+
+  function lineStartKey(os) {
+    if (os === "mac") return k("⌘←", { sub: "行首", seq: "\\x01 (^A)", act: "home" });
+    if (os === "win") return k("Home", { sub: "行首", seq: "ESC [ H", act: "home" });
+    return k("^A", { sub: "行首", seq: "\\x01 (^A)", act: "home" });
+  }
+  function lineEndKey(os) {
+    if (os === "mac") return k("⌘→", { sub: "行尾", seq: "\\x05 (^E)", act: "end" });
+    if (os === "win") return k("End", { sub: "行尾", seq: "ESC [ F", act: "end" });
+    return k("^E", { sub: "行尾", seq: "\\x05 (^E)", act: "end" });
+  }
+  function clearKey(os) {
+    if (os === "mac") return k("⌘K", { sub: "清屏", seq: "\\x0c + ClearScroll", act: "clear" });
+    if (os === "win") return k("cls", { sub: "清屏", seq: "cls\\r", act: "clear" });
+    return k("^L", { sub: "清屏", seq: "\\x0c (^L)", act: "clear" });
+  }
+  function deleteLineKey(os) {
+    if (os === "mac") return k("⌘⌫", { sub: "删整行", seq: "\\x15 (^U)", act: "kill-line" });
+    if (os === "win") return k("清行", { sub: "删整行", seq: "\\x1b", act: "kill-line" });
+    return k("^U", { sub: "删整行", seq: "\\x15 (^U)", act: "kill-line" });
+  }
+
+  function getSymKeys(os, isWide) {
+    if (os === "win") {
+      const r1 = ["\\", ":", "-", "_", "|", ">", "/", ...(isWide ? ["<"] : [])];
+      const r2 = ["%", "[", "]", "{", "}", "$", ";", ...(isWide ? ["\""] : [])];
+      return [...r1, ...r2].map(ch => k(ch, { cls: "sym", act: "text", text: ch, seq: `'${ch}' (0x${ch.charCodeAt(0).toString(16)})` }));
+    }
+    const r1 = ["/", "~", "-", "_", "|", ">", "<", ...(isWide ? ["&"] : [])];
+    const r2 = ["\\", "[", "]", "{", "}", "`", "$", ...(isWide ? ["*"] : [])];
+    return [...r1, ...r2].map(ch => k(ch, { cls: "sym", act: "text", text: ch, seq: `'${ch}' (0x${ch.charCodeAt(0).toString(16)})` }));
+  }
+
+  function getMoreKeys(os) {
+    const altLabel = os === "mac" ? "⌥ Opt" : "Alt";
+    const copyKey = k(os === "mac" ? "⌘C" : "复制", { sub: os === "mac" ? "复制" : "当前屏", seq: "[Copy Terminal Selection]", act: "copy" });
+    const scrollKey = k(state.scrollMode ? "滑屏中" : "滑屏", {
+      sub: state.scrollMode ? "手势翻历史" : "翻历史",
+      cls: state.scrollMode ? "toggle-on" : "",
+      act: "scroll-toggle",
+      seq: "[Local Scroll Mode]"
+    });
+    return [
+      lineStartKey(os),
+      lineEndKey(os),
+      deleteLineKey(os),
+      copyKey,
+      k("PgUp", { sub: "上翻页", seq: "ESC [ 5 ~", act: "pgup" }),
+
+      k(altLabel, { sub: modSub(state.alt, "组合键"), cls: modClass(state.alt), act: "mod-alt" }),
+      k("^R", { sub: "搜历史", seq: "\\x12 (^R)", act: "search" }),
+      k("↵", { sub: "回车", seq: "\\r (0x0d)", act: "enter" }),
+      scrollKey,
+      k("PgDn", { sub: "下翻页", seq: "ESC [ 6 ~", act: "pgdn" })
+    ];
+  }
+
+  function modClass(level) {
+    if (level === 1) return "mod-once";
+    if (level === 2) return "mod-lock";
+    return "";
+  }
+  function modSub(level, def) {
+    if (level === 1) return "一次";
+    if (level === 2) return "已锁定";
+    return def;
+  }
+
+  function buildCorePageEl() {
+    const os = state.os;
+    const pasteLabel = os === "mac" ? "⌘V" : "粘贴";
+    const pasteSub = os === "mac" ? "粘贴" : "剪贴板";
+    const copyLabel = os === "mac" ? "⌘C" : "复制";
+    const copySub = os === "mac" ? "复制" : "输出";
+
+    const grid = document.createElement("div");
+
+    if (state.device === "ipad-land" || state.device === "ipad-hw") {
+      grid.className = "k-grid ipad-land-core";
+      const flankL = state.flankKeys ? k("PgUp", { sub: "上翻", seq: "ESC [ 5 ~", act: "pgup" }) : k("", { cls: "ghost" });
+      const flankR = state.flankKeys ? k("PgDn", { sub: "下翻", seq: "ESC [ 6 ~", act: "pgdn" }) : k("", { cls: "ghost" });
+
+      const cells = [
+        k("Esc", { sub: "取消", seq: "\\x1b", act: "esc" }),
+        k("Tab", { sub: "补全", seq: "\\x09", act: "tab" }),
+        k("Ctrl", { sub: modSub(state.ctrl, "组合键"), cls: modClass(state.ctrl), act: "mod-ctrl" }),
+        lineStartKey(os),
+        lineEndKey(os),
+        null,
+        flankL,
+        k("↑", { cls: "arrow", seq: "ESC [ A", act: "up", repeat: true }),
+        flankR,
+
+        k("^C", { sub: "中断", cls: "danger", seq: "\\x03 (^C)", act: "ctrl-c" }),
+        k(pasteLabel, { sub: pasteSub, seq: "[Local Clipboard → PTY]", act: "paste" }),
+        k(copyLabel, { sub: copySub, seq: "[Copy Terminal Selection]", act: "copy" }),
+        clearKey(os),
+        deleteLineKey(os),
+        null,
+        k("←", { cls: "arrow", seq: "ESC [ D", act: "left", repeat: true }),
+        k("↓", { cls: "arrow", seq: "ESC [ B", act: "down", repeat: true }),
+        k("→", { cls: "arrow", seq: "ESC [ C", act: "right", repeat: true })
+      ];
+      cells.forEach(c => grid.appendChild(c ? createKeyButton(c) : createSpacer()));
+      return grid;
+    }
+
+    if (state.device === "ipad-port") {
+      grid.className = "k-grid ipad-port-core";
+      const flankL = state.flankKeys ? k("PgUp", { sub: "上翻", seq: "ESC [ 5 ~", act: "pgup" }) : k("", { cls: "ghost" });
+      const flankR = state.flankKeys ? k("PgDn", { sub: "下翻", seq: "ESC [ 6 ~", act: "pgdn" }) : k("", { cls: "ghost" });
+      const cells = [
+        k("Esc", { sub: "取消", seq: "\\x1b", act: "esc" }),
+        k("Tab", { sub: "补全", seq: "\\x09", act: "tab" }),
+        k("Ctrl", { sub: modSub(state.ctrl, "组合键"), cls: modClass(state.ctrl), act: "mod-ctrl" }),
+        lineStartKey(os),
+        null,
+        flankL,
+        k("↑", { cls: "arrow", seq: "ESC [ A", act: "up", repeat: true }),
+        flankR,
+
+        k("^C", { sub: "中断", cls: "danger", seq: "\\x03 (^C)", act: "ctrl-c" }),
+        k(pasteLabel, { sub: pasteSub, seq: "[Local Clipboard → PTY]", act: "paste" }),
+        clearKey(os),
+        lineEndKey(os),
+        null,
+        k("←", { cls: "arrow", seq: "ESC [ D", act: "left", repeat: true }),
+        k("↓", { cls: "arrow", seq: "ESC [ B", act: "down", repeat: true }),
+        k("→", { cls: "arrow", seq: "ESC [ C", act: "right", repeat: true })
+      ];
+      cells.forEach(c => grid.appendChild(c ? createKeyButton(c) : createSpacer()));
+      return grid;
+    }
+
+    // Phone (iPhone & Android unified layout)
+    grid.className = "k-grid phone-core";
+    const flankL = state.flankKeys ? k("PgUp", { sub: "上翻", seq: "ESC [ 5 ~", act: "pgup" }) : k("", { cls: "ghost" });
+    const flankR = state.flankKeys ? k("PgDn", { sub: "下翻", seq: "ESC [ 6 ~", act: "pgdn" }) : k("", { cls: "ghost" });
+    const cells = [
+      k("Esc", { sub: "取消", seq: "\\x1b", act: "esc" }),
+      k("Tab", { sub: "补全", seq: "\\x09", act: "tab" }),
+      k("Ctrl", { sub: modSub(state.ctrl, "组合键"), cls: modClass(state.ctrl), act: "mod-ctrl" }),
+      null,
+      flankL,
+      k("↑", { cls: "arrow", seq: "ESC [ A", act: "up", repeat: true }),
+      flankR,
+
+      k("^C", { sub: "中断", cls: "danger", seq: "\\x03 (^C)", act: "ctrl-c" }),
+      k(pasteLabel, { sub: pasteSub, seq: "[Local Clipboard → PTY]", act: "paste" }),
+      clearKey(os),
+      null,
+      k("←", { cls: "arrow", seq: "ESC [ D", act: "left", repeat: true }),
+      k("↓", { cls: "arrow", seq: "ESC [ B", act: "down", repeat: true }),
+      k("→", { cls: "arrow", seq: "ESC [ C", act: "right", repeat: true })
+    ];
+    cells.forEach(c => grid.appendChild(c ? createKeyButton(c) : createSpacer()));
+    return grid;
+  }
+
+  function createSpacer() {
+    const el = document.createElement("div");
+    el.className = "k-spacer";
+    return el;
+  }
+
+  function createKeyButton(def) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hk" + (def.cls ? " " + def.cls : "");
+    if (def.cls === "ghost") return btn;
+
+    const main = document.createElement("span");
+    main.className = "main";
+    main.textContent = def.main;
+    btn.appendChild(main);
+
+    if (def.sub && state.showSub) {
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = def.sub;
+      btn.appendChild(sub);
+    }
+
+    if (def.repeat) {
+      attachRepeatHandler(btn, () => handleHotkey(def));
+    } else {
+      btn.addEventListener("click", (e) => {
+        if (pagerDragged) return;
+        e.stopPropagation();
+        handleHotkey(def);
+      });
+    }
+    return btn;
+  }
+
+  // Long-press key repeat for arrows & Del (ignoring horizontal drag)
+  function attachRepeatHandler(btn, fn) {
+    let startX = 0, startY = 0;
+    let holdTimer = null, repTimer = null, fired = false, cancelled = false;
+
+    const clear = () => {
+      clearTimeout(holdTimer);
+      clearInterval(repTimer);
+      holdTimer = repTimer = null;
+      btn.classList.remove("pressed");
+    };
+
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      startX = e.clientX; startY = e.clientY;
+      fired = false; cancelled = false;
+      btn.classList.add("pressed");
+      holdTimer = setTimeout(() => {
+        if (cancelled) return;
+        fired = true;
+        fn();
+        repTimer = setInterval(() => { if (!cancelled) fn(); }, 85);
+      }, 360);
+    });
+
+    btn.addEventListener("pointermove", (e) => {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+        cancelled = true;
+        clear();
+      }
+    });
+
+    const end = () => {
+      clear();
+      if (!fired && !cancelled && !pagerDragged) fn();
+    };
+    btn.addEventListener("pointerup", end);
+    btn.addEventListener("pointercancel", () => { cancelled = true; clear(); });
+    btn.addEventListener("pointerleave", () => { if (holdTimer || repTimer) { cancelled = true; clear(); } });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Terminal Logic & Action Handling
+  // ---------------------------------------------------------------------------
+  function resetTerminalBanner() {
+    const meta = OS_META[state.os];
+    if (state.os === "mac") {
+      state.lines = [
+        `<span class="t-dim">Last login: Mon Dec 14 20:05:18 2026 from 192.168.1.43</span>`,
+        `<span class="t-dim"># 试试左右滑动热键区，或点按 倒T方向键 / ⌘← / ⌘V / Ctrl+C</span>`
+      ];
+    } else if (state.os === "win") {
+      state.lines = [
+        `<span class="t-dim">Windows PowerShell — OpenSSH Session (192.168.1.52)</span>`,
+        `<span class="t-dim"># 已自动切换 Windows 方案：支持 Home/End、^←/^→、cls、F7、\\ 符号提前</span>`
+      ];
+    } else {
+      state.lines = [
+        `<span class="t-dim">Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0 x86_64)</span>`,
+        `<span class="t-dim"># 已自动切换 Linux 方案：支持 ^A/^E/^R/^W/^U/^L、Alt+B/F、tmux ^B</span>`
+      ];
+    }
+    state.input = "git status";
+    state.cursor = state.input.length;
+    state.histIdx = state.history.length;
+    renderTerminal();
+  }
+
+  function renderTerminal() {
+    const content = document.getElementById("termContent");
+    const prompt = OS_META[state.os].prompt();
+    const before = escapeHtml(state.input.slice(0, state.cursor));
+    const at = state.cursor < state.input.length ? escapeHtml(state.input[state.cursor]) : "&nbsp;";
+    const after = escapeHtml(state.input.slice(state.cursor + 1));
+    const activeLine = `<div class="terminal-line">${prompt}${before}<span class="t-cursor">${at}</span>${after}</div>`;
+    content.innerHTML = state.lines.map(l => `<div class="terminal-line">${l}</div>`).join("") + activeLine;
+    const term = document.getElementById("terminal");
+    term.scrollTop = term.scrollHeight;
+    updateVisibleRowsBadge();
+  }
+
+  function updateVisibleRowsBadge() {
+    const term = document.getElementById("terminal");
+    const badge = document.getElementById("rowsBadge");
+    if (!term || !badge) return;
+    const rows = Math.max(4, Math.floor((term.clientHeight - 20) / 19));
+    const cols = Math.max(30, Math.floor((term.clientWidth - 24) / 7.8));
+    badge.textContent = `${cols}×${rows} (${rows}行)`;
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c]));
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById("termToast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 1350);
+  }
+
+  function logWire(keyLabel, seq, note = "") {
+    const box = document.getElementById("wireBox");
+    if (box.firstElementChild && !box.firstElementChild.classList.contains("wire-entry")) {
+      box.innerHTML = "";
+    }
+    const row = document.createElement("div");
+    row.className = "wire-entry";
+    row.innerHTML = `<span class="wire-key">${escapeHtml(keyLabel)}</span><span class="wire-seq">${escapeHtml(seq)}</span>${note ? `<span class="wire-note">${escapeHtml(note)}</span>` : ""}`;
+    box.prepend(row);
+    while (box.children.length > 24) box.lastElementChild.remove();
+  }
+
+  function consumeOneShotMods() {
+    let changed = false;
+    if (state.ctrl === 1) { state.ctrl = 0; changed = true; }
+    if (state.alt === 1)  { state.alt = 0; changed = true; }
+    if (changed) renderDeck();
+  }
+
+  function handleHotkey(def) {
+    switch (def.act) {
+      case "mod-ctrl": {
+        const now = Date.now();
+        if (state.ctrl === 0) state.ctrl = 1;
+        else if (state.ctrl === 1 && now - state.lastCtrlTap < 420) state.ctrl = 2;
+        else state.ctrl = 0;
+        state.lastCtrlTap = now;
+        logWire("Ctrl 修饰键", state.ctrl === 2 ? "[LOCKED]" : state.ctrl === 1 ? "[ARMED ×1]" : "[OFF]",
+          state.ctrl === 1 ? "下一次按键自动组合 Ctrl" : state.ctrl === 2 ? "已锁定 Ctrl，再次点击取消" : "已取消 Ctrl");
+        renderDeck();
+        return;
+      }
+      case "mod-alt": {
+        const now = Date.now();
+        if (state.alt === 0) state.alt = 1;
+        else if (state.alt === 1 && now - state.lastAltTap < 420) state.alt = 2;
+        else state.alt = 0;
+        state.lastAltTap = now;
+        const name = state.os === "mac" ? "⌥ Option" : "Alt";
+        logWire(`${name} 修饰键`, state.alt === 2 ? "[LOCKED]" : state.alt === 1 ? "[ARMED ×1]" : "[OFF]",
+          state.alt ? "发送 ESC 前缀与下一键组合" : "已取消");
+        renderDeck();
+        return;
+      }
+      case "esc":
+        state.ctrl = 0; state.alt = 0;
+        logWire("Esc", "\\x1b (0x1b)", "退出模式 / 取消当前操作");
+        showToast("Esc (0x1b)");
+        renderDeck();
+        return;
+      case "tab": {
+        const opts = ["git status", "git log --oneline -n 5", "ls -la", "clear", "codex"];
+        const hit = opts.find(x => x.startsWith(state.input) && x !== state.input);
+        if (hit && state.input.length > 0) {
+          state.input = hit;
+          state.cursor = hit.length;
+        } else {
+          insertText("  ");
+        }
+        logWire("Tab", "\\x09 (0x09)", hit ? `自动补全 → ${hit}` : "发送 Tab 补全请求");
+        renderTerminal();
+        return;
+      }
+      case "ctrl-c":
+        state.lines.push(`${OS_META[state.os].prompt()}${escapeHtml(state.input)}<span class="t-err">^C</span>`);
+        state.input = ""; state.cursor = 0;
+        logWire("Ctrl+C", "\\x03 (SIGINT)", "中断当前前景任务并新起一行");
+        showToast("^C 已中断");
+        renderTerminal();
+        return;
+      case "ctrl-d":
+        state.lines.push(`${OS_META[state.os].prompt()}<span class="t-warn">^D (EOF)</span>`);
+        logWire("Ctrl+D", "\\x04 (EOF)", "发送文件结束符 / 退出当前 Shell");
+        showToast("^D EOF");
+        renderTerminal();
+        return;
+      case "ctrl-z":
+        state.lines.push(`${OS_META[state.os].prompt()}<span class="t-warn">^Z [1]+ Stopped</span>`);
+        logWire("Ctrl+Z", "\\x1a (SIGTSTP)", state.os === "win" ? "PowerShell 撤销 / EOF" : "挂起当前前景任务到后台");
+        showToast("^Z");
+        renderTerminal();
+        return;
+      case "paste":
+        insertText(state.clipboard);
+        logWire(def.main, `UTF-8: "${state.clipboard}"`, "本地剪贴板文本直接写入 SSH 通道（支持括弧粘贴模式）");
+        showToast(`已粘贴: ${state.clipboard}`);
+        renderTerminal();
+        return;
+      case "copy":
+        logWire(def.main, "[Local Clipboard Copy]", "复制终端当前选中文本（无选区时复制当前行或最近输出）");
+        showToast("已复制到剪贴板");
+        return;
+      case "up":
+        if (state.histIdx > 0) {
+          state.histIdx--;
+          state.input = state.history[state.histIdx];
+          state.cursor = state.input.length;
+        }
+        logWire("↑", "ESC [ A", "上一条历史命令 / 菜单上移");
+        renderTerminal();
+        return;
+      case "down":
+        if (state.histIdx < state.history.length - 1) {
+          state.histIdx++;
+          state.input = state.history[state.histIdx];
+        } else {
+          state.histIdx = state.history.length;
+          state.input = "";
+        }
+        state.cursor = state.input.length;
+        logWire("↓", "ESC [ B", "下一条历史命令 / 菜单下移");
+        renderTerminal();
+        return;
+      case "left":
+        state.cursor = Math.max(0, state.cursor - 1);
+        logWire("←", "ESC [ D", "光标左移");
+        renderTerminal();
+        return;
+      case "right":
+        state.cursor = Math.min(state.input.length, state.cursor + 1);
+        logWire("→", "ESC [ C", "光标右移");
+        renderTerminal();
+        return;
+      case "home":
+        state.cursor = 0;
+        logWire(def.main, def.seq, "光标跳至行首");
+        renderTerminal();
+        return;
+      case "end":
+        state.cursor = state.input.length;
+        logWire(def.main, def.seq, "光标跳至行尾");
+        renderTerminal();
+        return;
+      case "word-left": {
+        let i = state.cursor;
+        while (i > 0 && state.input[i - 1] === " ") i--;
+        while (i > 0 && state.input[i - 1] !== " ") i--;
+        state.cursor = i;
+        logWire(def.main, def.seq, "按词左移");
+        renderTerminal();
+        return;
+      }
+      case "word-right": {
+        let i = state.cursor;
+        while (i < state.input.length && state.input[i] !== " ") i++;
+        while (i < state.input.length && state.input[i] === " ") i++;
+        state.cursor = i;
+        logWire(def.main, def.seq, "按词右移");
+        renderTerminal();
+        return;
+      }
+      case "del":
+        if (state.cursor < state.input.length) {
+          state.input = state.input.slice(0, state.cursor) + state.input.slice(state.cursor + 1);
+        }
+        logWire("Del", def.seq, "向前删除一个字符");
+        renderTerminal();
+        return;
+      case "kill-line":
+        state.input = state.input.slice(state.cursor);
+        state.cursor = 0;
+        logWire(def.main, def.seq, "删除光标前整行内容");
+        renderTerminal();
+        return;
+      case "kill-end":
+        state.input = state.input.slice(0, state.cursor);
+        logWire(def.main, def.seq, "删除光标至行尾");
+        renderTerminal();
+        return;
+      case "kill-word": {
+        let i = state.cursor;
+        while (i > 0 && state.input[i - 1] === " ") i--;
+        while (i > 0 && state.input[i - 1] !== " ") i--;
+        state.input = state.input.slice(0, i) + state.input.slice(state.cursor);
+        state.cursor = i;
+        logWire(def.main, def.seq, "向左删除一个词");
+        renderTerminal();
+        return;
+      }
+      case "clear":
+        state.lines = [];
+        logWire(def.main, def.seq, "清空屏幕");
+        showToast("已清屏");
+        renderTerminal();
+        return;
+      case "search":
+        state.lines.push(`<span class="t-dim">(reverse-i-search)\`${escapeHtml(state.input || "git")}\`: git status -sb</span>`);
+        logWire(def.main, def.seq, "反向搜索历史命令");
+        renderTerminal();
+        return;
+      case "history-popup":
+        state.lines.push(`<span class="t-dim">[F7 历史记录] 1: git status -sb  |  2: ls -la  |  3: npm run dev</span>`);
+        logWire("F7", def.seq, "Windows 终端弹出历史命令列表");
+        renderTerminal();
+        return;
+      case "pgup":
+      case "pgdn": {
+        const term = document.getElementById("terminal");
+        term.scrollTop += (def.act === "pgup" ? -120 : 120);
+        logWire(def.main, def.seq, def.act === "pgup" ? "向上翻页" : "向下翻页");
+        showToast(def.main);
+        return;
+      }
+      case "scroll-toggle":
+        state.scrollMode = !state.scrollMode;
+        logWire("滚动模式", state.scrollMode ? "[Scrollback ON]" : "[Mouse Reporting]",
+          state.scrollMode ? "触摸屏幕直接上下滑动浏览历史" : "触摸事件透传给远端 vim/tmux");
+        showToast(state.scrollMode ? "已开启：手势滑屏看历史" : "已切换：远端鼠标交互");
+        renderDeck();
+        return;
+      case "text":
+        sendCharacter(def.text);
+        return;
+      case "enter":
+        executeCommand();
+        return;
+      default:
+        logWire(def.main, def.seq || def.main, def.note || "已发送到 SSH 会话");
+        showToast(`发送 ${def.main}`);
+    }
+  }
+
+  function insertText(str) {
+    state.input = state.input.slice(0, state.cursor) + str + state.input.slice(state.cursor);
+    state.cursor += str.length;
+  }
+
+  function sendCharacter(ch) {
+    // Apply sticky Ctrl or Alt!
+    if (state.ctrl > 0 && ch.length === 1 && /[a-zA-Z]/.test(ch)) {
+      const upper = ch.toUpperCase();
+      const code = upper.charCodeAt(0) - 64;
+      const hex = "0x" + code.toString(16).padStart(2, "0");
+      logWire(`Ctrl+${upper}`, `\\x${code.toString(16).padStart(2, "0")} (${hex})`, "由热区粘滞 Ctrl + 系统键盘组合生成");
+      if (upper === "C") { consumeOneShotMods(); handleHotkey({ act: "ctrl-c" }); return; }
+      if (upper === "L") { consumeOneShotMods(); handleHotkey({ main: "^L", seq: "\\x0c", act: "clear" }); return; }
+      if (upper === "A") { consumeOneShotMods(); handleHotkey({ main: "^A", seq: "\\x01", act: "home" }); return; }
+      if (upper === "E") { consumeOneShotMods(); handleHotkey({ main: "^E", seq: "\\x05", act: "end" }); return; }
+      if (upper === "U") { consumeOneShotMods(); handleHotkey({ main: "^U", seq: "\\x15", act: "kill-line" }); return; }
+      if (upper === "W") { consumeOneShotMods(); handleHotkey({ main: "^W", seq: "\\x17", act: "kill-word" }); return; }
+      if (upper === "R") { consumeOneShotMods(); handleHotkey({ main: "^R", seq: "\\x12", act: "search" }); return; }
+      if (upper === "D") { consumeOneShotMods(); handleHotkey({ act: "ctrl-d" }); return; }
+      showToast(`发送 Ctrl+${upper} (${hex})`);
+      consumeOneShotMods();
+      return;
+    }
+
+    if (state.alt > 0 && ch.length === 1) {
+      const prefix = state.os === "mac" ? "⌥" : "Alt+";
+      logWire(`${prefix}${ch}`, `ESC ${ch} (0x1b 0x${ch.charCodeAt(0).toString(16)})`, "由热区粘滞 Alt/⌥ + 系统键盘组合生成");
+      if (ch.toLowerCase() === "b") { consumeOneShotMods(); handleHotkey({ main: `${prefix}B`, seq: "ESC b", act: "word-left" }); return; }
+      if (ch.toLowerCase() === "f") { consumeOneShotMods(); handleHotkey({ main: `${prefix}F`, seq: "ESC f", act: "word-right" }); return; }
+      showToast(`发送 ${prefix}${ch}`);
+      consumeOneShotMods();
+      return;
+    }
+
+    const out = state.kbShift && ch.length === 1 ? ch.toUpperCase() : ch;
+    insertText(out);
+    if (state.kbShift) { state.kbShift = false; renderSystemKeyboard(); }
+    logWire(out === " " ? "Space" : out, `'${out}' (0x${out.charCodeAt(0).toString(16).padStart(2, "0")})`);
+    renderTerminal();
+  }
+
+  function backspaceChar() {
+    if (state.cursor > 0) {
+      state.input = state.input.slice(0, state.cursor - 1) + state.input.slice(state.cursor);
+      state.cursor--;
+    }
+    logWire("⌫", "\\x7f (DEL)", "退格删除");
+    renderTerminal();
+  }
+
+  function executeCommand() {
+    const cmd = state.input.trim();
+    state.lines.push(`${OS_META[state.os].prompt()}${escapeHtml(state.input)}`);
+    if (cmd) {
+      state.history.push(cmd);
+      state.histIdx = state.history.length;
+      if (cmd === "clear" || cmd === "cls") {
+        state.lines = [];
+      } else if (cmd.startsWith("git status")) {
+        state.lines.push(`<span class="t-ok">## main...origin/main</span>`);
+        state.lines.push(` <span class="t-warn">M</span> apps/orbit-mobile/ios/Orbit/SSHTerminal.swift`);
+        state.lines.push(` <span class="t-warn">M</span> apps/orbit-mobile/android/.../SSHTerminal.kt`);
+      } else if (cmd.startsWith("ls") || cmd === "dir") {
+        state.lines.push(`<span class="t-path">apps/</span>   <span class="t-path">docs/</span>   README.md   AGENTS.md`);
+      } else if (cmd === "pwd") {
+        state.lines.push(state.os === "win" ? `C:\\Users\\zhanghao\\Orbit` : `/Users/zhanghao/myprj/GitHub/Orbit`);
+      } else {
+        state.lines.push(`<span class="t-dim">✓ 已执行: ${escapeHtml(cmd)}</span>`);
+      }
+    }
+    state.input = "";
+    state.cursor = 0;
+    logWire("↵ Enter", "\\r (0x0d)", cmd ? `执行命令: ${cmd}` : "换行");
+    renderTerminal();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Render Hotkey Deck
+  // ---------------------------------------------------------------------------
+  function renderDeck() {
+    const deck = document.getElementById("hotkeyDeck");
+    const isCollapsed = state.viewState === "collapsed";
+    deck.classList.toggle("collapsed", isCollapsed);
+
+    // Tabs
+    const tabsEl = document.getElementById("deckTabs");
+    tabsEl.innerHTML = "";
+    PAGES.forEach((p, idx) => {
+      const b = document.createElement("button");
+      b.className = "deck-tab" + (idx === state.page ? " active" : "");
+      b.textContent = p.label;
+      b.addEventListener("click", () => goToPage(idx));
+      tabsEl.appendChild(b);
+    });
+
+    // Modifier status chip
+    const chip = document.getElementById("modChip");
+    const parts = [];
+    if (state.ctrl) parts.push(state.ctrl === 2 ? "CTRL🔒" : "CTRL");
+    if (state.alt) parts.push(state.alt === 2 ? (state.os === "mac" ? "⌥🔒" : "ALT🔒") : (state.os === "mac" ? "⌥" : "ALT"));
+    chip.textContent = parts.join("+");
+    chip.className = "mod-chip" + (parts.length ? " show" : "") + ((state.ctrl === 2 || state.alt === 2) ? " locked" : "");
+
+    // OS Badge
+    const meta = OS_META[state.os];
+    document.getElementById("osDot").className = "os-dot " + meta.dot;
+    document.getElementById("osBadgeText").textContent = meta.name;
+
+    // Keyboard toggle highlight
+    const kbBtn = document.getElementById("kbToggleBtn");
+    kbBtn.classList.toggle("active", state.viewState === "kb-hidden");
+    kbBtn.style.display = state.device === "ipad-hw" ? "none" : "grid";
+
+    // Render Pages
+    const pager = document.getElementById("deckPager");
+    const isWide = state.device === "ipad-land" || state.device === "ipad-hw";
+    pager.innerHTML = "";
+
+    // Page 0: Core
+    const p0 = document.createElement("div");
+    p0.className = "deck-page";
+    p0.appendChild(buildCorePageEl());
+    pager.appendChild(p0);
+
+    // Page 1: Symbols
+    const p1 = document.createElement("div");
+    p1.className = "deck-page";
+    const g1 = document.createElement("div");
+    g1.className = "k-grid " + (isWide ? "cols-8" : "cols-7");
+    getSymKeys(state.os, isWide).forEach(item => g1.appendChild(createKeyButton(item)));
+    p1.appendChild(g1);
+    pager.appendChild(p1);
+
+    // Page 2: More
+    const p2 = document.createElement("div");
+    p2.className = "deck-page";
+    const g2 = document.createElement("div");
+    g2.className = "k-grid cols-5";
+    getMoreKeys(state.os).forEach(item => g2.appendChild(createKeyButton(item)));
+    p2.appendChild(g2);
+    pager.appendChild(p2);
+
+    // Restore scroll position without flicker
+    requestAnimationFrame(() => {
+      pager.scrollTo({ left: state.page * pager.clientWidth, behavior: "instant" });
+      updateVisibleRowsBadge();
+    });
+
+    // Page dots
+    const dots = document.getElementById("deckDots");
+    dots.innerHTML = "";
+    PAGES.forEach((_, idx) => {
+      const d = document.createElement("span");
+      d.className = "deck-dot" + (idx === state.page ? " active" : "");
+      dots.appendChild(d);
+    });
+
+    // Collapsed Slim Bar
+    const collapsed = document.getElementById("deckCollapsed");
+    collapsed.innerHTML = "";
+    const altLabel = state.os === "mac" ? "⌥" : "Alt";
+    const slimItems = [
+      k("Esc", { seq: "\\x1b", act: "esc" }),
+      k("Tab", { seq: "\\x09", act: "tab" }),
+      k("Ctrl", { cls: modClass(state.ctrl), act: "mod-ctrl" }),
+      ...(isWide ? [k(altLabel, { cls: modClass(state.alt), act: "mod-alt" })] : []),
+      k("^C", { cls: "danger", seq: "\\x03 (^C)", act: "ctrl-c" }),
+      k(state.os === "mac" ? "⌘V" : "粘贴", { seq: "[Local Clipboard → PTY]", act: "paste" }),
+      k("↑", { cls: "arrow", seq: "ESC [ A", act: "up", repeat: true }),
+      k("↓", { cls: "arrow", seq: "ESC [ B", act: "down", repeat: true })
+    ];
+    slimItems.forEach(item => {
+      const btn = createKeyButton({ ...item, sub: "" });
+      collapsed.appendChild(btn);
+    });
+
+    if (isWide) {
+      const osBtn = document.createElement("button");
+      osBtn.className = "os-badge";
+      osBtn.innerHTML = `<span class="os-dot ${meta.dot}"></span><span>${meta.name}</span>`;
+      osBtn.addEventListener("click", cycleOS);
+      collapsed.appendChild(osBtn);
+    }
+
+    const exp = document.createElement("button");
+    exp.className = "hk expand-btn";
+    exp.innerHTML = `<span class="main">展开 ▴</span>`;
+    exp.addEventListener("click", () => setViewState("expanded"));
+    collapsed.appendChild(exp);
+  }
+
+  function goToPage(idx) {
+    state.page = Math.max(0, Math.min(PAGES.length - 1, idx));
+    const pager = document.getElementById("deckPager");
+    pager.scrollTo({ left: state.page * pager.clientWidth, behavior: "smooth" });
+    syncPageIndicators();
+  }
+
+  function syncPageIndicators() {
+    document.querySelectorAll(".deck-tab").forEach((el, i) => el.classList.toggle("active", i === state.page));
+    document.querySelectorAll(".deck-dot").forEach((el, i) => el.classList.toggle("active", i === state.page));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Render System Software Keyboard
+  // ---------------------------------------------------------------------------
+  function renderSystemKeyboard() {
+    const container = document.getElementById("sysKb");
+    const hideKb = state.viewState === "kb-hidden" || state.device === "ipad-hw";
+    container.classList.toggle("hidden", hideKb);
+    if (hideKb) {
+      requestAnimationFrame(updateVisibleRowsBadge);
+      return;
+    }
+
+    const letters1 = state.kbSymbols ? ["1","2","3","4","5","6","7","8","9","0"] : ["q","w","e","r","t","y","u","i","o","p"];
+    const letters2 = state.kbSymbols ? ["-","/",":",";","(",")","$","&","@","\""] : ["a","s","d","f","g","h","j","k","l"];
+    const letters3 = state.kbSymbols ? [".",",","?","!","'","_","~"] : ["z","x","c","v","b","n","m"];
+    const disp = ch => (state.kbShift && !state.kbSymbols) ? ch.toUpperCase() : ch;
+
+    if (state.device === "iphone") {
+      container.innerHTML = `
+        <div class="kb-iphone">
+          <div class="kb-row">${letters1.map(c => `<button class="sk" data-ch="${c}">${disp(c)}</button>`).join("")}</div>
+          <div class="kb-row" style="padding:0 16px">${letters2.map(c => `<button class="sk" data-ch="${c}">${disp(c)}</button>`).join("")}</div>
+          <div class="kb-row">
+            <button class="sk fn" data-sp="shift" style="${state.kbShift ? 'background:#fff;color:#111' : ''}">⇧</button>
+            ${letters3.map(c => `<button class="sk" data-ch="${c}">${disp(c)}</button>`).join("")}
+            <button class="sk fn" data-sp="bs">⌫</button>
+          </div>
+          <div class="kb-row">
+            <button class="sk fn" data-sp="sym">${state.kbSymbols ? "ABC" : "123"}</button>
+            <button class="sk fn" data-sp="emoji">☺</button>
+            <button class="sk wide space-pin" data-ch=" ">拼</button>
+            <button class="sk ret" data-sp="enter">↵</button>
+          </div>
+          <div class="kb-ios-footer">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </div>
+          <div class="home-bar"></div>
+        </div>`;
+    } else if (state.device === "android") {
+      container.innerHTML = `
+        <div class="kb-android">
+          <div class="kb-row">${letters1.map(c => `<button class="sk" data-ch="${c}">${disp(c)}</button>`).join("")}</div>
+          <div class="kb-row" style="padding:0 14px">${letters2.map(c => `<button class="sk" data-ch="${c}">${disp(c)}</button>`).join("")}</div>
+          <div class="kb-row">
+            <button class="sk fn" data-sp="shift" style="${state.kbShift ? 'background:#4e9cff;color:#fff' : ''}">⇧</button>
+            ${letters3.map(c => `<button class="sk" data-ch="${c}">${disp(c)}</button>`).join("")}
+            <button class="sk fn" data-sp="bs">⌫</button>
+          </div>
+          <div class="kb-row">
+            <button class="sk fn" data-sp="sym">${state.kbSymbols ? "ABC" : "?123"}</button>
+            <button class="sk fn" data-ch=",">,</button>
+            <button class="sk wide" data-ch=" ">English · 拼音</button>
+            <button class="sk fn" data-ch=".">.</button>
+            <button class="sk ret" data-sp="enter">↵</button>
+          </div>
+          <div class="kb-android-nav">
+            <button data-sp="hide" style="color:#9ea4b4;padding:2px 8px" title="收起键盘">⌄</button>
+            <div style="width:96px;height:4px;border-radius:99px;background:rgba(255,255,255,0.28)"></div>
+            <span style="width:24px"></span>
+          </div>
+        </div>`;
+    } else {
+      // iPad full QWERTY keyboard (fixes SwiftTerm's broken symbol-only iPad view!)
+      const r1 = [
+        ["1","q"],["2","w"],["3","e"],["4","r"],["5","t"],["6","y"],["7","u"],["8","i"],["9","o"],["0","p"]
+      ];
+      const r2 = [
+        ["@","a"],["#","s"],["$","d"],["&","f"],["*","g"],["(","h"],[")","j"],["'","k"],["\"","l"]
+      ];
+      const r3 = [
+        ["%","z"],["-","x"],["+","c"],["=","v"],["/","b"],[";","n"],[":","m"],["!",","],["?","."]
+      ];
+      container.innerHTML = `
+        <div class="kb-ipad">
+          <div class="kb-row">
+            <button class="sk fn" data-sp="tab">tab</button>
+            ${r1.map(([s,c]) => `<button class="sk" data-ch="${state.kbSymbols ? s : c}"><small>${s}</small><span>${disp(c)}</span></button>`).join("")}
+            <button class="sk fn" data-sp="bs">⌫</button>
+          </div>
+          <div class="kb-row">
+            <button class="sk fn-lg" data-sp="shift">caps</button>
+            ${r2.map(([s,c]) => `<button class="sk" data-ch="${state.kbSymbols ? s : c}"><small>${s}</small><span>${disp(c)}</span></button>`).join("")}
+            <button class="sk fn-lg" data-sp="enter">return</button>
+          </div>
+          <div class="kb-row">
+            <button class="sk fn" data-sp="shift" style="${state.kbShift ? 'background:#fff;color:#111' : ''}">⇧</button>
+            ${r3.map(([s,c]) => `<button class="sk" data-ch="${state.kbSymbols ? s : c}"><small>${s}</small><span>${disp(c)}</span></button>`).join("")}
+            <button class="sk fn" data-sp="shift">⇧</button>
+          </div>
+          <div class="kb-row">
+            <button class="sk fn" data-sp="sym">${state.kbSymbols ? "ABC" : ".?123"}</button>
+            <button class="sk fn" data-sp="emoji">🌐</button>
+            <button class="sk wide" data-ch=" ">iPadOS 原生 QWERTY 键盘（已禁用 SwiftTerm 纯符号键盘）</button>
+            <button class="sk fn" data-sp="sym">${state.kbSymbols ? "ABC" : ".?123"}</button>
+            <button class="sk fn" data-sp="hide">⌨︎⌄</button>
+          </div>
+          <div class="home-bar"></div>
+        </div>`;
+    }
+
+    container.querySelectorAll("button.sk, button[data-sp]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const ch = btn.dataset.ch;
+        const sp = btn.dataset.sp;
+        if (ch !== undefined) sendCharacter(ch);
+        else if (sp === "bs") backspaceChar();
+        else if (sp === "enter") executeCommand();
+        else if (sp === "tab") handleHotkey({ act: "tab" });
+        else if (sp === "shift") { state.kbShift = !state.kbShift; renderSystemKeyboard(); }
+        else if (sp === "sym") { state.kbSymbols = !state.kbSymbols; renderSystemKeyboard(); }
+        else if (sp === "hide") setViewState("kb-hidden");
+        else if (sp === "emoji") showToast("保留系统输入法中/英切换");
+      });
+    });
+
+    requestAnimationFrame(updateVisibleRowsBadge);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sync UI Controls, Scaling, Swipe Gestures
+  // ---------------------------------------------------------------------------
+  function setDevice(dev) {
+    state.device = dev;
+    document.getElementById("device").dataset.device = dev;
+    document.querySelectorAll("#deviceSeg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.device === dev)));
+
+    // Auto-collapse on iPad Hardware Keyboard!
+    if (dev === "ipad-hw") {
+      state.viewState = "collapsed";
+    } else if (state.viewState === "collapsed" && dev !== "ipad-hw") {
+      state.viewState = "expanded";
+    }
+    syncStateButtons();
+    renderDeck();
+    renderSystemKeyboard();
+    fitDeviceToStage();
+    syncMatrixHighlight();
+  }
+
+  function setOS(os) {
+    state.os = os;
+    document.querySelectorAll("#osSeg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.os === os)));
+    const meta = OS_META[os];
+    document.getElementById("hostTitle").textContent = meta.host;
+    document.getElementById("hostSubtitle").textContent = `SSH · 局域网 · ${meta.name}`;
+    resetTerminalBanner();
+    renderDeck();
+    logWire(`切换系统 → ${meta.name}`, `[Host OS Profile: ${os}]`, "自动匹配对应热键标签、序列与符号排序");
+  }
+
+  function cycleOS() {
+    const order = ["mac", "win", "linux"];
+    setOS(order[(order.indexOf(state.os) + 1) % order.length]);
+  }
+
+  function setViewState(vs) {
+    if (state.device === "ipad-hw" && vs === "kb-hidden") vs = "collapsed";
+    state.viewState = vs;
+    syncStateButtons();
+    renderDeck();
+    renderSystemKeyboard();
+    syncMatrixHighlight();
+  }
+
+  function syncStateButtons() {
+    document.querySelectorAll("#stateSeg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.state === state.viewState)));
+  }
+
+  function syncMatrixHighlight() {
+    const key = `${state.device}-${state.viewState === "collapsed" ? "collapsed" : "expanded"}`;
+    document.querySelectorAll("#matrixList .matrix-item").forEach(el => {
+      el.classList.toggle("active", el.dataset.preset === key || (state.device === "ipad-hw" && el.dataset.preset === "ipad-hw-collapsed"));
+    });
+  }
+
+  const DEVICE_DIMS = {
+    "iphone": [393, 812],
+    "android": [392, 804],
+    "ipad-land": [980, 676],
+    "ipad-port": [720, 900],
+    "ipad-hw": [980, 676]
+  };
+
+  function fitDeviceToStage() {
+    const stage = document.getElementById("stage");
+    const dev = document.getElementById("device");
+    const wrap = document.getElementById("deviceWrap");
+    if (!stage || !dev || !wrap) return;
+    const availW = Math.max(240, stage.clientWidth - 36);
+    const availH = Math.max(240, stage.clientHeight - 54);
+    const [dw, dh] = DEVICE_DIMS[state.device] || [393, 812];
+    const scale = Math.min(1, availW / dw, availH / dh);
+    dev.style.transform = `scale(${scale.toFixed(4)})`;
+    wrap.style.width = `${Math.round(dw * scale)}px`;
+    wrap.style.height = `${Math.round(dh * scale)}px`;
+  }
+
+  // Horizontal drag-to-swipe support for desktop mouse users (in addition to native touch/trackpad scroll!)
+  let pagerDragged = false;
+  (function enablePagerDrag() {
+    const pager = document.getElementById("deckPager");
+    let down = false, startX = 0, startScroll = 0;
+
+    pager.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") return; // native touch scroll-snap is already buttery smooth
+      down = true;
+      pagerDragged = false;
+      startX = e.clientX;
+      startScroll = pager.scrollLeft;
+      pager.style.scrollSnapType = "none";
+      pager.style.scrollBehavior = "auto";
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!down) return;
+      const dx = e.clientX - startX;
+      if (Math.abs(dx) > 8) pagerDragged = true;
+      if (pagerDragged) pager.scrollLeft = startScroll - dx;
+    });
+
+    const finishDrag = () => {
+      if (!down) return;
+      down = false;
+      pager.style.scrollSnapType = "x mandatory";
+      pager.style.scrollBehavior = "smooth";
+      if (pagerDragged) {
+        const w = pager.clientWidth || 1;
+        const idx = Math.round(pager.scrollLeft / w);
+        goToPage(idx);
+        setTimeout(() => { pagerDragged = false; }, 60);
+      }
+    };
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+
+    let scrollDebounce = null;
+    pager.addEventListener("scroll", () => {
+      clearTimeout(scrollDebounce);
+      scrollDebounce = setTimeout(() => {
+        const w = pager.clientWidth || 1;
+        const idx = Math.round(pager.scrollLeft / w);
+        if (idx !== state.page) {
+          state.page = Math.max(0, Math.min(PAGES.length - 1, idx));
+          syncPageIndicators();
+        }
+      }, 60);
+    }, { passive: true });
+  })();
+
+  // Wire up controls
+  document.querySelectorAll("#deviceSeg button").forEach(btn => {
+    btn.addEventListener("click", () => setDevice(btn.dataset.device));
+  });
+  document.querySelectorAll("#osSeg button").forEach(btn => {
+    btn.addEventListener("click", () => setOS(btn.dataset.os));
+  });
+  document.querySelectorAll("#stateSeg button").forEach(btn => {
+    btn.addEventListener("click", () => setViewState(btn.dataset.state));
+  });
+
+  document.getElementById("osBadge").addEventListener("click", cycleOS);
+  document.getElementById("navGear").addEventListener("click", cycleOS);
+  document.getElementById("navClose").addEventListener("click", () => showToast("原型模式：关闭按钮示意"));
+  document.getElementById("collapseBtn").addEventListener("click", () => setViewState("collapsed"));
+  document.getElementById("kbToggleBtn").addEventListener("click", () => {
+    setViewState(state.viewState === "kb-hidden" ? "expanded" : "kb-hidden");
+  });
+  document.getElementById("modChip").addEventListener("click", () => {
+    state.ctrl = 0; state.alt = 0; renderDeck(); showToast("已清除修饰键");
+  });
+  document.getElementById("terminal").addEventListener("click", () => {
+    if (state.viewState === "kb-hidden" && state.device !== "ipad-hw") {
+      setViewState("expanded");
+    }
+  });
+
+  document.getElementById("focusBtn").addEventListener("click", (e) => {
+    const app = document.getElementById("app");
+    const on = !app.classList.contains("focus-mode");
+    app.classList.toggle("focus-mode", on);
+    e.currentTarget.setAttribute("aria-pressed", String(on));
+    requestAnimationFrame(fitDeviceToStage);
+  });
+
+  document.getElementById("clearWireBtn").addEventListener("click", () => {
+    document.getElementById("wireBox").innerHTML = `<div style="color:var(--muted)">已清空，继续点击任意按键查看序列…</div>`;
+  });
+
+  document.getElementById("flankSwitch").addEventListener("click", (e) => {
+    state.flankKeys = !state.flankKeys;
+    e.currentTarget.setAttribute("aria-pressed", String(state.flankKeys));
+    renderDeck();
+  });
+
+  document.getElementById("subSwitch").addEventListener("click", (e) => {
+    state.showSub = !state.showSub;
+    e.currentTarget.setAttribute("aria-pressed", String(state.showSub));
+    renderDeck();
+  });
+
+  document.querySelectorAll("#matrixList .matrix-item").forEach(item => {
+    item.addEventListener("click", () => {
+      const p = item.dataset.preset;
+      if (p === "iphone-expanded") { setDevice("iphone"); setViewState("expanded"); }
+      else if (p === "android-expanded") { setDevice("android"); setViewState("expanded"); }
+      else if (p === "ipad-land-expanded") { setDevice("ipad-land"); setViewState("expanded"); }
+      else if (p === "ipad-port-expanded") { setDevice("ipad-port"); setViewState("expanded"); }
+      else if (p === "ipad-hw-collapsed") { setDevice("ipad-hw"); setViewState("collapsed"); }
+    });
+  });
+
+  // Physical keyboard support for desktop testing
+  window.addEventListener("keydown", (e) => {
+    if (e.metaKey) return;
+    if (e.key === "Backspace") { e.preventDefault(); backspaceChar(); return; }
+    if (e.key === "Enter") { e.preventDefault(); executeCommand(); return; }
+    if (e.key === "Tab") { e.preventDefault(); handleHotkey({ act: "tab" }); return; }
+    if (e.key === "Escape") { e.preventDefault(); handleHotkey({ act: "esc" }); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); handleHotkey({ act: "up" }); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); handleHotkey({ act: "down" }); return; }
+    if (e.key === "ArrowLeft") { e.preventDefault(); handleHotkey({ act: "left" }); return; }
+    if (e.key === "ArrowRight") { e.preventDefault(); handleHotkey({ act: "right" }); return; }
+    if (e.key.length === 1) {
+      if (e.ctrlKey) {
+        state.ctrl = Math.max(state.ctrl, 1);
+        sendCharacter(e.key);
+        return;
+      }
+      if (e.altKey) {
+        state.alt = Math.max(state.alt, 1);
+        sendCharacter(e.key);
+        return;
+      }
+      sendCharacter(e.key);
+    }
+  });
+
+  window.addEventListener("resize", fitDeviceToStage);
+
+  // Boot
+  resetTerminalBanner();
+  renderDeck();
+  renderSystemKeyboard();
+  requestAnimationFrame(fitDeviceToStage);
+})();
+</script>
+</body>
+</html>

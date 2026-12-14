@@ -122,8 +122,12 @@ class SessionRestore(val initial: Map<String, String> = emptyMap(), private val 
     val promptMessageId: String? = null, val messageId: String? = null, val text: String? = null,
     val append: Boolean = false, val epoch: Long? = null, val options: List<Option> = emptyList(),
     val planMode: Boolean? = null, val canSetGoal: Boolean = false, val canListPlugins: Boolean = false,
-    val thought: String? = null, val thoughtVersion: Long? = null, val plan: List<PlanStep>? = null, val planVersion: Long? = null
+    val thought: String? = null, val thoughtVersion: Long? = null, val plan: List<PlanStep>? = null, val planVersion: Long? = null,
+    val commands: List<String>? = null, val compaction: String? = null, val goal: Goal? = null,
+    val goalActions: List<String> = emptyList(), val commandStatus: CommandStatus? = null
 ) {
+    @Serializable data class CommandStatus(val messageId: String, val text: String)
+    @Serializable data class Goal(val objective: String, val status: String, val tokensUsed: Long? = null, val timeUsedSeconds: Long? = null)
     @Serializable data class PlanStep(val content: String, val status: String)
     @Serializable data class Activity(val id: String, val title: String, val status: String, val kind: String? = null, val beforeMessageId: String? = null) {
         val verb get() = when (status) {

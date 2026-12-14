@@ -332,13 +332,17 @@ internal class ClipPreviewState(initial: ClipPreview?) {
                         Glyph(Icons.Rounded.ContentPaste, size = 22, color = Muted)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("暂无共享内容", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Muted)
-                            Text("在已选设备上复制文字、图片或文件后会自动显示。", fontSize = 12.sp, color = Muted)
+                            Text("其他设备共享的文字、图片或文件会显示在这里。", fontSize = 12.sp, color = Muted)
                         }
                     }
                 }
             }
             Hint(board.notice)
-            Section("从本机共享", footer = "Orbit 在前台时检测新复制，取用时才传输内容。") {
+            Section("从本机共享", footer = "Orbit 内的复制按钮会直接共享。关闭自动共享后，可点「本机剪贴板」手动共享其他应用的内容。接收其他设备的内容不受影响。") {
+                ToggleRow("自动共享本机剪贴板", board.autoShare, "开启后，回到 Orbit 时也会读取并共享新复制的内容。") {
+                    runCatching { board.setAutoShare(it) }.onFailure { board.notice = "未能保存自动共享设置。" }
+                }
+                Separator()
                 Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ClipTileButton("本机剪贴板", Icons.Rounded.ContentPaste, Modifier.weight(1f)) { board.capture(true) }
                     ClipTileButton("选择文件", Icons.Rounded.AttachFile, Modifier.weight(1f)) {

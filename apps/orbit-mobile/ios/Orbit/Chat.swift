@@ -79,6 +79,10 @@ struct Writer: Decodable {
         guard changed || outbox?.contains(where: { $0.settings != nil }) == true else { return nil }
         var settings = selections
         for option in options where PromptIntent.supported.contains(option.id) && settings[option.id] == nil {
+            // Antigravity uses its approval mode for /plan. A following queued
+            // prompt must not silently switch back to the pre-command value.
+            if option.id == "mode", option.options.contains(where: { $0.value == "plan" }),
+               outbox?.contains(where: { ChatCommand.parse($0.text)?.command == .plan }) == true { continue }
             if !option.currentValue.isEmpty { settings[option.id] = option.currentValue }
         }
         return settings.isEmpty ? nil : settings
@@ -120,7 +124,7 @@ struct Option: Decodable, Identifiable {
 struct SessionRestore {
     private static let order = ["model", "reasoning_effort", "fast-mode", "mode"]
     private var attempted: Set<String>
-    let baseline: [String: String]
+    var baseline: [String: String]
 
     init(attempted: Set<String> = [], baseline: [String: String] = [:]) {
         self.attempted = attempted
@@ -191,6 +195,9 @@ struct Live: Decodable {
     struct PlanStep: Decodable, Equatable {
         let content, status: String
     }
+    struct CommandStatus: Decodable {
+        let messageId, text: String
+    }
     var activity: [Activity]?
     var activityVersion: UInt64?
     let version: UInt64
@@ -210,6 +217,10 @@ struct Live: Decodable {
     var thoughtVersion: UInt64?
     var plan: [PlanStep]?
     var planVersion: UInt64?
+    var commands, goalActions: [String]?
+    var compaction: String?
+    var goal: ChatGoal?
+    var commandStatus: CommandStatus?
 }
 struct PendingPrompt: Decodable, Sendable {
     let requestId, text: String
@@ -222,8 +233,21 @@ struct PendingPrompt: Decodable, Sendable {
 
     static func read(_ url: URL) async -> Self? {
         await Task.detached(priority: .userInitiated) { () -> PendingPrompt? in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(PendingPrompt.self, from: data)
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) else { return nil }
+            let manifest = directory.boolValue ? url.appendingPathComponent("prompt.json") : url
+            guard let data = try? Data(contentsOf: manifest),
+                  var item = try? JSONDecoder().decode(PendingPrompt.self, from: data) else { return nil }
+            if directory.boolValue, var files = item.files {
+                for i in files.indices where files[i].video != nil {
+                    let source = VideoSource()
+                    if (try? FileManager.default.linkItem(at: url.appendingPathComponent("video-\(i)"), to: source.url)) != nil {
+                        files[i].video?.source = source
+                    }
+                }
+                item.files = files
+            }
+            return item
         }.value
     }
 
@@ -234,12 +258,21 @@ struct PendingPrompt: Decodable, Sendable {
             let jpeg, originalMIME: String
             var block: [String: String] { ["type": "image", "mimeType": originalMIME, "data": jpeg] }
         }
+        struct File: Encodable, Sendable {
+            let name, data: String
+            let video: DraftVideo?
+
+            var fields: [String: Any] {
+                if let video { return ["name": name, "video": ["id": video.id, "size": video.size] as [String: Any]] }
+                return ["name": name, "data": data]
+            }
+        }
 
         let requestId, text: String
         let mode: String?
         let settings: [String: String]?
         let images: [Picture]
-        let files: [[String: String]]
+        let files: [File]
 
         func fields(lease: String, mode: String?) -> [String: Any] {
             var fields: [String: Any] = ["lease": lease, "text": text, "requestId": requestId]
@@ -247,7 +280,7 @@ struct PendingPrompt: Decodable, Sendable {
             fields["settings"] = settings
             if images.count == 1 { fields["image"] = images[0].block }
             if images.count > 1 { fields["images"] = images.map(\.block) }
-            if !files.isEmpty { fields["files"] = files }
+            if !files.isEmpty { fields["files"] = files.map(\.fields) }
             return fields
         }
     }
@@ -256,12 +289,17 @@ struct PendingPrompt: Decodable, Sendable {
         try await Task.detached(priority: .userInitiated) {
             let encoded = Encoded(requestId: requestId, text: text, mode: mode, settings: settings,
                                   images: pictures.map { .init(jpeg: $0.data.base64EncodedString(), originalMIME: $0.mimeType) },
-                                  files: (files ?? []).map { ["name": $0.name, "data": $0.data.base64EncodedString()] })
+                                  files: (files ?? []).map { .init(name: $0.name, data: $0.data.base64EncodedString(), video: $0.video) })
             if let url {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = .withoutEscapingSlashes
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try encoder.encode(encoded).write(to: url, options: [.atomic, .completeFileProtection])
+                let manifest = try encoder.encode(encoded)
+                if encoded.files.contains(where: { $0.video != nil }) {
+                    try encoded.saveVideoPackage(manifest, to: url)
+                } else {
+                    try manifest.write(to: url, options: [.atomic, .completeFileProtection])
+                }
             }
             let ids = forUpload ? pictures.map { image in
                 SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
@@ -353,6 +391,13 @@ private struct OutgoingMessage {
     var canLoadCodexTools: Bool { writer.state == "available" && core.modern && !sessionID.hasPrefix("agy-") }
     var finishedAt: [String: Date] = [:]
     private var turn = TurnStatus()
+    private var codexProgress = CodexProgressTiming()
+    fileprivate var progressDeadline: ContinuousClock.Instant? { codexProgress.deadline }
+
+    fileprivate func refreshProgress() {
+        guard let live, live.running, !isAntigravity else { return }
+        codexProgress.advance(live, now: .now)
+    }
     private var previews = ReplyBuffer()
     private var confirmedNetwork: Int?
     private var awaitingStart: String?
@@ -363,6 +408,9 @@ private struct OutgoingMessage {
     var history: [Message] = []
     var writer = Writer(state: "loading")
     var live: Live?
+    var commandSheet: ChatCommandSheet?
+    var sideChat: SideChat?
+    var isAntigravity: Bool { sessionID.hasPrefix("agy-") }
     private let preferences: SessionPreferences
     private var initialSettings: [String: String]?
     private var draftIntent: PromptIntent?
@@ -430,6 +478,12 @@ private struct OutgoingMessage {
     }
     fileprivate private(set) var pending: Pending?
     private(set) var sending = false
+    var videoProgress: Double?
+
+    func cancelVideoUpload() {
+        guard videoProgress != nil else { return }
+        writeTask?.cancel()
+    }
     private(set) var rejected = false
     private var liveConfirmed: Bool {
         confirmedNetwork == core.readGeneration && streamError == nil
@@ -440,27 +494,27 @@ private struct OutgoingMessage {
     }
     var progress: ChatProgress? {
         guard writer.lease != nil, syncError == nil, streamError == nil,
-              permissions.isEmpty, pending == nil else { return nil }
+              permissions.isEmpty, pending == nil || (!isAntigravity && live?.running == true) else { return nil }
         if core.modern && !liveConfirmed {
-            return ChatProgress(title: live == nil ? "正在同步状态…" : "正在重新连接…", icon: "arrow.triangle.2.circlepath")
+            return ChatProgress(title: live == nil ? "正在同步状态…" : "正在重新连接…",
+                                icon: "arrow.triangle.2.circlepath", motion: live == nil ? .sync : .reconnect)
         }
-        if turn.stopping != nil { return ChatProgress(title: "正在停止…", icon: "stop.circle") }
-        if let live, live.running { return ChatProgress.running(live) }
+        if turn.stopping != nil { return ChatProgress(title: "正在停止…", icon: "stop.circle", motion: .stopping) }
+        if let live, live.running {
+            if !isAntigravity { return codexProgress.progress(for: live) }
+            var current = ChatProgress.running(live, reply: .hidden)
+            current?.showLiveSteps = true
+            return current
+        }
         if awaitingStart != nil {
-            return ChatProgress(title: "正在投递…", icon: "paperplane")
+            return ChatProgress(title: "正在投递…", icon: "paperplane", motion: .send)
         }
         if !core.modern && writer.state == "busy" && writer.waitingItems.isEmpty {
-            return ChatProgress(title: "等待电脑回复…", icon: "clock")
+            return ChatProgress(title: "等待电脑回复…", icon: "clock", motion: .waitHost)
         }
-        return turn.completion
+        return liveConfirmed ? turn.result(for: live) : turn.completion
     }
 
-    func transcriptProgress(for messages: [Message]) -> TranscriptProgress {
-        let showTools = liveConfirmed && syncError == nil && writer.lease != nil
-            && permissions.isEmpty && awaitingStart == nil && turn.stopping == nil && pending == nil
-        return TranscriptProgress(status: progress, live: showTools ? live : nil, messages: messages,
-                                  showLiveSteps: sessionID.hasPrefix("agy-"))
-    }
     private var currentReplySuggestion: String? {
         guard !hasAttachments, !loadingAttachment, pending == nil, !action,
               writer.state == "ready", writer.lease != nil, live?.phase == "idle",
@@ -540,7 +594,8 @@ private struct OutgoingMessage {
         let oldID = outgoing[i].id
         // A local Codex command can have a receipt without a durable user row.
         // Let history provide the bubble for commands that do get persisted.
-        let command = !sessionID.hasPrefix("agy-") && ChatSendMode.requiresIdle(outgoing[i].text)
+        let command = (!isAntigravity && ChatSendMode.requiresIdle(outgoing[i].text))
+            || messageID?.hasPrefix("orbit-plan-") == true
         let confirmedID = command ? nil : messageID
         let anchor = confirmedID ?? outgoing[i].afterID
         for j in outgoing.indices where outgoing[j].afterID == oldID { outgoing[j].afterID = anchor }
@@ -562,10 +617,24 @@ private struct OutgoingMessage {
         core.unsavedPrompts[sessionID] = nil
         // A 202 only means Core queued the first prompt. Keep a draft until
         // the adapter actually publishes a user row, even across Core restarts.
-        if accepted, history.isEmpty {
+        let command = pending.flatMap { ChatCommand.parse($0.text) }
+        let planToggle = command?.command == .plan && command?.argument.isEmpty == true
+        if accepted, isAntigravity, commandsEnabled, command?.command == .plan {
+            // Core resolves the mode when this command reaches the queue head.
+            // Don't replay a previous selection when the queue drains.
+            restoreSettings?.baseline["mode"] = nil
+            if let mode = nextSettings["mode"], mode == pending?.settings?["mode"] {
+                core.nextTurnSettings[sessionID]?.values["mode"] = nil
+            }
+        }
+        let localStatus = !isAntigravity && command?.command == .status
+        if accepted, history.isEmpty, !planToggle, !localStatus {
             // Same directory, so rename atomically replaces a stale recovery copy.
             // If the move fails, preserve the source for the next reconciliation.
-            guard Darwin.rename(pendingFile.path, firstFile.path) == 0 else { return }
+            if Darwin.rename(pendingFile.path, firstFile.path) != 0 {
+                // A video package can replace a legacy file (or a nonempty package).
+                guard (try? FileManager.default.replaceItemAt(firstFile, withItemAt: pendingFile)) != nil else { return }
+            }
         } else {
             try? FileManager.default.removeItem(at: pendingFile)
         }
@@ -788,8 +857,13 @@ private struct OutgoingMessage {
               writer.state == "ready", !event.running,
               permissions.isEmpty, !configuring else { return .finished }
         let selected = nextSettings
-        let saved = restore.baseline.merging(selected) { _, new in new }
         let options = event.options ?? []
+        if isAntigravity, options.contains(where: { $0.id == "mode" && $0.currentValue == "plan" }) {
+            // An existing plan belongs to this conversation. Only an explicit
+            // new selection may replace it, not another chat's default mode.
+            restore.baseline["mode"] = nil
+        }
+        let saved = restore.baseline.merging(selected) { _, new in new }
         guard let change = restore.next(saved, options: options) else {
             restoreSettings = nil
             let missing = restore.missing(saved, options: options)
@@ -864,6 +938,9 @@ private struct OutgoingMessage {
                     }
                     previews.receive(event, after: previous, generation: historyPass + 1, stopping: interrupted)
                     turn.receive(event, after: previous, now: now)
+                    if !isAntigravity {
+                        codexProgress.receive(event, after: previous, now: .now)
+                    }
                     live = event
                     if event.running, let id = event.messageId, let text = event.text, !text.isEmpty,
                        previous?.messageId != id || previous?.text != text {
@@ -933,7 +1010,10 @@ private struct OutgoingMessage {
             let hasSettings = !baseline.isEmpty || core.nextTurnSettings[sessionID] != nil
             restoreSettings = next.lease != nil && hasSettings ? SessionRestore(baseline: baseline) : nil
             queueCache.removeAllObjects()
+            commandSheet = nil
+            sideChat = nil
             live = nil
+            codexProgress = CodexProgressTiming()
             streamError = nil
             streamDisconnected = false
             turn = TurnStatus()
@@ -1040,6 +1120,9 @@ private struct OutgoingMessage {
     func close() {
         guard !closed else { return }
         closed = true
+        let sideWrite = sideChat?.writeTask
+        commandSheet = nil
+        sideChat = nil
         if let creation {
             Task {
                 if let row = try? await creation.value {
@@ -1052,6 +1135,7 @@ private struct OutgoingMessage {
         core.closingChats[sessionID] = Task {
             defer { core.closingChats[sessionID] = nil }
             await writeTask?.value
+            await sideWrite?.value
             guard core.isPaired else { return }
             var lease = writer.lease
             if lease == nil && needsCreatedLease {
@@ -1244,6 +1328,29 @@ private struct OutgoingMessage {
         }
     }
 
+    // Goal controls can run during a turn. They must never wait in the prompt queue.
+    func controlGoal(_ operation: String, fromDraft: String? = nil) {
+        guard !action, core.isPaired else { return }
+        otherAction = true
+        notice = nil
+        writeTask = Task {
+            defer { otherAction = false }
+            do {
+                let lease = try await acquireWriter(forTools: true)
+                guard !closed, writer.lease == lease else { return }
+                guard live?.goalActions?.contains(operation) == true else {
+                    notice = "当前对话不支持这项目标操作。"
+                    return
+                }
+                let accepted: Bool = try await core.request(base + "goal", ["lease": lease, "action": operation])
+                guard !closed, writer.lease == lease else { return }
+                guard accepted else { notice = "电脑未确认目标操作。"; return }
+                if let fromDraft, draft == fromDraft { draft = "" }
+                requestHistory()
+            } catch { reportWriteError(error) }
+        }
+    }
+
     // Capture and detach this draft at the tap, before any capability lookup
     // or network suspension. Only the composer owns subsequent edits.
     func send(_ requested: ChatSendMode) -> Bool {
@@ -1252,11 +1359,7 @@ private struct OutgoingMessage {
         guard text.utf8.count <= 32768 else {
             notice = "请输入不超过 32 KB 的消息。"; return false
         }
-        if (live?.canSetGoal == true || canLoadCodexTools) && text.split(whereSeparator: \.isWhitespace).first == "/goal" {
-            let objective = text.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return false }
-            guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return false }
-        }
+        if let handled = handleCommand(text) { return handled }
         let mode = queueOnly ? ChatSendMode.queued : (draftIntent?.mode ?? requested)
         let selected = draftIntent?.settings ?? nextSettings
         let settings: [String: String]?
@@ -1360,6 +1463,12 @@ private struct OutgoingMessage {
                     return
                 }
             }
+            // A legacy pending draft may have been saved before side chats existed.
+            if ChatCommand.parse(item.text)?.command == .btw {
+                rejected = true
+                notice = "旁问不能发到主对话，请核对后移除这条待确认消息。"
+                return
+            }
             if item.settings != nil && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1") {
                 throw OrbitFailure(message: "电脑不支持这条消息的设置，请更新 Orbit Core。")
             }
@@ -1375,6 +1484,13 @@ private struct OutgoingMessage {
                 }
                 try PromptIntent(item).validate(options: options)
                 guard writer.lease == lease, core.isPaired else { requestHistory(); return }
+            }
+            if let files = item.files, files.contains(where: { $0.video != nil }) {
+                try await uploadVideos(files, lease: lease)
+                guard writer.lease == lease, core.isPaired, core.pendingRequestIDs[sessionID] == item.requestId else {
+                    requestHistory()
+                    return
+                }
             }
             let mode = core.chatDelivery ? item.mode : nil
             let showInTranscript = mode != "queue" || (writer.state == "ready" && live?.running != true)
@@ -1394,7 +1510,9 @@ private struct OutgoingMessage {
             if !showInTranscript, mode == "queue", let id = ack.id, writer.receipts?[id] == nil {
                 if !item.pictures.isEmpty || item.files?.isEmpty == false {
                     let attachments = QueuedAttachments(images: item.pictures, files: item.files ?? [])
-                    queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
+                    if attachments.byteCount <= queueCache.totalCostLimit {
+                        queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
+                    }
                 }
                 if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
                     writer.outboxVersion = nil
@@ -1436,6 +1554,9 @@ private struct OutgoingMessage {
                 }
             }
             if !Task.isCancelled { reportWriteError(error) }
+            else if !submitted, item.files?.contains(where: { $0.video != nil }) == true {
+                notice = "已取消本次视频上传。"
+            }
         }
     }
 
@@ -1544,13 +1665,25 @@ struct ChatView: View {
                 GeometryReader { geometry in
                     let bounds = geometry[anchor]
                     let wheelInset = pane.isSidebar ? max(0, (geometry.size.width - pane.chatColumnWidth) / 2 - 36) : 0
-                    QuickPromptWheel(availableHeight: bounds.minY, trailingInset: wheelInset) { prompt in
-                        if !chat.draft.isEmpty && !chat.draft.hasSuffix("\n") { chat.draft += "\n" }
-                        chat.draft += prompt.text
-                        composing = true
+                    let commands = ChatCommand.suggestions(for: chat.draft, available: chat.commandNames)
+                    if composing, !commands.isEmpty, !showAttachments, chat.editingQueueID == nil, bounds.minY > 50 {
+                        ChatCommandMenu(commands: commands) { command in
+                            chat.draft = "/" + command.rawValue + " "
+                            chat.notice = nil
+                            composing = true
+                        }
+                        .frame(width: min(bounds.width, 380), height: min(bounds.minY - 6, CGFloat(commands.count) * 44))
+                        .frame(width: bounds.width, height: bounds.minY - 6, alignment: .bottomLeading)
+                        .offset(x: bounds.minX)
+                    } else {
+                        QuickPromptWheel(availableHeight: bounds.minY, trailingInset: wheelInset) { prompt in
+                            if !chat.draft.isEmpty && !chat.draft.hasSuffix("\n") { chat.draft += "\n" }
+                            chat.draft += prompt.text
+                            composing = true
+                        }
+                        .disabled(chat.editingQueueID != nil)
+                        .accessibilityHidden(showAttachments)
                     }
-                    .disabled(chat.editingQueueID != nil)
-                    .accessibilityHidden(showAttachments)
                     if chat.core.chatDelivery && creationFields == nil {
                         attachments(bounds: bounds, size: geometry.size)
                     }
@@ -1747,15 +1880,20 @@ struct ChatView: View {
     }
 
     private var optionsContent: some View {
-        NavigationStack {
+        let modelOptions = chat.composerOptions.filter { $0.id != "mode" }
+        return NavigationStack {
             Form {
                 Section {
-                    ForEach(chat.composerOptions.filter { $0.id != "mode" }) { option in
-                        Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
-                            Task { await chat.selectSetting(option.id, value: value) }
-                        })) {
-                            ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
-                        }.disabled(!chat.canSelectSettings)
+                    if modelOptions.isEmpty {
+                        Text("电脑尚未提供可切换的模型设置。").foregroundStyle(.secondary)
+                    } else {
+                        ForEach(modelOptions) { option in
+                            Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
+                                Task { await chat.selectSetting(option.id, value: value) }
+                            })) {
+                                ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
+                            }.disabled(!chat.canSelectSettings)
+                        }
                     }
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1765,18 +1903,6 @@ struct ChatView: View {
                         if let hint = chat.settingsHint {
                             Text(hint)
                         }
-                    }
-                }
-                Section {
-                    NavigationLink("操作批准") {
-                        Form {
-                            permissionSettings
-                            if let notice = chat.notice {
-                                Section {
-                                    Text(notice).font(.footnote).foregroundStyle(.red)
-                                }
-                            }
-                        }.navigationTitle("操作批准")
                     }
                 }
                 if let notice = chat.notice {
@@ -1930,13 +2056,26 @@ struct ChatView: View {
                     Text(creationFields == nil ? "正在同步会话" : "正在创建会话").font(.footnote).foregroundStyle(.secondary)
                 }
                 ClipboardSuggestionPill(chat: chat, clipboard: clipboard, model: clipDraft, accent: chatAccent,
-                                        focused: composing, creating: creationFields != nil) {
+                                        focused: composing && !showClipboardSheet && !showAttachments,
+                                        creating: creationFields != nil) {
                     composing = true
                 }
+                ChatCommandBar(chat: chat)
+                    .id(ObjectIdentifier(chat))
                 VStack(alignment: .leading, spacing: 0) {
                     let queue = chat.visibleQueue
                     let showsPendingRow = chat.pending != nil && !chat.sending
                     if !queue.isEmpty { queueView(queue, attachedToComposer: !showsPendingRow) }
+                    if let progress = chat.videoProgress {
+                        HStack {
+                            ProgressView(value: progress) {
+                                Text("正在上传原视频 \(progress, format: .percent.precision(.fractionLength(0)))")
+                            }
+                            Button("取消") { chat.cancelVideoUpload() }.frame(minHeight: 44)
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal, 10)
+                    }
                     if let pending = chat.pending, !chat.sending {
                         HStack {
                             Text(verbatim: pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text)
@@ -1997,7 +2136,9 @@ struct ChatView: View {
         @Bindable var chat = chat
         let loadTools = chat.canLoadCodexTools
         return ChatAttachmentPicker(bounds: bounds, size: size, limit: chat.core.multiImage ? 9 : 1,
-                                    allowFiles: chat.core.chatFiles, isOpen: $showAttachments, images: $chat.images,
+                                    allowFiles: chat.core.chatFiles,
+                                    allowVideos: !chat.isAntigravity && chat.core.hostInfo["chatVideoChunks"] == "1",
+                                    isOpen: $showAttachments, images: $chat.images,
                                     files: $chat.files, notice: $chat.notice, loading: $chat.loadingAttachment,
                                     planMode: loadTools ? false : chat.live?.planMode, canChangePlan: canChangePlan,
                                     togglePlan: togglePlan, showClipboard: !clipboard.localKey.isEmpty ? {
@@ -2038,6 +2179,12 @@ struct ChatView: View {
 
     private var sendHint: String? {
         guard chat.pending == nil, chat.hasDraft, chat.core.chatDelivery else { return nil }
+        if chat.commandsEnabled, let command = ChatCommand.parse(chat.draft) {
+            if command.command == .btw { return "独立旁问" }
+            if command.command == .goal && (command.argument.isEmpty || ["pause", "resume", "clear"].contains(command.argument.lowercased())) {
+                return "管理目标"
+            }
+        }
         if chat.needsNewTurn {
             return chat.core.hostInfo["queuedSettings"] == "1" ? "排队发送" : "等待空闲"
         }
@@ -2055,7 +2202,16 @@ struct ChatView: View {
         let compactDraft = verticalSizeClass == .compact || (composing && !chat.visibleQueue.isEmpty)
 
         return VStack(alignment: .leading, spacing: 0) {
-            if chat.live?.planMode == true {
+            if chat.isAntigravity, options.contains(where: { $0.id == "mode" && $0.currentValue == "plan" }) {
+                Button { showApprovalSettings = true } label: {
+                    Label("方案模式", systemImage: "list.bullet")
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 11).padding(.vertical, 6)
+                        .background(chatAccent.opacity(0.12), in: Capsule())
+                        .frame(minHeight: 34)
+                }
+                .buttonStyle(.plain).padding(.leading, 8).padding(.top, 2)
+            } else if chat.live?.planMode == true {
                 Button(action: togglePlan) {
                     HStack(spacing: 5) {
                         Image(systemName: "list.bullet")
@@ -2447,7 +2603,7 @@ struct TranscriptScrollMetrics: Equatable {
 }
 
 // Keep the scroll destination distinct from message IDs and inline image paths.
-private enum TranscriptTarget: Hashable { case end }
+enum TranscriptTarget: Hashable { case end }
 
 private struct LatestMessageButton: View {
     let action: () -> Void
@@ -2465,7 +2621,7 @@ private struct LatestMessageButton: View {
 }
 
 @available(iOS 18.0, *)
-private struct FollowChatEdge: ViewModifier {
+struct FollowChatEdge: ViewModifier {
     let showingTools: Bool
     let proxy: ScrollViewProxy
     @State private var metrics: TranscriptScrollMetrics?
@@ -2591,7 +2747,8 @@ private struct Transcript: View {
     let reader: ReplyReader
     let dictating: Bool
     let maxColumnWidth: CGFloat
-    @State private var expandedTool: String?
+    private enum DetailGroup { case working, result }
+    @State private var expandedGroup: DetailGroup?
     @AppStorage("orbit.autoRead") private var autoRead = false
     @Environment(\.scenePhase) private var phase
     @State private var narration = ReplyNarration()
@@ -2603,13 +2760,6 @@ private struct Transcript: View {
         narration.observe(chat.messages, baseline: true)
     }
 
-    private func progressRow(_ progress: ChatProgress, fallbackID: String) -> some View {
-        let group = progress.steps.first?.id ?? (progress.hasDetails ? fallbackID : nil)
-        return ChatProgressView(progress: progress, expanded: Binding(
-            get: { group != nil && expandedTool == group },
-            set: { expandedTool = $0 ? group : nil }
-        ))
-    }
     @ViewBuilder private func messageImages(_ m: Message) -> some View {
         ForEach(Array((m.images ?? []).enumerated()), id: \.offset) { index, image in
             ConversationImage(core: chat.core, path: chat.base + "images/" + image,
@@ -2617,7 +2767,7 @@ private struct Transcript: View {
                               localData: chat.pending.flatMap { m.id == "sending/" + $0.requestId && $0.pictures.indices.contains(index) ? $0.pictures[index].data : nil })
         }
     }
-    private func rows(_ messages: ArraySlice<Message>, progress: TranscriptProgress, width: CGFloat) -> some View {
+    private func rows(_ messages: ArraySlice<Message>, width: CGFloat) -> some View {
         ForEach(messages) { m in
             VStack(alignment: .leading, spacing: 0) {
                 if m.role == "user" {
@@ -2646,9 +2796,6 @@ private struct Transcript: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        if let steps = progress.beforeReply[m.id] {
-                            progressRow(steps, fallbackID: "before/" + m.id)
-                        }
                         messageImages(m)
                         if !m.text.isEmpty {
                             AnswerText(text: m.text, core: chat.core, sessionBase: chat.base, layouts: chat.layouts,
@@ -2670,7 +2817,10 @@ private struct Transcript: View {
         GeometryReader { size in
             ScrollViewReader { proxy in
                 let messages = chat.messages
-                let progress = chat.transcriptProgress(for: messages)
+                let progress = chat.progress
+                let group: DetailGroup? = progress?.hasDetails == true
+                    ? (progress?.live == true ? .working : .result) : nil
+                let showingTools = group != nil && expandedGroup == group
                 let pages = TranscriptPages(count: messages.count)
                 // Constrain the text while keeping the scroll view full-width.
                 let columnWidth = min(size.size.width, maxColumnWidth)
@@ -2678,15 +2828,18 @@ private struct Transcript: View {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         ForEach(0..<pages.historyCount, id: \.self) { page in
                             VStack(alignment: .leading, spacing: 22) {
-                                rows(messages[pages.history(page)], progress: progress, width: columnWidth)
+                                rows(messages[pages.history(page)], width: columnWidth)
                             }
                         }
                         // The scroll target and the live rows are one lazy item.
                         // A separate spacer could outlive all the visible text.
                         VStack(alignment: .leading, spacing: 22) {
-                            rows(messages[pages.tail], progress: progress, width: columnWidth)
-                            if let current = progress.trailing {
-                                progressRow(current, fallbackID: "trailing")
+                            rows(messages[pages.tail], width: columnWidth)
+                            if let progress {
+                                ChatProgressView(progress: progress, expanded: Binding(
+                                    get: { showingTools },
+                                    set: { expandedGroup = $0 ? group : nil }
+                                ), antigravity: chat.isAntigravity, turn: chat.live?.turn)
                                     .padding(.horizontal, 21)
                                     .frame(width: columnWidth, alignment: .leading)
                             }
@@ -2710,16 +2863,24 @@ private struct Transcript: View {
                     }
                 }
                 .coordinateSpace(name: "chat").scrollDismissesKeyboard(.interactively)
+                .onChange(of: group) { _, _ in expandedGroup = nil }
                 .accessibilityIdentifier("chat-transcript")
                 if #available(iOS 18.0, *) {
-                    transcript.modifier(FollowChatEdge(showingTools: expandedTool != nil, proxy: proxy))
+                    transcript.modifier(FollowChatEdge(showingTools: showingTools, proxy: proxy))
                 } else {
-                    transcript.modifier(LegacyFollowChatEdge(showingTools: expandedTool != nil, proxy: proxy,
+                    transcript.modifier(LegacyFollowChatEdge(showingTools: showingTools, proxy: proxy,
                                                              revision: chat.revision))
                 }
             }
         }
-        .onChange(of: chat.live?.turn) { _, _ in expandedTool = nil }
+        .onChange(of: chat.live?.turn) { _, _ in expandedGroup = nil }
+        .task(id: chat.progressDeadline) {
+            guard let deadline = chat.progressDeadline else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled, chat.progressDeadline == deadline else { return }
+            chat.refreshProgress()
+        }
         .onAppear { visible = true; resetSpeech() }
         .onReceive(chat.replyUpdates) { update in
             guard visible, autoRead, phase == .active else { return }

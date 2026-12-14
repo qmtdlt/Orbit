@@ -86,6 +86,9 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 			AvailableCommands               []Command
 			Plan                            Plan
 			Meta                            struct {
+				JetBrains struct {
+					Air struct{ Goal json.RawMessage }
+				}
 				PromptSuggestions *struct {
 					Suggestions []struct{ Text string }
 				}
@@ -97,6 +100,11 @@ func (w *Writer) observe(method string, raw json.RawMessage) {
 	}
 	u := p.Update
 	switch u.SessionUpdate {
+	case "compaction_update":
+		w.live.setCompaction(u.Status)
+		return
+	case "session_info_update":
+		w.live.setGoal(u.Meta.JetBrains.Air.Goal)
 	case "available_commands_update":
 		w.live.setCommands(u.AvailableCommands)
 		return

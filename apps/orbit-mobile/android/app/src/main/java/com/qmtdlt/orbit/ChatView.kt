@@ -211,6 +211,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
     }
     preview?.let { file -> FullScreen({ preview = null }) { HTMLPreview(core, link.project.id, file) { preview = null } } }
     if (plugins) Sheet({ plugins = false }) { ChatPluginsSheet(chat, { plugins = false }, ::focus) }
+    CommandPanels(chat, link.project.id, active && !covered)
     options?.let { origin -> optionsPopover(chat, origin, sidebar != null) { options = null } }
 }
 @Composable fun Loading(title: String) {
@@ -232,7 +233,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
     val busy = chat.editingQueueID != null
     val stop = chat.stoppableTurn?.takeIf { !chat.hasDraft && !chat.action && !chat.loadingAttachment }
     val enabled = !busy && (chat.canSend || stop != null)
-    val hint = when {
+    val hint = chat.commands.hint ?: when {
         chat.pending != null || !chat.hasDraft || !core.chatDelivery -> null
         chat.needsNewTurn -> if (core.hostInfo["queuedSettings"] == "1") "排队发送" else "等待空闲"
         chat.live?.running != true -> null
@@ -253,15 +254,22 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         chat.draft = value.text
     }, focus)
     queue()
+    CommandBadges(chat)
+    if (composing && !show && !creating && !busy) SlashMenu(chat, focus)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Paper)
         .border(.8.dp, Ink.copy(.19f), RoundedCornerShape(22.dp)).padding(vertical = 2.dp)) {
-        if (chat.live?.planMode == true) Row(Modifier.padding(start = 8.dp, top = 2.dp).clip(CircleShape)
-            .background(Accent.copy(.12f)).clickable(chat.canChangePlan) { togglePlan(chat) }
+        val agyPlan = chat.sessionID.startsWith("agy-") && "plan" in chat.commands.available &&
+            chat.live?.options?.any { it.id == "mode" && it.currentValue == "plan" } == true
+        if (chat.live?.planMode == true || agyPlan) Row(Modifier.padding(start = 8.dp, top = 2.dp).clip(CircleShape)
+            .background(Accent.copy(.12f)).clickable(if (agyPlan) chat.canSelectSettings else chat.canChangePlan) {
+                if (agyPlan) options(OptionsOrigin.approval) else togglePlan(chat)
+            }
             .heightIn(min = 34.dp).padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Glyph(Icons.AutoMirrored.Rounded.FormatListBulleted, size = 15, color = Accent)
             Text("方案模式", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Accent)
-            Glyph(Icons.Rounded.Close, "关闭方案模式", size = 14, color = Muted)
+            if (agyPlan) Glyph(Icons.Rounded.ExpandMore, "选择会话模式", size = 14, color = Muted)
+            else Glyph(Icons.Rounded.Close, "关闭方案模式", size = 14, color = Muted)
         }
         if (chat.loadingAttachment) Loading("正在读取附件")
         else if (chat.hasAttachments) DraftAttachmentsView(chat, compact)
@@ -328,15 +336,15 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
 }
 
 @Composable private fun optionsPopover(chat: Chat, origin: OptionsOrigin, tablet: Boolean, close: () -> Unit) {
+    val approval = origin == OptionsOrigin.approval
     val content: @Composable () -> Unit = {
-        var approval by remember { mutableStateOf(origin == OptionsOrigin.approval) }
         Column(Modifier.fillMaxWidth().background(Group)) {
-            TopBar(if (approval) "操作批准" else "会话设置",
-                if (approval && origin != OptionsOrigin.approval) ({ approval = false }) else null) { LinkText("完成", Accent, click = close) }
+            TopBar(if (approval) "操作批准" else "会话设置") { LinkText("完成", Accent, click = close) }
             Form {
                 val controls = chat.composerOptions
-                if (controls.isEmpty()) Hint("电脑尚未提供可切换的设置。")
-                controls.filter { (it.id == "mode") == approval }.forEach { option ->
+                val visible = controls.filter { (it.id == "mode") == approval }
+                if (!approval && visible.isEmpty()) Hint("电脑尚未提供可切换的模型设置。")
+                visible.forEach { option ->
                     Section(option.label) {
                         option.options.forEachIndexed { index, choice ->
                             if (index > 0) Separator()
@@ -354,11 +362,12 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
                         }
                     }
                 }
-                if (!approval) Section { NavRow("操作批准", controls.find { it.id == "mode" }?.currentName) { approval = true } }
-                else if (controls.any { it.id == "mode" }) Text("此选择会用于这台电脑上同一助手的所有项目，包括新建和重新打开的对话。",
-                    Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
-                else Text(if (chat.sessionID.startsWith("agy-")) "当前对话遵循 Antigravity 在电脑上的权限规则。" else "电脑尚未提供可切换的批准模式。",
-                    Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                if (approval) {
+                    if (visible.isNotEmpty()) Text("此选择会用于这台电脑上同一助手的所有项目，包括新建和重新打开的对话。",
+                        Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                    else Text(if (chat.sessionID.startsWith("agy-")) "当前对话遵循 Antigravity 在电脑上的权限规则。" else "电脑尚未提供可切换的批准模式。",
+                        Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                }
                 chat.settingsHint?.takeIf { it.isNotBlank() }?.let {
                     Text(it, Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
                 }

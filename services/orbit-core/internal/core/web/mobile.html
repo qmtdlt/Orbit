@@ -6,10 +6,20 @@
 <form id="claim" hidden><label for="name">设备名称</label><input id="name" value="我的手机" maxlength="48" required><button>申请配对</button></form>
 <section id="content" aria-live="polite"></section>
 <section id="writer" hidden aria-label="发送消息">
-<form id="compose" hidden><label for="question">消息</label><textarea id="question" rows="3" maxlength="32768" placeholder="输入消息或命令"></textarea>
+<form id="compose" hidden><div id="command-state" role="status"></div>
+<details id="command-status" hidden><summary>会话状态</summary><pre id="command-result"></pre></details>
+<label for="question">消息</label>
+<div class="command-input"><div id="commands" hidden aria-label="会话命令"></div><textarea id="question" rows="3" maxlength="32768" placeholder="输入消息或命令"></textarea></div>
 <div id="media-controls" hidden><label for="picture">附图</label><input id="picture" type="file" accept="image/jpeg,image/png,image/gif"><img id="preview" alt="待发送图片" hidden><button type="button" id="remove-picture" class="quiet" hidden>移除图片</button></div>
 <div id="tool-permissions"></div>
 <ul id="outbox"></ul>
 <div class="actions"><button type="button" id="steer" class="quiet" hidden>立即插队</button><button id="send">发送</button></div></form>
-<p id="write-note" role="status"></p></section>
+<p id="write-note" role="status"></p>
+<button id="side-toggle" class="quiet" hidden aria-controls="side-form">查看旁问</button>
+<form id="side-form" hidden aria-label="顺便问一下">
+<div id="side-messages"></div><p id="side-note" role="status"></p>
+<small id="side-retention" hidden>Antigravity 可能保留分支记录，清空仅重置面板。</small>
+<textarea id="side-question" rows="2" maxlength="32768" aria-label="旁问" placeholder="继续旁问，不打断主任务"></textarea>
+<div class="actions"><button id="side-clear" type="button" class="quiet">清空</button><button id="side-stop" type="button" hidden>停止旁问</button><button id="side-send">发送旁问</button></div>
+</form></section>
 <button id="retry" class="quiet" hidden>重新加载</button></main></body></html>

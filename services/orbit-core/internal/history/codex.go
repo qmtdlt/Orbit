@@ -188,7 +188,8 @@ func (r *Reader) openAdapter(ctx context.Context, promptSuggestions bool) (*acp.
 		var hello struct {
 			Protocol int `json:"protocolVersion"`
 			Caps     struct {
-				Load bool `json:"loadSession"`
+				Load    bool                     `json:"loadSession"`
+				Session struct{ Fork *struct{} } `json:"sessionCapabilities"`
 			} `json:"agentCapabilities"`
 		}
 		err = c.Call("initialize", map[string]any{"protocolVersion": 1, "clientInfo": map[string]string{"name": "orbit-core", "version": "1"}, "clientCapabilities": struct{}{}}, &hello, nil)
@@ -199,23 +200,46 @@ func (r *Reader) openAdapter(ctx context.Context, promptSuggestions bool) (*acp.
 			c.Close()
 			return nil, err
 		}
+		c.CanFork = hello.Caps.Session.Fork != nil
 		return c, nil
 	}
 	var hello struct {
 		Protocol int `json:"protocolVersion"`
 		Meta     struct {
-			Read struct{ Supported bool } `json:"sessionRead"`
+			Read      struct{ Supported bool } `json:"sessionRead"`
+			JetBrains struct {
+				Air struct {
+					Goal struct {
+						ControlMethod string
+						Actions       []string
+					}
+				}
+			}
 		} `json:"_meta"`
 		Caps struct{ Session json.RawMessage } `json:"capabilities"`
 	}
 	caps := map[string]any{"session": map[string]any{"cursors": struct{}{}}}
 	if promptSuggestions {
+		caps["session"] = map[string]any{"cursors": struct{}{}, "compaction": struct{}{}}
 		// codex-acp 2.13 enables predicted follow-ups for the Air extension.
 		caps["_meta"] = map[string]any{"jetbrains": map[string]any{"air": struct{}{}}}
 	}
 	err = c.Call("initialize", map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "orbit-core", "version": "0.1.0"}, "capabilities": caps}, &hello, nil)
 	if err == nil && (hello.Protocol != 2 || !hello.Meta.Read.Supported || len(hello.Caps.Session) == 0) {
 		err = errors.New("Codex adapter does not advertise ACP v2 session/read")
+	}
+	var session struct{ Fork *struct{} }
+	if json.Unmarshal(hello.Caps.Session, &session) == nil {
+		c.CanFork = session.Fork != nil
+	}
+	goal := hello.Meta.JetBrains.Air.Goal
+	if goal.ControlMethod == "_session/goal" {
+		for _, action := range goal.Actions {
+			switch action {
+			case "pause", "resume", "clear":
+				c.GoalActions = append(c.GoalActions, action)
+			}
+		}
 	}
 	if err != nil {
 		c.Close()

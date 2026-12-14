@@ -36,7 +36,8 @@ func requestLog(next http.Handler) http.Handler {
 		}
 		// Successful live polls can arrive for every text fragment. Log stalls
 		// and failures, but skip normal long-poll heartbeats.
-		if r.Pattern == "POST /v1/sessions/{sid}/live" && result.status == 200 && result.reason == "" && elapsed < 21*time.Second {
+		poll := r.Pattern == "POST /v1/sessions/{sid}/live" || r.Pattern == "POST /v1/sessions/{sid}/side"
+		if (poll || r.Pattern == "POST /v1/sessions/{sid}/video") && result.status == 200 && result.reason == "" && elapsed < 21*time.Second {
 			return
 		}
 		if result.status >= 400 && result.reason == "" {

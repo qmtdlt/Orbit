@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct DraftFile: Codable {
     let name: String
     let data: Data
+    var video: DraftVideo?
 }
 
 struct DraftAttachmentsView: View {
@@ -23,10 +24,10 @@ struct DraftAttachmentsView: View {
                 }
                 ForEach(Array(files.enumerated()), id: \.offset) { index, file in
                     HStack(spacing: 5) {
-                        Image(systemName: "doc")
+                        Image(systemName: file.video == nil ? "doc" : "film")
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: file.name).font(.subheadline).lineLimit(2)
-                            Text(Int64(file.data.count), format: .byteCount(style: .file))
+                            Text(Int64(file.video?.size ?? file.data.count), format: .byteCount(style: .file))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Button {
@@ -117,6 +118,7 @@ struct ChatAttachmentPicker: View {
     let size: CGSize
     let limit: Int
     let allowFiles: Bool
+    let allowVideos: Bool
     @Binding var isOpen: Bool
     @Binding var images: [DraftImage]
     @Binding var files: [DraftFile]
@@ -150,11 +152,21 @@ struct ChatAttachmentPicker: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .photosPicker(isPresented: presenting(.photos), selection: $selection,
-                      maxSelectionCount: max(1, limit - count), selectionBehavior: .ordered, matching: .images)
+                      maxSelectionCount: max(1, limit - count), selectionBehavior: .ordered,
+                      matching: allowVideos ? .any(of: [.images, .videos]) : .images,
+                      preferredItemEncoding: allowVideos ? .current : .automatic)
         .onChange(of: selection) { _, picked in
             guard !picked.isEmpty else { return }
             selection = []
             importItems(picked) { photo in
+                if photo.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }),
+                   !photo.supportedContentTypes.contains(where: { $0.conforms(to: .livePhoto) }) {
+                    guard allowVideos else { throw OrbitFailure(message: "当前电脑不支持发送视频。") }
+                    guard let movie = try await photo.loadTransferable(type: PickedMovie.self) else {
+                        throw OrbitFailure(message: "无法读取视频，请检查是否已从 iCloud 下载。")
+                    }
+                    return .file(movie.file)
+                }
                 guard let data = try await photo.loadTransferable(type: Data.self) else {
                     throw OrbitFailure(message: "无法读取所选照片。")
                 }
@@ -229,11 +241,20 @@ struct ChatAttachmentPicker: View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
                 Button { openCamera() } label: { AttachmentMenuLabel("相机", icon: "camera") }
-                Button { open(.photos) } label: { AttachmentMenuLabel("照片", icon: "photo") }
+                Button { open(.photos) } label: {
+                    AttachmentMenuLabel(allowVideos ? "照片和视频" : "照片", icon: "photo")
+                }
                     .accessibilityIdentifier("从照片选择")
                 Button { open(.files) } label: { AttachmentMenuLabel(allowFiles ? "文件" : "从文件选图", icon: "paperclip") }
                     .accessibilityHint(allowFiles ? "从文件 App 选择附件" : "从文件 App 选择图片")
-                Button { paste() } label: { AttachmentMenuLabel("粘贴图片", icon: "doc.on.clipboard") }
+                HStack(spacing: 10) {
+                    PasteButton(supportedContentTypes: [.image]) { providers in
+                        pasteImages(providers)
+                    }
+                    .accessibilityLabel("粘贴图片")
+                    Text("仅图片").font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 50)
             }
             .disabled(!canAdd)
             if let showClipboard {
@@ -287,9 +308,8 @@ struct ChatAttachmentPicker: View {
         }
     }
 
-    private func paste() {
+    private func pasteImages(_ providers: [NSItemProvider]) {
         isOpen = false
-        let providers = UIPasteboard.general.itemProviders.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
         guard !providers.isEmpty else { notice = "剪贴板里没有图片。"; return }
         importItems(limit == 1 ? Array(providers.prefix(1)) : providers) { provider in
             let type = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true } ?? UTType.image.identifier

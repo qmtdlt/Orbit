@@ -1,7 +1,10 @@
 package com.qmtdlt.orbit
 
+import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
+import android.os.PersistableBundle
 import androidx.compose.runtime.*
 import java.io.File
 import java.io.IOException
@@ -11,10 +14,12 @@ import kotlinx.serialization.json.*
 
 internal data class ClipPeer(val key: String, val name: String, val device: WorkspaceDevice, val owner: Boolean = false)
 internal data class ClipPreview(val text: String? = null, val image: ByteArray? = null)
+private const val suggestionWindowMs = 30_000L
 
 @Serializable internal data class ClipSettings(
     val allowed: Map<String, ClipRoute> = emptyMap(),
-    val paused: Map<String, ClipRoute> = emptyMap()
+    val paused: Map<String, ClipRoute> = emptyMap(),
+    val autoShare: Boolean = false
 ) {
     companion object {
         // Old vault entries were keyed directly by peer public key. Freeze each inherited
@@ -35,12 +40,13 @@ internal data class ClipPreview(val text: String? = null, val image: ByteArray? 
     }
 }
 
-/** State is foreground-only. Only the user's local allowlist and routing choices are persisted. */
+/** Clipboard content and previews are never stored in preferences. */
 internal class SharedClipboard(private val store: DeviceStore) {
     private val app = store.app
     private val board by lazy { requireNotNull(app.getSystemService(ClipboardManager::class.java)) }
     private val listener = ClipboardManager.OnPrimaryClipChangedListener { capture() }
-    private var monitoring = false
+    private var listening = false
+    private var automaticCapture = false
     private var foreground = false
     private var storage by mutableStateOf<String?>(null)
     private var revoked by mutableStateOf(false)
@@ -54,6 +60,7 @@ internal class SharedClipboard(private val store: DeviceStore) {
     private val cache get() = File(app.cacheDir, "clipboard")
     private var settings by mutableStateOf(ClipSettings())
     val routes get() = settings.allowed
+    val autoShare get() = settings.autoShare
     val paused get() = settings.paused
     var latest by mutableStateOf<ClipOffer?>(null)
         private set
@@ -74,6 +81,19 @@ internal class SharedClipboard(private val store: DeviceStore) {
         }
     }
     val remote get() = latest?.takeIf { it.source != localKey && it.kind != "clear" && it.source in routes }
+    private val suggestions by lazy { app.getSharedPreferences("orbit.clipboard.suggestions", Context.MODE_PRIVATE) }
+
+    // Called on the UI thread. Keep only IDs and deadlines across chats and restarts.
+    fun claimSuggestion(offer: ClipOffer): Long {
+        val now = System.currentTimeMillis()
+        val expires = offer.at + suggestionWindowMs
+        if (expires <= now || suggestions.contains(offer.id)) return 0L
+        val edit = suggestions.edit()
+        suggestions.all.forEach { (id, end) -> if (end !is Long || end <= now) edit.remove(id) }
+        edit.putLong(offer.id, expires).apply()
+        return (expires - now).coerceAtMost(suggestionWindowMs)
+    }
+
     fun title(key: String) = if (localKey == key) "本机" else peers.find { it.key == key }?.name ?: "来源设备"
     fun path(key: String) = links[key]?.let { if (it.lan) "局域网" else "Tailscale" }
     fun connection(offer: ClipOffer) = if (offer == latest && offer.source in routes) links[offer.source] else null
@@ -102,8 +122,8 @@ internal class SharedClipboard(private val store: DeviceStore) {
             }
         }
         val members = peers.map { it.key }.toSet()
-        val filtered = ClipSettings(routes.filter { it.key in members && it.value.valid() },
-            paused.filter { it.key in members && it.value.valid() && it.key !in routes })
+        val filtered = settings.copy(allowed = routes.filter { it.key in members && it.value.valid() },
+            paused = paused.filter { it.key in members && it.value.valid() && it.key !in routes })
         val removed = filtered != settings
         if (migrated || removed) {
             settings = filtered
@@ -142,18 +162,44 @@ internal class SharedClipboard(private val store: DeviceStore) {
         val key = storage ?: return
         if (peers.none { it.key == peer }) return
         if (route != null && !route.valid()) fail("请填写局域网私有 IPv4 或 100.64 至 100.127 开头的 Tailscale IPv4。")
-        val next = ClipSettings(if (route == null) routes - peer else routes + (peer to route), paused - peer)
+        val next = settings.copy(allowed = if (route == null) routes - peer else routes + (peer to route), paused = paused - peer)
         store.vault.save(next, key)
         settings = next
         notice = null
         updateRoutes()
     }
 
+    fun setAutoShare(enabled: Boolean) {
+        val key = storage ?: return
+        if (!ready || enabled == autoShare) return
+        val next = settings.copy(autoShare = enabled)
+        store.vault.save(next, key)
+        settings = next
+        notice = null
+        stamp = Long.MIN_VALUE
+        if (!enabled && automaticCapture && captureTask?.isActive == true) {
+            captureTask?.cancel()
+            if (latest?.source == localKey && source == null) clear()
+        }
+        updateListener()
+    }
+
+    private fun updateListener() {
+        val listen = autoShare && active.isNotEmpty() && foreground && !store.backgrounded
+        if (listen == listening) return
+        if (listen) {
+            // Enabling sharing must not publish the item that preceded consent.
+            if (stamp == Long.MIN_VALUE) stamp = System.currentTimeMillis()
+            board.addPrimaryClipChangedListener(listener)
+        } else board.removePrimaryClipChangedListener(listener)
+        listening = listen
+    }
+
     fun focus() {
         if (store.backgrounded) return
         foreground = true
         updateRoutes()
-        capture()
+        if (listening) capture()
     }
 
     private fun updateRoutes() {
@@ -170,9 +216,7 @@ internal class SharedClipboard(private val store: DeviceStore) {
         if (!foreground || store.backgrounded || routes.isEmpty()) return
         val identity = store.workspace.clipboardIdentity() ?: return
         active = routes
-        if (stamp == Long.MIN_VALUE) stamp = runCatching { board.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
-        board.addPrimaryClipChangedListener(listener)
-        monitoring = true
+        updateListener()
         startNetwork(identity)
         store.scope.launch(Dispatchers.IO) {
             cache.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
@@ -194,7 +238,7 @@ internal class SharedClipboard(private val store: DeviceStore) {
     }
 
     fun networkChanged() {
-        if (!monitoring || !foreground || store.backgrounded) return
+        if (active.isEmpty() || !foreground || store.backgrounded) return
         // Changing routes must not cancel an in-flight local copy whose
         // system timestamp was already consumed.
         stopNetwork()
@@ -208,14 +252,27 @@ internal class SharedClipboard(private val store: DeviceStore) {
     private fun shutdown() {
         captureTask?.cancel()
         captureTask = null
-        if (monitoring) board.removePrimaryClipChangedListener(listener)
-        monitoring = false
-        stopNetwork()
         active = emptyMap()
+        updateListener()
+        stopNetwork()
+    }
+
+    fun copyText(text: String) {
+        val data = ClipData.newPlainText("Orbit", text)
+        // The listener must not re-read or publish this write a second time.
+        data.description.extras = PersistableBundle().apply { putBoolean(directCopy, true) }
+        board.setPrimaryClip(data)
+        if (active.isEmpty() || !foreground || store.backgrounded) return
+        val item = ClipContent.fromText(text) ?: return
+        captureTask?.cancel()
+        val at = clipPublishTime(null, latest?.at, System.currentTimeMillis())
+        replace(ClipOffer(localKey, uuid(), at, item.kind, item.name, item.size), item)
+        notice = null
     }
 
     fun capture(manual: Boolean = false, file: Uri? = null) {
-        if (!monitoring || !foreground || store.backgrounded) {
+        if (!manual && !listening) return
+        if (active.isEmpty() || !foreground || store.backgrounded) {
             if (manual) notice = "请先开启一台客户端的共享。"
             return
         }
@@ -223,29 +280,41 @@ internal class SharedClipboard(private val store: DeviceStore) {
             if (file != null) null else {
                 val description = board.primaryClipDescription
                 val time = description?.timestamp ?: 0L
-                if (!manual && time == stamp) return
+                if (!manual) {
+                    if (time <= stamp || time <= 0L) return
+                    if (description?.extras?.getBoolean(directCopy) == true || time <= (latest?.at ?: 0L)) {
+                        stamp = time
+                        return
+                    }
+                }
                 if (description?.extras?.getBoolean(ownCopy) == true) {
-                    stamp = time
+                    stamp = maxOf(stamp, time)
                     if (manual) notice = "这是从其他设备取用的内容，不会重复共享。"
                     return
                 }
                 // Without window focus Android may temporarily hide the
                 // description. Don't forget the last stamp and republish it.
                 if (description == null || description.extras?.getBoolean(clipSensitive) == true) {
-                    if (description != null) stamp = time
+                    if (description != null) stamp = maxOf(stamp, time)
                     null
                 } else {
                     val data = board.primaryClip ?: run {
                         if (manual) notice = "暂时无法读取剪贴板。"
                         return
                     }
-                    stamp = data.description.timestamp.takeIf { it > 0L } ?: time
-                    if (data.description.extras?.getBoolean(ownCopy) == true) return
+                    // A provider can change between the metadata and payload calls.
+                    // Leave the new version for its own notification or the next focus.
+                    val actual = data.description.timestamp.takeIf { it > 0L } ?: time
+                    if (!manual && actual != time) return
+                    stamp = maxOf(stamp, actual)
+                    if (data.description.extras?.getBoolean(ownCopy) == true ||
+                        (!manual && data.description.extras?.getBoolean(directCopy) == true)) return
                     data
                 }
             }
         } catch (_: Exception) { notice = "暂时无法读取剪贴板。"; return }
         captureTask?.cancel()
+        automaticCapture = !manual
         // Invalidate old reads even while a slow content provider is supplying metadata.
         source = null
         val copiedAt = if (!manual && clip != null) stamp else null
@@ -258,7 +327,7 @@ internal class SharedClipboard(private val store: DeviceStore) {
                 }
             } catch (_: Exception) { ensureActive(); null }
             ensureActive()
-            if (!monitoring) return@launch
+            if (active.isEmpty() || (!manual && !listening)) return@launch
             val offer = ClipOffer(localKey, id, at, item?.kind ?: "clear", item?.name.orEmpty(), item?.size ?: 0L)
             if (!offer.newerThan(latest)) return@launch
             if (item == null && manual) notice = "请复制单个文件、图片或文字。敏感内容和邀请链接不会共享。"
@@ -268,7 +337,7 @@ internal class SharedClipboard(private val store: DeviceStore) {
         }
     }
     fun clear() {
-        if (!monitoring) return
+        if (active.isEmpty()) return
         captureTask?.cancel()
         val at = clipPublishTime(null, latest?.at, System.currentTimeMillis())
         replace(ClipOffer(localKey, uuid(), at, "clear", "", 0L), null)
@@ -345,6 +414,7 @@ internal class SharedClipboard(private val store: DeviceStore) {
     suspend fun download(offer: ClipOffer): File {
         if (loading) fail("请等待当前传输完成。")
         val link = peer(offer)
+        claimSuggestion(offer)
         val directory = File(cache, uuid())
         val file = File(directory, offer.filename)
         var success = false

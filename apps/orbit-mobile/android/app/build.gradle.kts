@@ -24,6 +24,7 @@ android {
         compose = true
         buildConfig = true
     }
+    sourceSets.getByName("main").assets.srcDir("../../../../packages/orbit-motion/assets")
     packaging {
         resources.merges += setOf("META-INF/com.android.tools/proguard/coroutines.pro", "META-INF/proguard/coroutines.pro")
         resources.excludes += setOf("META-INF/versions/**/OSGI-INF/MANIFEST.MF", "META-INF/INDEX.LIST")

@@ -3,10 +3,18 @@ import SwiftUI
 struct ChatProgressView: View {
     let progress: ChatProgress
     @Binding var expanded: Bool
+    var antigravity = false
+    var turn: UInt64? = nil
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var sweeping: Bool { progress.animated && scenePhase == .active && !reduceMotion }
+    private var motionEnabled: Bool { scenePhase == .active && !reduceMotion }
+    private var sweeping: Bool { progress.animated && motionEnabled }
+    private static let motionScale: CGFloat = 2 / 3
+    private static let motionSize = CGSize(width: 50 * motionScale, height: 40 * motionScale)
+    private var railInset: CGFloat {
+        progress.motion != nil ? Self.motionSize.width / 2 : 9
+    }
 
     private var accessibilitySummaryValue: String {
         var parts = [expanded ? "已展开" : "已折叠"]
@@ -30,7 +38,7 @@ struct ChatProgressView: View {
                     .accessibilityValue(accessibilitySummaryValue)
                 if expanded {
                     details
-                } else if progress.hasLivePreview {
+                } else if antigravity && progress.hasLivePreview {
                     Button { expanded = true } label: { livePreview }
                         .buttonStyle(.plain)
                         .accessibilityLabel("展开完整工作过程")
@@ -43,9 +51,17 @@ struct ChatProgressView: View {
 
     private var summary: some View {
         HStack(spacing: 7) {
-            Image(systemName: progress.icon)
-                .frame(width: 18)
-                .accessibilityHidden(true)
+            if let motion = progress.motion {
+                CodexMotionView(motion: motion, fallback: progress.icon,
+                                active: motionEnabled)
+                    .id(turn)
+                    .frame(width: Self.motionSize.width, height: Self.motionSize.height)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: progress.icon)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+            }
             ProgressText(title: progress.title, sweeping: sweeping)
                 .fontWeight(.medium)
                 .lineLimit(1)
@@ -63,26 +79,41 @@ struct ChatProgressView: View {
             }
             Spacer(minLength: 0)
         }
-        .frame(minHeight: progress.hasDetails ? 44 : 24)
+        // Keep the same bottom anchor as tools appear and disappear.
+        .frame(minHeight: antigravity && !progress.hasDetails ? 24 : 44)
         .contentShape(Rectangle())
     }
 
-    private var livePreview: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let activePlan = progress.plan.first(where: { $0.status == "in_progress" })
-                ?? progress.plan.last(where: { $0.status == "completed" })
-                ?? progress.plan.first {
-                let doneCount = progress.plan.filter { $0.status == "completed" }.count
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+    @ViewBuilder private var planSummary: some View {
+        let plan = progress.plan
+        if let step = plan.first(where: { $0.status == "in_progress" })
+            ?? plan.last(where: { $0.status == "completed" }) ?? plan.first {
+            let completed = plan.filter { $0.status == "completed" }.count
+            let label = expanded ? "执行计划" : step.content
+            HStack(alignment: antigravity ? .center : .firstTextBaseline, spacing: 6) {
+                if antigravity {
+                    CodexMotionView(motion: .checklist(completed: completed, total: plan.count),
+                                    fallback: "checklist", active: motionEnabled && progress.live,
+                                    planCompleted: completed)
+                        .id(turn)
+                        .frame(width: Self.motionSize.width, height: Self.motionSize.height)
+                        .accessibilityHidden(true)
+                } else {
                     Image(systemName: "checklist")
                         .font(.caption)
                         .frame(width: 16)
                         .accessibilityHidden(true)
-                    Text(verbatim: "\(activePlan.content)（\(doneCount)/\(progress.plan.count)）")
-                        .font(.footnote)
-                        .lineLimit(2)
                 }
+                Text(verbatim: "\(label)（\(completed)/\(plan.count)）")
+                    .font(.footnote)
+                    .lineLimit(2)
             }
+        }
+    }
+
+    private var livePreview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            planSummary
             if let snippet = progress.thoughtSnippet {
                 VStack(alignment: .leading, spacing: 2) {
                     if let heading = snippet.heading, !heading.isEmpty {
@@ -122,7 +153,7 @@ struct ChatProgressView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 12)
         .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
-        .padding(.leading, 9)
+        .padding(.leading, railInset)
         .padding(.bottom, 6)
         .contentShape(Rectangle())
     }
@@ -172,6 +203,7 @@ struct ChatProgressView: View {
         VStack(alignment: .leading, spacing: 10) {
             if !progress.plan.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
+                    if antigravity { planSummary }
                     ForEach(Array(progress.plan.enumerated()), id: \.offset) { _, step in
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
                             Image(systemName: planIcon(step.status))
@@ -205,7 +237,7 @@ struct ChatProgressView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 12)
         .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
-        .padding(.leading, 9)
+        .padding(.leading, railInset)
         .padding(.bottom, 6)
     }
 }
@@ -254,8 +286,11 @@ private struct TextHighlight: View {
         Live.Activity(id: "b", title: "git diff -- apps/orbit-mobile/ios/Orbit/Chat.swift", status: "in_progress", kind: "execute")
     ]
     VStack {
-        ChatProgressView(progress: .init(title: "正在思考…", icon: "sparkles", animated: true), expanded: .constant(false))
-        ChatProgressView(progress: .init(title: "正在运行 git diff", icon: "terminal", animated: true, steps: steps), expanded: .constant(true))
-        ChatProgressView(progress: .init(title: "已完成 · 用时 32 秒", icon: "checkmark.circle"), expanded: .constant(false))
+        ChatProgressView(progress: .init(title: "正在思考…", icon: "sparkles", motion: .thinking, animated: true),
+                         expanded: .constant(false))
+        ChatProgressView(progress: .init(title: "正在运行 git diff", icon: "terminal", motion: .tools, animated: true, steps: steps),
+                         expanded: .constant(true))
+        ChatProgressView(progress: .init(title: "已完成 · 用时 32 秒", icon: "checkmark.circle", motion: .done),
+                         expanded: .constant(false))
     }.padding()
 }

@@ -17,19 +17,27 @@ import (
 const MaxAttachmentBytes = 20 << 20
 
 type FileUpload struct {
-	Name string `json:"name"`
-	Data []byte `json:"data"`
+	Name  string `json:"name"`
+	Data  []byte `json:"data"`
+	Video *Video `json:"video,omitempty"`
 }
 
 type FileRef struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
+	Name      string `json:"name"`
+	ID        string `json:"id"`
+	VideoSize int64  `json:"videoSize,omitempty"`
 }
 
 func (f FileUpload) Reference() (FileRef, error) {
-	if f.Data == nil || len(f.Data) > MaxAttachmentBytes || strings.TrimSpace(f.Name) == "" ||
+	if (f.Data == nil && f.Video == nil) || len(f.Data) > MaxAttachmentBytes || strings.TrimSpace(f.Name) == "" ||
 		utf8.RuneCountInString(f.Name) > 255 || strings.ContainsAny(f.Name, `/\`) || strings.IndexFunc(f.Name, unicode.IsControl) >= 0 {
 		return FileRef{}, errors.New("文件名无效或文件超过 20 MiB")
+	}
+	if f.Video != nil {
+		if f.Data != nil || !f.Video.Valid() || !videoExtension(f.Name) {
+			return FileRef{}, errors.New("视频附件格式或大小无效")
+		}
+		return FileRef{Name: f.Name, ID: f.Video.ID, VideoSize: f.Video.Size}, nil
 	}
 	return FileRef{Name: f.Name, ID: ID(f.Data)}, nil
 }
@@ -83,6 +91,19 @@ func (s Store) PutFile(session string, ref FileRef, data []byte) error {
 
 // ReadFile rejects local attachments that have changed since they were queued.
 func (s Store) ReadFile(session string, ref FileRef) ([]byte, error) {
+	file, err := s.openFile(session, ref, MaxAttachmentBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, MaxAttachmentBytes+1))
+	if err != nil || len(data) > MaxAttachmentBytes || ID(data) != ref.ID {
+		return nil, os.ErrInvalid
+	}
+	return data, nil
+}
+
+func (s Store) openFile(session string, ref FileRef, limit int64) (*os.File, error) {
 	name, err := relativeFilePath(ref)
 	if err != nil {
 		return nil, err
@@ -93,30 +114,22 @@ func (s Store) ReadFile(session string, ref FileRef) ([]byte, error) {
 	}
 	defer root.Close()
 	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxAttachmentBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit || (ref.VideoSize > 0 && info.Size() != ref.VideoSize) {
 		return nil, os.ErrInvalid
 	}
 	file, err := root.Open(name)
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
+		file.Close()
 		return nil, os.ErrInvalid
 	}
-	data, err := io.ReadAll(io.LimitReader(file, MaxAttachmentBytes+1))
-	if err != nil || len(data) > MaxAttachmentBytes || ID(data) != ref.ID {
-		return nil, os.ErrInvalid
-	}
-	return data, nil
+	return file, nil
 }
 
 func (s Store) FileBlock(session string, ref FileRef, requestKey string) (Block, error) {
-	data, err := s.ReadFile(session, ref)
-	if err != nil {
-		return Block{}, err
-	}
 	path, err := s.filePath(session, ref)
 	if err != nil {
 		return Block{}, err
@@ -125,7 +138,15 @@ func (s Store) FileBlock(session string, ref FileRef, requestKey string) (Block,
 	// Never expose the shared content-addressed file to a running task.
 	// Repeating the same request must also reproduce the same file URI.
 	path = filepath.Join(filepath.Dir(path), "turn-"+ID([]byte(requestKey)), filepath.Base(path))
-	if err = AtomicWrite(path, data); err != nil {
+	if ref.VideoSize > 0 {
+		err = s.copyVideo(session, ref, path)
+	} else {
+		var data []byte
+		if data, err = s.ReadFile(session, ref); err == nil {
+			err = AtomicWrite(path, data)
+		}
+	}
+	if err != nil {
 		return Block{}, err
 	}
 	return Block{Type: "resource_link", Name: ref.Name, URI: fileURI(path)}, nil

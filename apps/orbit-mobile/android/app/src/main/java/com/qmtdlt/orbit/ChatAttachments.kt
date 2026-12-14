@@ -268,7 +268,7 @@ private enum class Source { camera, photos, files, paste, screenshot }
     }
 }
 
-private class ComposerBounds(private val margin: Int) : PopupPositionProvider {
+internal class ComposerBounds(private val margin: Int) : PopupPositionProvider {
     fun reduce(anchor: IntRect, window: IntSize, popup: IntSize): IntOffset {
         val x = anchor.left.coerceIn(margin, (window.width - margin - popup.width).coerceAtLeast(margin))
         val y = (anchor.top - popup.height).coerceIn(margin, (window.height - margin - popup.height).coerceAtLeast(margin))

@@ -486,6 +486,32 @@ textarea:focus {
   display: none;
 }
 
+.command-input { position: relative; }
+#commands {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  width: min(100%, 360px);
+  max-height: 36vh;
+  overflow: auto;
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  background: var(--card);
+}
+#commands button { width: 100%; justify-content: space-between; background: transparent; color: var(--text); }
+#commands button:hover, #commands button:focus-visible { background: var(--accent-soft); }
+#commands code { font: 14px var(--mono); color: var(--accent-text); }
+#command-state button { margin: 0 8px 10px 0; }
+#command-status { margin-bottom: 12px; }
+#command-status summary { cursor: pointer; color: var(--accent-text); }
+#command-result { max-height: 42vh; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+#side-toggle { margin-top: 10px; }
+#side-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+#side-messages { display: flex; flex-direction: column; gap: 8px; max-height: 45vh; overflow-y: auto; }
+#side-messages .message { box-shadow: none; flex-shrink: 0; }
+#side-retention { color: var(--text-muted); }
+
 #retry {
   margin-top: 12px;
 }

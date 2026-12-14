@@ -29,6 +29,9 @@ type agyCursor struct {
 }
 
 type agySession struct {
+	reader         *Reader
+	cwd            string
+	commands       []string
 	client         *acp.Client
 	id             string
 	lastActivity   time.Time
@@ -68,7 +71,7 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 	if err != nil {
 		return nil, err
 	}
-	w := &agySession{client: c, id: id, transcript: transcript{media: a.agy.Media, positions: map[string]int{}, recent: true}}
+	w := &agySession{reader: a.agy, client: c, id: id, cwd: cwd, transcript: transcript{media: a.agy.Media, positions: map[string]int{}, recent: true}}
 	w.live.Wake()
 	method := "session/new"
 	params := map[string]any{"cwd": cwd, "mcpServers": []string{}}
@@ -77,19 +80,44 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 		params["sessionId"] = id
 	}
 	var result struct {
-		SessionID     string
-		ConfigOptions []agyConfigOption
-		Modes         *struct {
+		SessionID         string
+		AvailableCommands []acp.Command
+		ConfigOptions     []agyConfigOption
+		Modes             *struct {
 			CurrentModeID  string    `json:"currentModeId"`
 			AvailableModes []agyMode `json:"availableModes"`
 		} `json:"modes"`
 	}
-	if err = c.Call(method, params, &result, w.observe); err != nil {
+	// A new session can announce commands before its ID is known. Keep
+	// only that announcement and bind it to the ID in the response.
+	var early struct {
+		SessionID string
+		Update    agyUpdate
+	}
+	if err = c.Call(method, params, &result, func(method string, raw json.RawMessage) {
+		if id == "" && method == "session/update" {
+			var event struct {
+				SessionID string
+				Update    agyUpdate
+			}
+			if json.Unmarshal(raw, &event) == nil && event.Update.Kind == "available_commands_update" {
+				early = event
+			}
+			return
+		}
+		w.observe(method, raw)
+	}); err != nil {
 		c.Close()
 		return nil, err
 	}
 	if id == "" {
 		w.id = result.SessionID
+		if early.SessionID == w.id {
+			w.commands = acp.MenuCommands(early.Update.AvailableCommands)
+		}
+	}
+	if result.AvailableCommands != nil {
+		w.commands = acp.MenuCommands(result.AvailableCommands)
 	}
 	if w.id == "" || (result.SessionID != "" && result.SessionID != w.id) {
 		c.Close()
@@ -208,17 +236,18 @@ func (w *agySession) setCurrentMode(modeID string) {
 }
 
 type agyUpdate struct {
-	ConfigOptions []agyConfigOption `json:"configOptions,omitempty"`
-	CurrentModeID string            `json:"currentModeId,omitempty"`
-	Kind          string            `json:"sessionUpdate"`
-	ToolCallID    string            `json:"toolCallId,omitempty"`
-	ToolKind      string            `json:"kind,omitempty"`
-	Title         string            `json:"title,omitempty"`
-	Status        string            `json:"status,omitempty"`
-	Content       json.RawMessage   `json:"content"`
-	RawOutput     json.RawMessage   `json:"rawOutput,omitempty"`
-	Entries       []acp.PlanStep    `json:"entries,omitempty"`
-	ID            string            `json:"messageId"`
+	AvailableCommands []acp.Command     `json:"availableCommands,omitempty"`
+	ConfigOptions     []agyConfigOption `json:"configOptions,omitempty"`
+	CurrentModeID     string            `json:"currentModeId,omitempty"`
+	Kind              string            `json:"sessionUpdate"`
+	ToolCallID        string            `json:"toolCallId,omitempty"`
+	ToolKind          string            `json:"kind,omitempty"`
+	Title             string            `json:"title,omitempty"`
+	Status            string            `json:"status,omitempty"`
+	Content           json.RawMessage   `json:"content"`
+	RawOutput         json.RawMessage   `json:"rawOutput,omitempty"`
+	Entries           []acp.PlanStep    `json:"entries,omitempty"`
+	ID                string            `json:"messageId"`
 }
 
 func isEmptyTextChunk(u agyUpdate) bool {
@@ -250,6 +279,13 @@ func (w *agySession) observe(method string, raw json.RawMessage) {
 		n.Update.Content = append(append(json.RawMessage{'['}, n.Update.Content...), ']')
 	}
 	switch n.Update.Kind {
+	case "available_commands_update":
+		w.commands = acp.MenuCommands(n.Update.AvailableCommands)
+		w.live.Wake()
+	case "compaction_update":
+		if w.busy {
+			w.live.Compaction(n.Update.Status)
+		}
 	case "config_option_update":
 		if n.Update.ConfigOptions != nil {
 			w.replaceOptions(n.Update.ConfigOptions)
@@ -428,11 +464,42 @@ func (w *agySession) Snapshot() (acp.Live, <-chan struct{}) {
 	return w.SnapshotSince(acp.LiveVersions{})
 }
 
+// A command can be the very first thing typed before takeover. AGY
+// sometimes advertises these commands just after session/new returns.
+func (w *agySession) WaitForCommands(ctx context.Context) {
+	for {
+		w.mu.Lock()
+		if w.commands != nil {
+			w.mu.Unlock()
+			return
+		}
+		_, changed := w.live.Snapshot()
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.Done():
+			return
+		case <-changed:
+		}
+	}
+}
+
 func (w *agySession) SnapshotSince(known acp.LiveVersions) (acp.Live, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	data, changed := w.live.SnapshotSince(known)
 	data.Options = w.options
+	data.Commands = append([]string{}, w.commands...)
+	for _, o := range w.options {
+		if o.ID == "mode" && slices.ContainsFunc(o.Choices, func(c acp.Choice) bool { return c.Value == "plan" }) &&
+			slices.ContainsFunc(o.Choices, func(c acp.Choice) bool { return c.Value == "default" }) {
+			data.Commands = append(data.Commands, "plan")
+		}
+	}
+	if w.client.CanFork {
+		data.Commands = append(data.Commands, "btw")
+	}
 	data.Permissions = w.PendingPermissions()
 	return data, changed
 }
@@ -473,14 +540,14 @@ func (w *agySession) CancelTurn(ctx context.Context, turn uint64) error {
 	}
 }
 
-func (w *agySession) call(method string, params, result any, sent func()) error {
-	err := w.client.CallWithSent(method, params, result, w.observe, sent)
+func (w *agySession) call(method string, params, result any, sent func()) (func(), error) {
+	applied, err := w.client.CallWithSent(method, params, result, w.observe, sent)
 	var protocol acp.ProtocolError
 	if errors.As(err, &protocol) {
 		// Framing is no longer trustworthy, even if the child is still alive.
 		w.client.Close()
 	}
-	return err
+	return applied, err
 }
 
 func (w *agySession) Configure(id, value string) error {
@@ -498,7 +565,9 @@ func (w *agySession) Configure(id, value string) error {
 	if useSetMode {
 		var result struct{}
 		params := map[string]string{"sessionId": w.id, "modeId": value}
-		if err := w.call("session/set_mode", params, &result, nil); err != nil {
+		applied, err := w.call("session/set_mode", params, &result, nil)
+		defer applied()
+		if err != nil {
 			return err
 		}
 		w.mu.Lock()
@@ -508,7 +577,9 @@ func (w *agySession) Configure(id, value string) error {
 	}
 	var result struct{ ConfigOptions []agyConfigOption }
 	params := map[string]string{"sessionId": w.id, "configId": wireID, "value": value}
-	if err := w.call("session/set_config_option", params, &result, nil); err != nil {
+	applied, err := w.call("session/set_config_option", params, &result, nil)
+	defer applied()
+	if err != nil {
 		return err
 	}
 	w.mu.Lock()
@@ -544,7 +615,7 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 	var appended bool
 	var evicted *transcript
 	var result struct{ StopReason string }
-	err = w.call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result, func() {
+	applied, err := w.call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.retryID != "" && w.retryKey == key {
@@ -566,7 +637,11 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 		w.pendingID = id
 		w.lastActivity = time.Now()
 		w.live.Start(id)
+		if len(blocks) > 0 && blocks[0].Type == "text" && strings.TrimSpace(blocks[0].Text) == "/compact" {
+			w.live.Compaction("in_progress")
+		}
 	})
+	defer applied()
 	if err == nil && result.StopReason == "" {
 		err = errors.New("missing Antigravity stop reason")
 	}

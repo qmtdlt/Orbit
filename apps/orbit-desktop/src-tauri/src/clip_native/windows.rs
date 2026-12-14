@@ -153,7 +153,7 @@ pub(super) fn own_copy() -> bool {
     available(format(MARKER))
 }
 
-pub(super) fn read() -> Result<Content> {
+pub(super) fn read(_automatic: bool) -> Result<Content> {
     // A producer or clipboard manager can still own the clipboard when
     // the monitor sees the new sequence. Retry that sequence only, with
     // the clipboard closed between attempts. Never retry excluded formats.

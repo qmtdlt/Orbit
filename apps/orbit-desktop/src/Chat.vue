@@ -19,6 +19,10 @@ import { base64, requiresIdle } from './drafts'
 import { preferences, reading, silence } from './preferences'
 import { localDictation } from './dictation'
 import ChatPicker from './ChatPicker.vue'
+import ChatCommandMenu from './ChatCommandMenu.vue'
+import ChatCommandStatus from './ChatCommandStatus.vue'
+import ChatSide from './ChatSide.vue'
+import { useChatCommands } from './useChatCommands'
 import ClipboardPanel from './ClipboardPanel.vue'
 import {
   remoteItem,
@@ -30,6 +34,7 @@ import {
   progress as clipProgress,
   sizeText,
   itemTitle,
+  claimClipSuggestion,
   previewLatest,
   receiveClip,
   attachmentProblem,
@@ -37,6 +42,7 @@ import {
   cancelClip,
 } from './clipboard'
 import ChatProgress from './ChatProgress.vue'
+import CodexMotion, { type MotionID } from './CodexMotion.vue'
 import ChatQueue from './ChatQueue.vue'
 import Modal from './Modal.vue'
 import Preferences from './Preferences.vue'
@@ -52,6 +58,9 @@ const emit = defineEmits<{ showProject: [] }>()
 const tab = props.tab
 const { host, project } = tab
 const name = agent(project)
+const chat = useSession(tab, () => props.visible)
+const commands = useChatCommands(tab, chat, () => props.visible)
+const { names, command, side, goalAction, pendingGoal, openSide, sideAction } = commands
 const {
   path,
   preparing,
@@ -77,7 +86,6 @@ const {
   files,
   attach,
   action,
-  send,
   hasDraft,
   sending,
   stopTurn,
@@ -91,12 +99,34 @@ const {
   error,
   streamError,
   refresh,
-} = useSession(tab, () => props.visible)
+} = chat
 const history = ref<HTMLElement>(),
   input = ref<HTMLTextAreaElement>(),
   attachments = ref<HTMLDivElement>(),
   picker = ref<HTMLInputElement>()
 const follow = ref(true)
+// The final snapshot may also bring the first tools, or set the turn key.
+// Keep the transition across that render, but never animate an initial idle snapshot.
+const freshResult = ref(false)
+watch([live, running], ([current], [previous, wasRunning]) => {
+  if (!previous || current?.phase !== 'idle') freshResult.value = false
+  else if (previous.phase !== 'idle' || previous.turnId !== current.turnId) freshResult.value = wasRunning
+})
+const planCompleted = computed(
+  () => live.value?.plan?.filter((step) => step.status === 'completed').length ?? 0,
+)
+const planMotion = computed<MotionID>(() => {
+  const count = planCompleted.value
+  if (!count) return 'plan'
+  if (count === live.value?.plan?.length) return 'planDone'
+  return count === 1 ? 'planFirst' : 'planNext'
+})
+const planning = computed(
+  () =>
+    live.value?.planMode ||
+    (name === 'Antigravity' &&
+      live.value?.options?.some((o) => o.configId === 'mode' && o.currentValue === 'plan')),
+)
 onMounted(() => {
   if (tab.creation && props.visible) input.value?.focus({ preventScroll: true })
 })
@@ -158,21 +188,47 @@ function insert(text: string) {
 }
 const clipPanel = ref(false)
 const focused = ref(false)
-const dismissed = ref('')
+const commandMenu = ref<InstanceType<typeof ChatCommandMenu>>()
+const statusId = ref<string>()
+watch([() => props.visible, () => writer.value.lease], () => {
+  statusId.value = undefined
+})
+const commandDismissed = ref(false)
+const query = computed(() => draft.value.trimStart().slice(1).toLowerCase())
+const matching = computed(() => {
+  if (
+    !props.visible ||
+    !focused.value ||
+    commandDismissed.value ||
+    draftLocked.value ||
+    !/^\s*\/[a-z]*$/i.test(draft.value)
+  )
+    return []
+  return names.value.filter((name) => name.startsWith(query.value))
+})
+const sideHint = computed(() => {
+  if (side.open || (!side.conversation && !side.problem && !side.busy)) return ''
+  if (side.problem) return '旁问同步失败'
+  return side.conversation?.running ? '旁问正在回答…' : '查看旁问'
+})
+function collapseSide() {
+  side.open = false
+  input.value?.focus({ preventScroll: true })
+}
 const revealed = ref('')
+const inserting = ref('')
+let clipTimer: number | undefined
 const cursor = ref({ start: 0, end: 0 })
 function rememberCursor() {
   const el = input.value
   if (el) cursor.value = { start: el.selectionStart, end: el.selectionEnd }
 }
-const CLIP_FRESH_MS = 5 * 60 * 1000
 const clipInlinePreview = computed(() => clipPreview.value.replace(/\s+/g, ' ').trim())
 const clipShown = computed(
   () =>
     props.visible &&
     remoteItem.value &&
-    (clipBusy.value ||
-      (revealed.value === remoteItem.value.id && dismissed.value !== remoteItem.value.id)),
+    (inserting.value === remoteItem.value.id || revealed.value === remoteItem.value.id),
 )
 const clipLimit = computed(() => {
   const item = remoteItem.value
@@ -188,15 +244,20 @@ function revealClip() {
   if (
     !props.visible ||
     !item ||
-    dismissed.value === item.id ||
+    clipPanel.value ||
+    clipBusy.value ||
     draftLocked.value ||
     clipLimit.value ||
-    Date.now() - item.at > CLIP_FRESH_MS ||
     document.hidden ||
     !document.hasFocus()
   )
     return
-  revealed.value = item.id
+  if (revealed.value !== item.id) {
+    const remaining = claimClipSuggestion(item)
+    if (!remaining) return
+    revealed.value = item.id
+    clipTimer = window.setTimeout(hideClip, remaining)
+  }
   void previewLatest()
 }
 function focusClip() {
@@ -205,15 +266,26 @@ function focusClip() {
   revealClip()
 }
 function hideClip() {
-  dismissed.value = remoteItem.value?.id || ''
+  window.clearTimeout(clipTimer)
+  revealed.value = ''
+}
+function leaveClip(event: FocusEvent) {
+  if (event.target === input.value) focused.value = false
+  const next = event.relatedTarget
+  if (next === input.value || (next instanceof Element && next.closest('.shared-paste-wrap'))) return
+  hideClip()
 }
 function escapeClip(event: KeyboardEvent) {
   if (!clipShown.value || event.isComposing || clipBusy.value) return
   event.preventDefault()
   hideClip()
 }
-watch([() => remoteItem.value?.id, () => remoteItem.value?.session, draftLocked], () => {
+watch([() => remoteItem.value?.id, () => remoteItem.value?.session, draftLocked, clipBusy], () => {
+  if (revealed.value !== remoteItem.value?.id) hideClip()
   if (focused.value) revealClip()
+})
+watch(() => props.visible, (visible) => {
+  if (!visible) hideClip()
 })
 function openClipboard() {
   rememberCursor()
@@ -230,8 +302,8 @@ async function insertClip() {
   const previous = draft.value,
     originalTab = tab.key
   clipPanel.value = false
-  revealed.value = item.id
-  dismissed.value = ''
+  inserting.value = item.id
+  hideClip()
   try {
     const data = await receiveClip<{ text?: string; mime?: string; data?: string }>(item, 'attach')
     if (
@@ -258,19 +330,25 @@ async function insertClip() {
       for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i)
       attach([new File([bytes], item.name || '附件', { type: data.mime })])
     } else throw Error('无法读取共享内容')
-    dismissed.value = item.id
     el.focus({ preventScroll: true })
   } catch (e) {
     notify(e)
+  } finally {
+    inserting.value = ''
   }
 }
 function onAppFocus() {
   if (document.activeElement === input.value) focusClip()
 }
-onMounted(() => window.addEventListener('focus', onAppFocus))
+onMounted(() => {
+  window.addEventListener('focus', onAppFocus)
+  window.addEventListener('blur', hideClip)
+})
 onBeforeUnmount(() => {
   disposed = true
+  hideClip()
   window.removeEventListener('focus', onAppFocus)
+  window.removeEventListener('blur', hideClip)
 })
 function acceptSuggestion(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
@@ -297,6 +375,7 @@ function fillDraft(text: string) {
   input.value?.focus()
 }
 watch(draft, async () => {
+  commandDismissed.value = false
   await nextTick()
   if (input.value) {
     input.value.style.height = '46px'
@@ -390,12 +469,16 @@ function paste(e: ClipboardEvent) {
 }
 function submit(alternate = false) {
   if (!sendEnabled.value) return
-  follow.value = true
-  send(alternate)
-  input.value?.focus()
+  if (command.value?.name !== 'btw' && !command.value?.control) follow.value = true
+  commands.submit(alternate)
+  if (side.open && command.value?.name === 'btw') return
+  input.value?.focus({ preventScroll: true })
 }
-function enter(e: KeyboardEvent) {
-  if (!e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+function inputKey(e: KeyboardEvent) {
+  if (commandMenu.value?.keyDown(e)) return
+  if (e.key === 'Escape') escapeClip(e)
+  else if (e.key === ' ') acceptSuggestion(e)
+  else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault()
     submit(e.altKey)
   }
@@ -403,9 +486,13 @@ function enter(e: KeyboardEvent) {
 
 const recording = ref(false),
   converting = ref(false)
-const sendEnabled = computed(() => canSend.value && !recording.value && !converting.value)
+const sendEnabled = computed(
+  () => canSend.value && !recording.value && !converting.value && draft.value.trim() !== '/',
+)
 const showStop = computed(() => !!stopTurn.value && !recording.value && !converting.value)
 const sendHint = computed(() => {
+  if (command.value?.name === 'btw') return '打开旁问'
+  if (command.value?.control) return '管理目标'
   if (!running.value || !hasDraft.value) return ''
   return delivery.value === 'queue' ? '排队发送' : '补充当前任务'
 })
@@ -544,6 +631,18 @@ onBeforeUnmount(() => {
     @dragover.prevent
     @drop.prevent="drop"
   >
+    <ChatSide
+      v-if="side.open && visible"
+      v-model="side.draft"
+      :host="host"
+      :path="path"
+      :antigravity="name === 'Antigravity'"
+      :conversation="side.conversation"
+      :busy="side.busy"
+      :problem="side.problem"
+      @action="sideAction"
+      @collapse="collapseSide"
+    />
     <div class="history" ref="history" @scroll="remember">
       <div class="messages" :class="{ welcome: !messages.length }">
         <div v-if="!messages.length" class="new-chat">
@@ -610,21 +709,31 @@ onBeforeUnmount(() => {
             <IconFileCode />预览 HTML
           </button>
         </div>
-        <div v-if="live?.plan?.length" class="steps">
-          <strong>执行计划</strong>
-          <div v-for="(step, i) in live.plan" :key="i">
-            {{ step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◉' : '○' }}
-            {{ step.content }}
-          </div>
-        </div>
         <ChatProgress
-          v-if="live && (running || live.activity?.length)"
+          v-if="live"
           :key="live.turnId ?? live.activeTurn"
           :live="live"
           :running="running"
+          :fresh-result="freshResult"
           :stopping="!!stoppingTurn"
           :antigravity="name === 'Antigravity'"
-        />
+        >
+          <div v-if="live?.plan?.length" class="steps">
+            <strong :class="{ row: name === 'Antigravity' }">
+              <CodexMotion
+                v-if="name === 'Antigravity'"
+                :motion="planMotion"
+                :plan-completed="planCompleted"
+                small
+              />
+              执行计划
+            </strong>
+            <div v-for="(step, i) in live.plan" :key="i">
+              {{ step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◉' : '○' }}
+              {{ step.content }}
+            </div>
+          </div>
+        </ChatProgress>
       </div>
     </div>
     <div class="compose">
@@ -667,7 +776,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div v-if="clipShown && remoteItem" class="shared-paste-wrap">
+      <div v-if="clipShown && remoteItem" class="shared-paste-wrap" @focusout="leaveClip">
         <div class="row shared-paste" :class="{ busy: clipBusy }">
           <button
             type="button"
@@ -711,7 +820,7 @@ onBeforeUnmount(() => {
           </button>
           <button v-if="clipBusy" type="button" class="shared-paste-sub" @click="cancelClip">取消</button>
           <template v-else>
-            <button v-if="clipLimit && !clipProblem" type="button" class="shared-paste-sub" @click="saveLatest()">
+            <button v-if="clipLimit && !clipProblem" type="button" class="shared-paste-sub" @mousedown.prevent @click="saveLatest()">
               另存为…
             </button>
             <button
@@ -727,6 +836,26 @@ onBeforeUnmount(() => {
           </template>
         </div>
       </div>
+      <ChatCommandStatus
+        :live="live"
+        :pending-goal="pendingGoal"
+        :side="sideHint"
+        @action="goalAction"
+        @reopen="openSide()"
+        @status="statusId = $event"
+      />
+      <Modal
+        v-if="visible && live?.commandStatus && live.commandStatus.messageId === statusId"
+        title="会话状态"
+        badge="/status"
+        @close="statusId = undefined"
+      >
+        <MessageBody
+          :host="host"
+          :path="path"
+          :row="{ id: live.commandStatus.messageId, role: 'assistant', text: live.commandStatus.text }"
+        />
+      </Modal>
       <ChatQueue
         v-if="visibleQueue.length"
         :host="host"
@@ -741,8 +870,16 @@ onBeforeUnmount(() => {
         @remove="queueRemove"
       />
       <div class="composer" :class="{ drag: dragDepth > 0 }">
-        <div v-if="showAlternate || live?.planMode || Object.keys(nextSettings).length" class="row hints">
-          <small v-if="live?.planMode">计划模式</small>
+        <ChatCommandMenu
+          v-if="matching.length"
+          ref="commandMenu"
+          :names="matching"
+          :query="query"
+          @dismiss="commandDismissed = true"
+          @select="fillDraft('/' + $event + ' ')"
+        />
+        <div v-if="showAlternate || planning || Object.keys(nextSettings).length" class="row hints">
+          <small v-if="planning">计划模式</small>
           <small v-if="Object.keys(nextSettings).length">新设置对下一轮生效</small>
           <span class="grow"></span>
           <button v-if="showAlternate" :disabled="!sendEnabled" @click="submit(true)" title="Alt + Enter">
@@ -764,16 +901,18 @@ onBeforeUnmount(() => {
           ref="input"
           rows="1"
           :readonly="draftLocked"
-          @keydown.space="acceptSuggestion"
-          @keydown.esc="escapeClip"
+          @keydown="inputKey"
           @focus="focusClip"
-          @blur="focused = false"
+          @blur="leaveClip"
           @select="rememberCursor"
           @keyup="rememberCursor"
           @input="rememberCursor"
           @click="rememberCursor"
-          :placeholder="suggestion ? suggestion + '  ·  按空格接受' : '给 ' + name + ' 发送消息…'"
-          @keydown.enter="enter"
+          :placeholder="
+            suggestion
+              ? suggestion + '  ·  按空格接受'
+              : '给 ' + name + ' 发送消息…' + (names.length ? '  ·  / 查看命令' : '')
+          "
           @paste="paste"
         ></textarea>
         <div class="row tools">

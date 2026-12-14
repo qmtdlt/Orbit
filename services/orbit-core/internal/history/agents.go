@@ -240,6 +240,7 @@ func (a *Agents) retain(w *agySession) {
 		}
 	}
 	w.client.BindPermissionSession(w.id, w.live.Wake)
+	w.client.StartListening(w.observe)
 	a.active[w.id] = w
 }
 func (a *Agents) OpenWriter(ctx context.Context, id string) (Writer, error) {
