@@ -4,6 +4,7 @@ import {
   IconLayoutSidebar,
   IconLayoutSidebarRight,
   IconTerminal2,
+  IconClipboard,
   IconBrandWindowsFilled,
   IconBrandAppleFilled,
   IconDevices,
@@ -28,6 +29,8 @@ import { followClosed } from './activity'
 import { subscribe } from './preferences'
 import { flush } from './store'
 import { backgroundSync, reorderHosts } from './space'
+import { startClipboard, remoteItem, clipProblem } from './clipboard'
+import ClipboardPanel from './ClipboardPanel.vue'
 import FolderPicker from './FolderPicker.vue'
 import Chat from './Chat.vue'
 import Inspector from './Inspector.vue'
@@ -75,6 +78,7 @@ import {
 } from './workspace'
 
 const mac = document.documentElement.dataset.os === 'mac'
+const clipboardOpen = ref(false)
 const dark = ref(
   localStorage.theme ? localStorage.theme === 'dark' : matchMedia('(prefers-color-scheme:dark)').matches,
 )
@@ -510,6 +514,7 @@ function fit() {
 let timer: number, activityTimer: number
 let unlisten: (() => void)[] = []
 onMounted(() => {
+  unlisten.push(startClipboard())
   subscribe()
   activityTimer = window.setInterval(followClosed, 6000)
   void restoreLibrary().then(sync)
@@ -589,6 +594,15 @@ watch(
           <button class="icon" title="对话操作" @click="actions(active)"><IconDots /></button>
         </template>
         <div class="grow" data-tauri-drag-region></div>
+        <button
+          class="icon"
+          :class="{ active: remoteItem && !clipProblem }"
+          title="共享剪贴板"
+          aria-label="共享剪贴板"
+          @click="clipboardOpen = true"
+        >
+          <IconClipboard />
+        </button>
         <button class="icon term" title="打开本地终端" @click="shell()">
           <IconTerminal2 /><span>本地终端</span>
         </button>
@@ -604,6 +618,7 @@ watch(
         </button>
       </div>
     </header>
+    <ClipboardPanel v-if="clipboardOpen" @close="clipboardOpen = false" />
     <aside>
       <div class="sidebar-search row">
         <button

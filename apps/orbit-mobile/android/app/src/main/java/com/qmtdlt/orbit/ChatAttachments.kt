@@ -122,7 +122,8 @@ private fun Chat.append(attachment: PickedAttachment, limit: Int) {
 }
 private enum class Source { camera, photos, files, paste, screenshot }
 
-@Composable fun attachments(chat: Chat, show: Boolean, dismiss: () -> Unit, focus: () -> Unit, plugins: () -> Unit) {
+@Composable fun attachments(chat: Chat, show: Boolean, dismiss: () -> Unit, focus: () -> Unit, plugins: () -> Unit,
+                            clipboard: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val limit = if (chat.core.multiImage) 9 else 1
@@ -221,10 +222,10 @@ private enum class Source { camera, photos, files, paste, screenshot }
     if (cameraDenied) Alert("需要相机权限", "允许 Orbit 使用相机后，就可以在对话中拍照。", { cameraDenied = false }, "打开设置") {
         context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
     }
-    if (show) ChatAttachmentPicker(chat, canAdd, ::open, ::addScreenshot, dismiss, focus, plugins)
+    if (show) ChatAttachmentPicker(chat, canAdd, ::open, ::addScreenshot, dismiss, focus, plugins, clipboard)
 }
 @Composable private fun ChatAttachmentPicker(chat: Chat, canAdd: Boolean, open: (Source) -> Unit, addScreenshot: (Uri) -> Unit,
-                                            dismiss: () -> Unit, focus: () -> Unit, plugins: () -> Unit) {
+                                            dismiss: () -> Unit, focus: () -> Unit, plugins: () -> Unit, clipboard: () -> Unit) {
     val config = LocalConfiguration.current
     val density = LocalDensity.current
     val availableWidth = (config.screenWidthDp.dp - 22.dp).coerceAtLeast(200.dp)
@@ -243,6 +244,7 @@ private enum class Source { camera, photos, files, paste, screenshot }
                 AttachmentMenuLabel("照片", Icons.Rounded.Photo, canAdd, modifier = Modifier.testTag("从照片选择")) { open(Source.photos) }
                 AttachmentMenuLabel(if (chat.core.chatFiles) "文件" else "从文件选图", Icons.Rounded.AttachFile, canAdd) { open(Source.files) }
                 AttachmentMenuLabel("粘贴图片", Icons.Rounded.ContentPaste, canAdd) { open(Source.paste) }
+                AttachmentMenuLabel("共享剪贴板", Icons.Rounded.ContentPasteGo) { dismiss(); clipboard() }
                 if (chat.canLoadCodexTools || chat.live?.canListPlugins == true) AttachmentMenuLabel("插件", Icons.Rounded.Extension) {
                     dismiss(); choosePlugin(chat, plugins)
                 }

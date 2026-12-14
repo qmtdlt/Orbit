@@ -2,6 +2,8 @@
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   IconArrowDown,
+  IconClipboard,
+  IconX,
   IconMicrophone,
   IconArrowUp,
   IconPlayerStopFilled,
@@ -14,6 +16,23 @@ import { base64, requiresIdle } from './drafts'
 import { preferences, reading, silence } from './preferences'
 import { localDictation } from './dictation'
 import ChatPicker from './ChatPicker.vue'
+import ClipboardPanel from './ClipboardPanel.vue'
+import {
+  remoteItem,
+  clipPreview,
+  previewError,
+  sourceName,
+  clipProblem,
+  clipBusy,
+  progress as clipProgress,
+  sizeText,
+  itemTitle,
+  previewLatest,
+  receiveClip,
+  attachmentProblem,
+  saveLatest,
+  cancelClip,
+} from './clipboard'
 import ChatProgress from './ChatProgress.vue'
 import ChatQueue from './ChatQueue.vue'
 import Modal from './Modal.vue'
@@ -134,8 +153,145 @@ function insert(text: string) {
     el?.setSelectionRange(start + part.length, start + part.length)
   })
 }
+const clipPanel = ref(false)
+const focused = ref(false)
+const dismissed = ref('')
+const revealed = ref('')
+const cursor = ref({ start: 0, end: 0 })
+function rememberCursor() {
+  const el = input.value
+  if (el) cursor.value = { start: el.selectionStart, end: el.selectionEnd }
+}
+const clipShown = computed(
+  () =>
+    props.visible &&
+    remoteItem.value &&
+    revealed.value === remoteItem.value.id &&
+    dismissed.value !== remoteItem.value.id,
+)
+const clipLimit = computed(() => {
+  const item = remoteItem.value
+  if (!item) return ''
+  const { start, end } = cursor.value
+  return (
+    clipProblem.value ||
+    attachmentProblem(item, host, files.value, draft.value.slice(0, start) + draft.value.slice(end))
+  )
+})
+const clipPlaceholder = computed(() => {
+  if (
+    !clipShown.value ||
+    !focused.value ||
+    remoteItem.value?.kind !== 'text' ||
+    !clipPreview.value ||
+    draft.value ||
+    suggestion.value ||
+    files.value.length ||
+    clipLimit.value ||
+    clipBusy.value ||
+    draftLocked.value
+  )
+    return ''
+  const short = Array.from(clipPreview.value).slice(0, 58).join('')
+  return (
+    short + (new TextEncoder().encode(short).length < remoteItem.value.size ? '…' : '') + '  ·  按空格插入'
+  )
+})
+function revealClip() {
+  const item = remoteItem.value
+  if (
+    !props.visible ||
+    !item ||
+    dismissed.value === item.id ||
+    draftLocked.value ||
+    document.hidden ||
+    !document.hasFocus()
+  )
+    return
+  revealed.value = item.id
+  void previewLatest()
+}
+function focusClip() {
+  focused.value = true
+  rememberCursor()
+  revealClip()
+}
+function hideClip() {
+  dismissed.value = remoteItem.value?.id || ''
+}
+function escapeClip(event: KeyboardEvent) {
+  if (!clipShown.value || event.isComposing || clipBusy.value) return
+  event.preventDefault()
+  hideClip()
+}
+watch([() => remoteItem.value?.id, clipProblem, draftLocked], () => {
+  if (focused.value) revealClip()
+})
+function openClipboard() {
+  rememberCursor()
+  clipPanel.value = true
+}
+let disposed = false
+async function insertClip() {
+  const item = remoteItem.value
+  const el = input.value
+  if (!item || !el || draftLocked.value || clipBusy.value || !props.visible) return
+  rememberCursor()
+  if (clipLimit.value) return notify(clipLimit.value)
+  const { start, end } = cursor.value
+  const previous = draft.value,
+    originalTab = tab.key
+  clipPanel.value = false
+  revealed.value = item.id
+  dismissed.value = ''
+  try {
+    const data = await receiveClip<{ text?: string; mime?: string; data?: string }>(item, 'attach')
+    if (
+      disposed ||
+      !props.visible ||
+      tab.key !== originalTab ||
+      draftLocked.value ||
+      draft.value !== previous ||
+      el.selectionStart !== start ||
+      el.selectionEnd !== end
+    ) {
+      return notify('草稿或光标已变化，请重新确认粘贴')
+    }
+    if (clipLimit.value) return notify(clipLimit.value)
+    if (item.kind === 'text' && data.text !== undefined) {
+      const value = data.text
+      draft.value = previous.slice(0, start) + value + previous.slice(end)
+      await nextTick()
+      el.setSelectionRange(start + value.length, start + value.length)
+      rememberCursor()
+    } else if (data.data !== undefined && data.mime) {
+      const decoded = atob(data.data)
+      const bytes = new Uint8Array(decoded.length)
+      for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i)
+      attach([new File([bytes], item.name || '附件', { type: data.mime })])
+    } else throw Error('无法读取共享内容')
+    dismissed.value = item.id
+    el.focus({ preventScroll: true })
+  } catch (e) {
+    notify(e)
+  }
+}
+function onAppFocus() {
+  if (document.activeElement === input.value) focusClip()
+}
+onMounted(() => window.addEventListener('focus', onAppFocus))
+onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('focus', onAppFocus)
+})
 function acceptSuggestion(e: KeyboardEvent) {
-  if (!e.isComposing && e.keyCode !== 229 && suggestion.value) {
+  if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+  if (clipPlaceholder.value) {
+    e.preventDefault()
+    if (!e.repeat) void insertClip()
+    return
+  }
+  if (suggestion.value) {
     e.preventDefault()
     fillDraft(suggestion.value)
   }
@@ -489,6 +645,13 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="compose">
+      <ClipboardPanel
+        v-if="clipPanel && visible"
+        insert
+        :blocked="clipLimit || (draftLocked ? '草稿暂时不可编辑' : '')"
+        @close="clipPanel = false"
+        @insert="insertClip"
+      />
       <button v-if="!follow" class="latest icon" title="回到最新消息" @click="latest">
         <IconArrowDown />
       </button>
@@ -544,6 +707,36 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <input ref="picker" type="file" multiple hidden @change="choose" />
+        <div v-if="clipShown && remoteItem" class="row shared-paste">
+          <img v-if="remoteItem.kind === 'image' && clipPreview" :src="clipPreview" alt="图片预览" />
+          <IconClipboard v-else />
+          <div class="grow">
+            <div class="cut" :title="remoteItem.name">
+              {{ itemTitle(remoteItem) }} · {{ sourceName }} · {{ sizeText(remoteItem.size) }}
+            </div>
+            <small v-if="clipBusy" role="status">已接收 {{ sizeText(clipProgress) }}</small>
+            <small v-else-if="clipLimit || previewError">{{ clipLimit || previewError }}</small>
+            <small v-else-if="remoteItem.kind === 'text' && !clipPlaceholder" class="cut">{{
+              clipPreview || '正在获取预览…'
+            }}</small>
+          </div>
+          <button v-if="clipBusy" @click="cancelClip">取消</button>
+          <template v-else>
+            <button v-if="clipLimit && !clipProblem" @click="saveLatest()">另存为…</button>
+            <button :disabled="!!clipLimit || draftLocked" @mousedown.prevent @click="insertClip">
+              {{ remoteItem.kind === 'text' ? '插入' : '添加' }}
+            </button>
+            <button
+              class="icon"
+              title="收起这次提示"
+              aria-label="收起这次提示"
+              @mousedown.prevent
+              @click="hideClip"
+            >
+              <IconX />
+            </button>
+          </template>
+        </div>
         <div v-if="visible && files.length" ref="attachments" class="attach">
           <DraftAttachment
             v-for="(file, i) in files"
@@ -559,7 +752,16 @@ onBeforeUnmount(() => {
           rows="1"
           :readonly="draftLocked"
           @keydown.space="acceptSuggestion"
-          :placeholder="suggestion ? suggestion + '  ·  按空格接受' : '给 ' + name + ' 发送消息…'"
+          @keydown.esc="escapeClip"
+          @focus="focusClip"
+          @blur="focused = false"
+          @select="rememberCursor"
+          @keyup="rememberCursor"
+          @input="rememberCursor"
+          @click="rememberCursor"
+          :placeholder="
+            suggestion ? suggestion + '  ·  按空格接受' : clipPlaceholder || '给 ' + name + ' 发送消息…'
+          "
           @keydown.enter="enter"
           @paste="paste"
         ></textarea>
@@ -577,6 +779,7 @@ onBeforeUnmount(() => {
             :disabled="draftLocked"
             @tools="prepareTools"
             @files="picker?.click()"
+            @clipboard="openClipboard"
             @goal="goal"
             @plan="togglePlan"
             @prompts="showPrompts = true"

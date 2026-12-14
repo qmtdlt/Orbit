@@ -14,11 +14,12 @@
     <key>NSFaceIDUsageDescription</key>
     <string>确认是你本人在授权新客户端访问工作空间。</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>发现并直连已配对的电脑，或在加入工作空间时向附近的新设备发送加密配置。</string>
+    <string>发现并直连已配对的电脑，向新设备发送加密配置，或与已选择的客户端共享剪贴板。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_orbit-core._tcp</string>
         <string>_orbit-join._tcp</string>
+        <string>_orbit-clip._tcp</string>
     </array>
     <key>NSAppTransportSecurity</key>
     <dict>

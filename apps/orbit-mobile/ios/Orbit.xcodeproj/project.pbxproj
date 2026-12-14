@@ -18,6 +18,9 @@
 		C3898B1DBDA771A747064846 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0400E7606730DC7193ADE4A0 /* WorkspaceView.swift */; };
 		F7BABD8042426A92370AAB3A /* WorkspaceLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7886C4B17014AACFF892289 /* WorkspaceLink.swift */; };
 		A1F92353D4A12F7B0F6A470A /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87795CDB29AC46E513D68778 /* Workspace.swift */; };
+		B55A58CB37BA01BBDADC1100 /* SharedClipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55A58CB37BA01BBDADC1200 /* SharedClipboard.swift */; };
+		B55A58CB37BA01BBDADC1101 /* ClipTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55A58CB37BA01BBDADC1201 /* ClipTransport.swift */; };
+		B55A58CB37BA01BBDADC1102 /* ClipboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B55A58CB37BA01BBDADC1202 /* ClipboardView.swift */; };
 		61F59B7BD0644B9EA1234000 /* ConnectionRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */; };
 		61F59B7BD0644B9EA1234001 /* LANDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */; };
 		3A225FAB0F64D6448B638801 /* silence.mp3 in Resources */ = {isa = PBXBuildFile; fileRef = 7D222E24C75738A15EBE73AE /* silence.mp3 */; };
@@ -101,6 +104,9 @@
 		0400E7606730DC7193ADE4A0 /* WorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceView.swift; sourceTree = "<group>"; };
 		C7886C4B17014AACFF892289 /* WorkspaceLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLink.swift; sourceTree = "<group>"; };
 		87795CDB29AC46E513D68778 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+		B55A58CB37BA01BBDADC1200 /* SharedClipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedClipboard.swift; sourceTree = "<group>"; };
+		B55A58CB37BA01BBDADC1201 /* ClipTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipTransport.swift; sourceTree = "<group>"; };
+		B55A58CB37BA01BBDADC1202 /* ClipboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardView.swift; sourceTree = "<group>"; };
 		61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionRouting.swift; sourceTree = "<group>"; };
 		61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANDiscovery.swift; sourceTree = "<group>"; };
 		AA0E97AE18D6AF113D5ECCC8 /* Orbit.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Orbit.entitlements; sourceTree = "<group>"; };
@@ -147,6 +153,9 @@
 				0400E7606730DC7193ADE4A0 /* WorkspaceView.swift */,
 				C7886C4B17014AACFF892289 /* WorkspaceLink.swift */,
 				87795CDB29AC46E513D68778 /* Workspace.swift */,
+				B55A58CB37BA01BBDADC1200 /* SharedClipboard.swift */,
+				B55A58CB37BA01BBDADC1201 /* ClipTransport.swift */,
+				B55A58CB37BA01BBDADC1202 /* ClipboardView.swift */,
 				61F59B7BD0644B9EA1234100 /* ConnectionRouting.swift */,
 				61F59B7BD0644B9EA1234101 /* LANDiscovery.swift */,
 				ACADFBB322671BB69A938C61 /* Conversations.swift */,
@@ -351,6 +360,9 @@
 				C3898B1DBDA771A747064846 /* WorkspaceView.swift in Sources */,
 				F7BABD8042426A92370AAB3A /* WorkspaceLink.swift in Sources */,
 				A1F92353D4A12F7B0F6A470A /* Workspace.swift in Sources */,
+				B55A58CB37BA01BBDADC1100 /* SharedClipboard.swift in Sources */,
+				B55A58CB37BA01BBDADC1101 /* ClipTransport.swift in Sources */,
+				B55A58CB37BA01BBDADC1102 /* ClipboardView.swift in Sources */,
 				61F59B7BD0644B9EA1234000 /* ConnectionRouting.swift in Sources */,
 				61F59B7BD0644B9EA1234001 /* LANDiscovery.swift in Sources */,
 				3447A3B681A36436E8CC5D77 /* Conversations.swift in Sources */,

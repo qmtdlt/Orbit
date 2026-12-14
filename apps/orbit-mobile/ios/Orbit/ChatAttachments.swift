@@ -125,6 +125,7 @@ struct ChatAttachmentPicker: View {
     let planMode: Bool?
     let canChangePlan: Bool
     let togglePlan: () -> Void
+    let showClipboard: (() -> Void)?
     let choosePlugin: (() -> Void)?
     let pursueGoal: (() -> Void)?
 
@@ -235,6 +236,11 @@ struct ChatAttachmentPicker: View {
                 Button { paste() } label: { AttachmentMenuLabel("粘贴图片", icon: "doc.on.clipboard") }
             }
             .disabled(!canAdd)
+            if let showClipboard {
+                Button { isOpen = false; showClipboard() } label: {
+                    AttachmentMenuLabel("共享剪贴板", icon: "square.on.square")
+                }
+            }
             if let choosePlugin {
                 Button { isOpen = false; choosePlugin() } label: { AttachmentMenuLabel("插件", icon: "puzzlepiece.extension") }
             }

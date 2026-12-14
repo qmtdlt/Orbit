@@ -416,7 +416,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	if !readBody(w, r, &b, 28<<20) {
 		return
 	}
-	if (strings.TrimSpace(b.Text) == "" && b.Image == nil && len(b.Images) == 0 && len(b.Files) == 0) || len(b.Text) > 32<<10 || !requestKey.MatchString(b.RequestID) {
+	if (strings.TrimSpace(b.Text) == "" && b.Image == nil && len(b.Images) == 0 && len(b.Files) == 0) || len(b.Text) > maxChatTextBytes || !requestKey.MatchString(b.RequestID) {
 		problem(w, 400, "问题为空、过长或缺少发送编号")
 		return
 	}

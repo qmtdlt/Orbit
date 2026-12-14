@@ -215,6 +215,7 @@ private struct SpaceResponse: Decodable {
 
 @MainActor @Observable final class Workspace {
     let transfer = WorkspaceTransfer()
+    let clipboard = SharedClipboard()
     var routedLink: String?
     var visible = false
     var presentInSheet = false
@@ -250,6 +251,7 @@ private struct SpaceResponse: Decodable {
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: next.secret)
         let pub = key.publicKey.rawRepresentation.base64EncodedString()
         guard r.root == pub || r.clients.contains(where: { $0.key == pub }) else {
+            if r.root == roster?.root, pub == localKey { clipboard.leave() }
             throw OrbitFailure(message: "此客户端已被移除。")
         }
         var installed = next
@@ -262,6 +264,7 @@ private struct SpaceResponse: Decodable {
         localKey = pub
         identity = installed
         roster = r
+        clipboard.configure(r, signing: key)
     }
 
     func create(_ store: DeviceStore) throws {
@@ -290,6 +293,7 @@ private struct SpaceResponse: Decodable {
         }
         try store.forgetSuspended { _ in true }
         try Vault.delete(Self.vaultKey)
+        clipboard.leave()
         identity = nil
         roster = nil
         localKey = ""

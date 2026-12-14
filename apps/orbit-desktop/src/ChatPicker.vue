@@ -4,6 +4,7 @@ import {
   IconBolt,
   IconBulb,
   IconCheck,
+  IconClipboard,
   IconPaperclip,
   IconPlus,
   IconPuzzle,
@@ -36,9 +37,9 @@ const props = defineProps<{
   loadingTools: boolean
   disabled: boolean
 }>()
-type Action = 'files' | 'goal' | 'plan' | 'prompts'
+type Action = 'files' | 'goal' | 'plan' | 'prompts' | 'clipboard'
 const emit = defineEmits<{
-  (event: 'files' | 'goal' | 'plan' | 'prompts' | 'tools'): void
+  (event: Action | 'tools'): void
   (event: 'insert', text: string): void
 }>()
 const open = ref(false)
@@ -200,6 +201,7 @@ const groups = computed(() => {
       </div>
       <template v-if="!filter">
         <button @click="run('files')"><IconPaperclip />文件和图片</button>
+        <button @click="run('clipboard')"><IconClipboard />共享剪贴板</button>
         <button v-if="canSetGoal" @click="run('goal')">
           <IconTargetArrow />目标<small class="cut">设置要持续追求的目标</small>
         </button>

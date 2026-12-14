@@ -1,4 +1,16 @@
 {
+  "hostResponse": {
+    "name": "Orbit",
+    "os": "darwin",
+    "agent": "Codex · Antigravity",
+    "chatDelivery": "1",
+    "multiImage": "1",
+    "chatFiles": "1",
+    "chatAttachmentCount": "9",
+    "chatAttachmentBytes": "20971520",
+    "chatImageBytes": "8388608",
+    "chatTextBytes": "32768"
+  },
   "gitListRequest": {},
   "gitListResponse": {
     "branch": "main",

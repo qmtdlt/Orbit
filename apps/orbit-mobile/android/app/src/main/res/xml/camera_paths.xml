@@ -1,1 +1,4 @@
-<paths><cache-path name="camera" path="camera/" /></paths>
+<paths>
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="clipboard" path="clipboard/" />
+</paths>

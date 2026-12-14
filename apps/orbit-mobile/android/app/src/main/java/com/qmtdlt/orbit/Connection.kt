@@ -78,6 +78,7 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
     val history = RecentHistory(vault)
     val home: HomeState by lazy { HomeState(this) }
     val workspace = Workspace(this)
+    internal val clipboard = SharedClipboard(this)
     val notifications = CompletionNotifications(this)
     val quickPrompts = QuickPromptStore(vault)
     var devices by mutableStateOf<List<Connection>>(emptyList())
@@ -106,12 +107,14 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
         connectivity.registerDefaultNetworkCallback(monitor)
     }
     override fun onCleared() {
+        clipboard.stop()
         connectivity.unregisterNetworkCallback(monitor)
         devices.forEach { it.suspendRouting() }
         workspace.stop()
         notifications.stop()
     }
     fun setBackgrounded(background: Boolean) {
+        if (background) clipboard.stop()
         notifications.backgrounded(background)
         if (!background && !backgrounded) {
             devices.forEach { it.retryLANDiscovery() }
@@ -132,6 +135,7 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
         recovery = scope.launch {
             delay(350)
             devices.forEach { it.recoverConnection() }
+            clipboard.networkChanged()
             workspace.schedule()
         }
     }

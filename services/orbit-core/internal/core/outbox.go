@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -14,6 +15,12 @@ import (
 
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/acp"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
+)
+
+// These admission limits apply before dispatch to either ACP adapter.
+const (
+	maxChatAttachmentCount = 9
+	maxChatTextBytes       = 32 << 10
 )
 
 type submission struct {
@@ -226,8 +233,8 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 		blocks = []media.Block{*b.Image}
 	}
-	if len(blocks)+len(b.Files) > 9 {
-		problem(w, 400, "每条消息最多 9 个附件")
+	if len(blocks)+len(b.Files) > maxChatAttachmentCount {
+		problem(w, 400, fmt.Sprintf("每条消息最多 %d 个附件", maxChatAttachmentCount))
 		return
 	}
 	var pictures [][]byte
@@ -244,7 +251,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 		total += len(data)
 		if total > media.MaxAttachmentBytes {
-			problem(w, 413, "图片合计超过 20 MiB")
+			problem(w, 413, fmt.Sprintf("图片合计超过 %d MiB", media.MaxAttachmentBytes>>20))
 			return
 		}
 		pictures = append(pictures, data)
@@ -261,7 +268,7 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 		total += len(file.Data)
 		if total > media.MaxAttachmentBytes {
-			problem(w, 413, "附件合计超过 20 MiB")
+			problem(w, 413, fmt.Sprintf("附件合计超过 %d MiB", media.MaxAttachmentBytes>>20))
 			return
 		}
 		m.Files = append(m.Files, ref)

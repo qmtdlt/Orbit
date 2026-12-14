@@ -89,6 +89,10 @@ class MainActivity : ComponentActivity() {
         store.setBackgrounded(false)
         store.notifications.refresh()
     }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) store.clipboard.focus()
+    }
     override fun onStop() {
         if (!isChangingConfigurations) store.setBackgrounded(true)
         super.onStop()
@@ -145,6 +149,7 @@ class HomeState(val store: DeviceStore) {
     val store = home.store
     val notifications = store.notifications
     val deviceIDs = store.devices.map { it.id }
+    LaunchedEffect(store.devices.map { it.record.scopeKey to it.policy }) { store.clipboard.updateRoutes() }
     LaunchedEffect(store.backgrounded) {
         if (!store.backgrounded) while (isActive) { store.workspace.sync(); delay(30000) }
     }

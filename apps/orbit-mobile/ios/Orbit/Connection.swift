@@ -379,6 +379,7 @@ struct SessionPreferences {
                 guard let self else { return }
                 defer { self.previousPath = path }
                 guard let previous = self.previousPath, previous != path else { return }
+                self.workspace.clipboard.networkChanged()
                 if path.status != .satisfied {
                     self.recovery?.cancel()
                     for device in self.devices { device.suspendRouting() }

@@ -17,7 +17,7 @@ paths:
       description: 获取已配对电脑的名称、操作系统和功能。配对批准后的 /pair/status 也返回 name、os 和可选的局域网字段。
       responses:
         '200':
-          description: 旧版 Core 可能省略 os 和 conversationIndex。
+          description: 旧版 Core 可能省略 os、conversationIndex 和聊天上限。上限以十进制字符串表示，适用于 Core 向 Codex 和 Antigravity 转交消息前的校验。
           content:
             application/json:
               schema:
@@ -42,6 +42,11 @@ paths:
                   speech: {const: '1', description: 已配置 OpenAI 朗读且当前设备允许提问}
                   multiImage: {const: '1', description: 支持一条消息包含多张图片}
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
+                  chatDelivery: {const: '1', description: 支持为消息指定发送方式}
+                  chatAttachmentCount: {type: string, pattern: '^[1-9][0-9]*$', examples: ['9'], description: 每条消息的图片和文件合计数量上限}
+                  chatAttachmentBytes: {type: string, pattern: '^[1-9][0-9]*$', examples: ['20971520'], description: 每条消息的图片和文件经 Base64 解码后合计字节上限}
+                  chatImageBytes: {type: string, pattern: '^[1-9][0-9]*$', examples: ['8388608'], description: 单张图片经 Base64 解码后的字节上限}
+                  chatTextBytes: {type: string, pattern: '^[1-9][0-9]*$', examples: ['32768'], description: 每条消息正文的 UTF-8 字节上限}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
                   outboxFile: {const: '1', description: 支持取回待发送消息中的原文件}
                   writerStatus: {const: '1', description: 支持独立读取写入状态和本设备的持久队列}
@@ -502,7 +507,7 @@ paths:
                 lease: {type: string}
                 requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$', description: 每条新提问使用唯一编号。重试沿用原编号和正文。}
                 text: {type: string, description: 最多 32768 个 UTF-8 字节。带附件时可为空。}
-                mode: {enum: [queue, steer], description: chatDelivery 为字符串 1 时可用。queue 等待当前回合结束，steer 可加入当前回合。省略时沿用旧的同步文本发送。}
+                mode: {enum: [queue, steer], description: chatDelivery 为字符串 1 时可用。带附件时必填。queue 等待当前回合结束，steer 可加入当前回合。Antigravity 仅支持 queue。省略时沿用旧的同步文本发送。}
                 settings: {$ref: '#/components/schemas/PromptSettings'}
                 image:
                   $ref: '#/components/schemas/ImageBlock'
@@ -845,7 +850,7 @@ components:
       properties:
         type: {const: image}
         mimeType: {enum: [image/jpeg, image/png, image/gif]}
-        data: {type: string, contentEncoding: base64, description: 单张最多 8 MiB。}
+        data: {type: string, contentEncoding: base64, description: 单张最多 8 MiB、4000 万像素，实际格式须与 mimeType 相符。}
     PromptSettings:
       type: object
       description: 仅 queue 模式可用。按发送时选项核对并应用，未确认时保留失败项。

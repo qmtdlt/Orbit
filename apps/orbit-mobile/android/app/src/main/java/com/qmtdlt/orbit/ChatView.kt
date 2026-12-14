@@ -34,6 +34,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -235,12 +237,19 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         chat.queueOnly || mode == ChatSendMode.queued -> "排队发送"
         else -> "补充当前任务"
     }
-    var composing by remember { mutableStateOf(false) }
+    var composing by remember(chat) { mutableStateOf(false) }
+    var selection by remember(chat) { mutableStateOf(TextFieldValue(chat.draft, TextRange(chat.draft.length))) }
+    val editor = if (chat.draft == selection.text) selection else TextFieldValue(chat.draft, TextRange(chat.draft.length))
+    SideEffect { if (selection.text != chat.draft) selection = TextFieldValue(chat.draft, TextRange(chat.draft.length)) }
     var alternate by remember { mutableStateOf(false) }
     val compact = LocalConfiguration.current.screenHeightDp < 480 || (composing && chat.visibleQueue.isNotEmpty())
     fun send(requested: ChatSendMode) {
         if (chat.send(requested)) focusManager.clearFocus()
     }
+    val clipboard = ChatClipboard(chat, editor, composing && !show && !creating, { value ->
+        selection = value
+        chat.draft = value.text
+    }, focus)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Paper)
         .border(.8.dp, Ink.copy(.19f), RoundedCornerShape(22.dp)).padding(vertical = 2.dp)) {
         if (chat.live?.planMode == true) Row(Modifier.padding(start = 8.dp, top = 2.dp).clip(CircleShape)
@@ -254,10 +263,16 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         if (chat.loadingAttachment) Loading("正在读取附件")
         else if (chat.hasAttachments) DraftAttachmentsView(chat, compact)
         val accent = Accent
-        BasicTextField(chat.draft, { next ->
+        BasicTextField(editor, { next ->
             val previous = chat.draft
-            chat.draft = next
-            chat.acceptSuggestionOnSpace(previous, next)
+            if (clipboard.ghost != null && chat.suggestionText == null && previous.isEmpty() &&
+                next.text.singleOrNull()?.category == CharCategory.SPACE_SEPARATOR) {
+                clipboard.insert()
+            } else {
+                selection = next
+                chat.draft = next.text
+                chat.acceptSuggestionOnSpace(previous, next.text)
+            }
         }, Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("compose").semantics { contentDescription = "消息" }.padding(horizontal = 14.dp, vertical = 8.dp).focusRequester(requester).onFocusChanged { composing = it.isFocused }
             .onPreviewKeyEvent {
                 if (it.type == KeyEventType.KeyDown && it.key == Key.Enter && (it.isCtrlPressed || it.isMetaPressed)) {
@@ -267,7 +282,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
             textStyle = TextStyle(color = Ink, fontSize = 17.sp, lineHeight = 22.sp), decorationBox = { input ->
                 Box {
                     if (chat.draft.isEmpty()) {
-                        val suggestion = chat.suggestionText
+                        val suggestion = chat.suggestionText ?: clipboard.ghost
                         Text(if (suggestion == null) "在 ${core.name} 上工作" else "$suggestion  按空格接受",
                             fontSize = 17.sp, color = Muted.copy(if (suggestion == null) .64f else 1f), maxLines = 6)
                     }
@@ -277,7 +292,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             if (core.chatDelivery && !creating) Box {
                 ActionIcon(Icons.Rounded.Add, "添加附件", !busy && !chat.loadingAttachment, size = 26, modifier = Modifier.testTag("添加图片")) { present(!show) }
-                attachments(chat, show, { present(false) }, focus, plugins)
+                attachments(chat, show, { present(false) }, focus, plugins, clipboard.open)
             }
             Row(Modifier.weight(1f).height(44.dp).clickable(!busy && chat.canOpenSettings) { chat.openControls { options(OptionsOrigin.model) } }
                 .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -286,6 +287,10 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 			agent = "Codex · Antigravity"
 		}
 		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "queuedSettings": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
+		info["chatAttachmentCount"] = strconv.Itoa(maxChatAttachmentCount)
+		info["chatAttachmentBytes"] = strconv.Itoa(media.MaxAttachmentBytes)
+		info["chatImageBytes"] = strconv.Itoa(media.MaxBytes)
+		info["chatTextBytes"] = strconv.Itoa(maxChatTextBytes)
 		info["apiUsage"] = "1"
 		info["gitChanges"] = "1"
 		info["releaseWhenIdle"] = "1"

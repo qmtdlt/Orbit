@@ -140,6 +140,8 @@
 <li>首次扫码取得 Core 公钥指纹和短期配对信息。电脑确认手机公钥，两端保存配对身份。</li>
 <li>Core 监听 tailnet 地址。客户端按已保存的 Tailscale 地址或 MagicDNS 名称连接 Core，验证主机身份并使用设备凭据。</li>
 <li>手机切换网络或关闭 Tailscale 时检查私网连通性。断线时 Core 继续托管任务，客户端重连后按序号补齐。</li></ul>
+<h3>工作空间共享剪贴板</h3>
+<p>双方分别授权后，客户端使用局域网或 Tailscale 直接建立加密连接，复用工作空间签名身份。复制时只通知最新一条的版本与元数据。聚焦聊天输入框或打开面板时可取预览，确认后再按块取完整内容。Core 提供聊天附件上限，不参与剪贴板传输。见<a href="orbit-clipboard.md">共享剪贴板协议</a>和<a href="../decisions/0004-workspace-clipboard.md">ADR 0004</a>。</p>
 <h3>部署与生命周期</h3>
 <table><thead>
 <tr><th>系统</th><th>首版建议</th></tr></thead><tbody>

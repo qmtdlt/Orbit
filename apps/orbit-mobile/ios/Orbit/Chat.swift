@@ -1485,6 +1485,8 @@ struct ChatView: View {
     @State private var replacement: QueuedMessage?
     @State private var editTask: Task<Void, Never>?
     @State private var showAttachments = false
+    @State private var showClip = 0
+    @Environment(SharedClipboard.self) private var clipboard
     @State private var showPlugins = false
     @State private var reader = ReplyReader()
     @State private var dictation = ChatDictation()
@@ -1946,7 +1948,11 @@ struct ChatView: View {
                                     allowFiles: chat.core.chatFiles, isOpen: $showAttachments, images: $chat.images,
                                     files: $chat.files, notice: $chat.notice, loading: $chat.loadingAttachment,
                                     planMode: loadTools ? false : chat.live?.planMode, canChangePlan: canChangePlan,
-                                    togglePlan: togglePlan, choosePlugin: loadTools || chat.live?.canListPlugins == true ? choosePlugin : nil,
+                                    togglePlan: togglePlan, showClipboard: clipboard.enabled ? {
+            composing = true
+            showClip += 1
+            if clipboard.remote == nil { chat.notice = "暂无来自其他设备的共享内容。" }
+        } : nil, choosePlugin: loadTools || chat.live?.canListPlugins == true ? choosePlugin : nil,
                                     pursueGoal: loadTools || chat.live?.canSetGoal == true ? {
             guard !chat.hasAttachments else { chat.notice = "请先移除附件，目标只支持文字。"; return }
             if chat.draft.split(whereSeparator: \.isWhitespace).first != "/goal" {
@@ -2022,31 +2028,8 @@ struct ChatView: View {
                 DraftAttachmentsView(images: $chat.images, files: $chat.files, side: compactDraft ? 64 : 110)
             }
 
-            let suggestion = chat.suggestionText
-            ZStack(alignment: .topLeading) {
-                if let suggestion {
-                    (Text(verbatim: suggestion) + Text("  按空格接受").font(.caption))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(6)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                TextField(suggestion == nil ? "在 \(chat.core.name) 上工作" : "",
-                          text: $chat.draft, axis: .vertical)
-                    .onChange(of: chat.draft) { previous, input in
-                        chat.acceptSuggestionOnSpace(previous: previous, input: input)
-                    }
-                    .focused($composing)
-                    .accessibilityIdentifier("compose")
-                    .accessibilityLabel("消息")
-                    .accessibilityHint(suggestion.map { "建议：\($0)。按空格接受。" } ?? "")
-                    .lineLimit(1...(compactDraft ? 3 : 6))
-            }
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 14)
-            .contentShape(Rectangle())
-            .onTapGesture { composing = true }
+            ClipboardComposer(chat: chat, clipboard: clipboard, focus: $composing, compact: compactDraft,
+                              creating: creationFields != nil, reveal: showClip)
 
             HStack(spacing: 0) {
                 if chat.core.chatDelivery && creationFields == nil {

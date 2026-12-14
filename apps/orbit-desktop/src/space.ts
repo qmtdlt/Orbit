@@ -65,6 +65,15 @@ export const syncing = ref(false),
   spaceError = ref(''),
   inviting = ref(false)
 const identity = shallowRef<Identity>()
+// Keep private workspace material out of components and persisted clipboard preferences.
+export function configureClipboard(targets: Record<string, unknown>) {
+  const current = identity.value
+  const setup =
+    current && Object.keys(targets).length
+      ? { identity: { secret: current.secret, envelope: current.envelope }, targets }
+      : null
+  return invoke<void>('clip_configure', { setup })
+}
 let serial = Promise.resolve()
 function exclusive<T>(job: () => Promise<T>) {
   const next = serial.then(job)

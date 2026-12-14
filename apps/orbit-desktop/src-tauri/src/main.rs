@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clip_native;
+mod clipboard;
 mod core_api;
 mod terminal;
 mod transfer;
@@ -51,21 +53,31 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .manage(core_api::Bridge::default())
+        .manage(clipboard::Clipboard::default())
         .manage(terminal::Sessions::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 transfer::stop_transfer();
+                webview.state::<clipboard::Clipboard>().stop();
                 webview.state::<terminal::Sessions>().shutdown();
             }
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<clipboard::Clipboard>().stop();
                 window.state::<terminal::Sessions>().shutdown();
             }
         })
         .invoke_handler(tauri::generate_handler![
+            clipboard::clip_configure,
+            clipboard::clip_status,
+            clipboard::clip_pull,
+            clipboard::clip_publish_file,
+            clipboard::clip_publish_current,
+            clipboard::clip_cancel,
+            clipboard::clip_clear,
             transfer::stop_transfer,
             transfer::listen_reply,
             transfer::deliver_reply,

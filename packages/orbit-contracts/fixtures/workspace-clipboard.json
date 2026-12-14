@@ -1,0 +1,13 @@
+{
+  "protocol": "orbit-clip-v1",
+  "framesBeforeEncryption": [
+    {"op":"offer","id":"8acb23ef-bb61-4747-903b-7997b18116b4","at":1797235200000,"kind":"text","name":"","size":5},
+    {"op":"preview","id":"8acb23ef-bb61-4747-903b-7997b18116b4","request":"a28c4316-1ed6-441d-b951-c7cf73bd156c","offset":0},
+    {"op":"data","id":"8acb23ef-bb61-4747-903b-7997b18116b4","request":"a28c4316-1ed6-441d-b951-c7cf73bd156c","offset":0,"data":"T3JiaXQ="},
+    {"op":"get","id":"8acb23ef-bb61-4747-903b-7997b18116b4","request":"7631f3f9-fef4-43e6-abb9-8bbc16e8b96a","offset":0},
+    {"op":"data","id":"8acb23ef-bb61-4747-903b-7997b18116b4","request":"7631f3f9-fef4-43e6-abb9-8bbc16e8b96a","offset":0,"data":"T3JiaXQ="},
+    {"op":"offer","id":"a0fd137e-6037-43bd-8e87-28d1c78cd87d","at":1797235203000,"kind":"clear","name":"","size":0},
+    {"op":"get","id":"8acb23ef-bb61-4747-903b-7997b18116b4","request":"5c99dcfa-4d57-465e-b93e-6c42be171247","offset":0},
+    {"op":"error","id":"8acb23ef-bb61-4747-903b-7997b18116b4","request":"5c99dcfa-4d57-465e-b93e-6c42be171247","offset":0,"message":"共享内容已更新。"}
+  ]
+}

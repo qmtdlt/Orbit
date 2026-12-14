@@ -117,6 +117,11 @@ class Workspace(private val store: DeviceStore) {
     val owner get() = roster?.root == localKey
     internal val localDeviceKind get() = store.workspaceDeviceKind
     val hasIdentity get() = identity != null
+    internal fun clipboardIdentity(): ClipIdentity? {
+        val root = roster?.root ?: return null
+        val secret = identity?.secret ?: return null
+        return ClipIdentity(root, localKey) { bytes -> sign(secret, bytes) }
+    }
     val serviceReady get() = roster?.hosts?.any { !it.removed && confirmed[it.id] != null } == true
 
     fun restore() {
@@ -136,6 +141,7 @@ class Workspace(private val store: DeviceStore) {
         localKey = pub
         identity = installed
         roster = r
+        store.clipboard.workspaceChanged()
     }
     fun create() {
         if (unavailable) restore()
@@ -167,6 +173,7 @@ class Workspace(private val store: DeviceStore) {
         }
         store.forgetSuspended { true }
         store.vault.delete(vaultKey)
+        store.clipboard.forget()
         identity = null
         roster = null
         localKey = ""
@@ -412,6 +419,7 @@ class Workspace(private val store: DeviceStore) {
         if (r.revision > current.revision) {
             val member = r.clients.find { it.key == localKey }
             if (!owner && member == null) {
+                store.clipboard.forget(revokedLocally = true)
                 store.forgetSuspended { true }
                 store.devices.filter { it.record.workspaceHost != null }.forEach { store.remove(it, "此客户端已被移除。") }
                 fail("此客户端已被移除。")

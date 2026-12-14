@@ -4,6 +4,8 @@
 
 [Orbit 架构方案 v1.3](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0002](decisions/0002-tailscale.md) 确定通过 Tailscale 配对和远程访问。[ADR 0003](decisions/0003-lan-routing.md) 补充原生 iOS 客户端的局域网优先策略。
 
+[共享剪贴板](architecture/orbit-clipboard.md) 说明如何在工作空间客户端之间按需取用最新的文字、图片或文件。[ADR 0004](decisions/0004-workspace-clipboard.md) 记录直连方案和授权边界。
+
 ## 组件与源码位置
 
 采用单仓库。Orbit ACP Probe、Core 的 Codex 只读接口、电脑配对页及手机浏览器阅读页已实现。[手机验收与接口说明](development/orbit-core-mobile-reader.md) · [P0 本机兼容性记录](validation/orbit-acp-compatibility.md)

@@ -18,6 +18,12 @@ Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可�
 
 原生 iPhone 和 iPad 客户端默认优先直连同一局域网的电脑，外出时使用已连接的 Tailscale。可在「设置 → 通讯方式」为每台电脑指定连接方式。客户端支持附图提问、前台流式回复和会话设置。Codex 工作时可以立即插队，也可以把下一项任务留在电脑上排队。[安装与配对](docs/development/orbit-ios.md)
 
+## 跨设备复制
+
+在同一工作空间打开「共享剪贴板」。桌面端点顶栏的剪贴板图标，手机和平板从「设备管理」进入。双方各自选中对方，桌面端还要开启共享并保存。只勾选可信设备，它们能读取你最新复制的内容，包括未标记的密码。
+
+复制后在另一端点进对话输入框，查看文字或缩略图，确认后加入草稿。只想取文件时，直接在「共享剪贴板」中另存。移动端需保持 Orbit 在前台。只保留最新一条，双方直接传输，无需部署中继服务。[设置、传输限制与离线行为](docs/architecture/orbit-clipboard.md)
+
 ## 云端开发
 
 [在 GitHub Codespaces 中打开 Orbit](https://codespaces.new/qmtdlt/Orbit?quickstart=1)。选择 `main` 分支后创建工作区。进入 `services/orbit-core/` 可运行 `go test ./...`。Orbit ACP Probe 已在 Windows 主机验证 Codex 与 Antigravity 的历史会话发现和恢复。[实测结果与复现命令](docs/validation/orbit-acp-compatibility.md)

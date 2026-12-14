@@ -72,6 +72,8 @@ private fun deviceOS(value: String?) = when (value?.lowercase()) {
     val scope = rememberCoroutineScope()
     var renaming by remember { mutableStateOf<Connection?>(null) }
     var removing by remember { mutableStateOf<Connection?>(null) }
+    var clipboard by remember { mutableStateOf(false) }
+    if (clipboard) Sheet({ clipboard = false }) { ClipboardView(store, { clipboard = false }) }
     LaunchedEffect(active, store.devices.map { it.id }.toSet()) { if (active) libraries.load(store.devices) }
     Column {
         Row(Modifier.fillMaxWidth().height(HomeBarHeight).padding(start = 20.dp, end = 14.dp),
@@ -81,6 +83,7 @@ private fun deviceOS(value: String?) = when (value?.lowercase()) {
                 Text("Orbit", fontWeight = FontWeight.SemiBold, fontSize = 22.sp, maxLines = 1)
             }
             Spacer(Modifier.weight(1f))
+            ActionIcon(Icons.Rounded.ContentPaste, "共享剪贴板", store.loaded, circle = true) { clipboard = true }
             ActionIcon(Icons.Rounded.Add, "添加设备", store.loaded, size = 26, circle = true, modifier = Modifier.testTag("add-device")) { home.pairing = true }
         }
         RefreshArea({ store.workspace.sync(); libraries.load(store.devices, true) }) {

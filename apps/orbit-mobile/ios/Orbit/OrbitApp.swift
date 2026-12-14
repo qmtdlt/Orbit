@@ -12,6 +12,7 @@ import AVFoundation
                 .toggleStyle(OrbitSwitchStyle())
                 .environment(store.history)
                 .environment(quickPrompts)
+                .environment(store.workspace.clipboard)
                 .environmentObject(notifications)
         }
     }
@@ -159,6 +160,12 @@ private struct OrbitHome: View {
         }
         .background(pageBackground.ignoresSafeArea())
         .tint(.primary)
+        .onChange(of: phase == .background, initial: true) { _, background in
+            store.workspace.clipboard.setForeground(!background)
+        }
+        .onChange(of: clipboardHosts, initial: true) { _, hosts in
+            store.workspace.clipboard.hosts = hosts
+        }
         .onChange(of: phase) { _, state in
             if state == .background { store.setBackgrounded(true) }
             if state == .active { store.setBackgrounded(false) }
@@ -285,6 +292,13 @@ private struct OrbitHome: View {
             for core in store.devices {
                 core.activity.viewing = id?.host == core.record.originKey ? id?.item : nil
             }
+        }
+    }
+
+    private var clipboardHosts: [ClipHost] {
+        store.devices.compactMap { device in
+            guard let id = device.record.workspaceHost ?? device.hostInfo["workspaceHost"] else { return nil }
+            return ClipHost(id: id, name: device.name, policy: device.policy)
         }
     }
 
