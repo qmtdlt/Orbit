@@ -8,16 +8,23 @@ struct QuickPrompt: Identifiable, Codable {
 
 @Observable final class QuickPromptStore {
     private static let key = "orbit.quickPrompts"
+    private static let backupKey = "orbit.quickPrompts.backup"
+    private let defaults: UserDefaults
+    private(set) var backup: [QuickPrompt]?
     var items: [QuickPrompt] {
         didSet {
             if let data = try? JSONEncoder().encode(items) {
-                UserDefaults.standard.set(data, forKey: Self.key)
+                defaults.set(data, forKey: Self.key)
             }
         }
     }
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.backupKey) {
+            backup = try? JSONDecoder().decode([QuickPrompt].self, from: data)
+        }
+        if let data = defaults.data(forKey: Self.key),
            let saved = try? JSONDecoder().decode([QuickPrompt].self, from: data) {
             items = saved
         } else {
@@ -28,19 +35,60 @@ struct QuickPrompt: Identifiable, Codable {
             ]
         }
     }
+
+    func replace(with prompts: [QuickPromptItem]) throws {
+        try QuickPromptItem.validate(prompts)
+        guard !prompts.isEmpty else { throw OrbitFailure(message: "对方没有快捷提示词，本机内容已保留。") }
+        try saveBackupAndReplace(prompts.map { QuickPrompt(title: $0.title, text: $0.text) })
+    }
+
+    func restoreBackup() throws {
+        guard let backup else { throw OrbitFailure(message: "没有可恢复的备份。") }
+        try saveBackupAndReplace(backup)
+    }
+
+    private func saveBackupAndReplace(_ replacement: [QuickPrompt]) throws {
+        let data = try JSONEncoder().encode(items)
+        defaults.set(data, forKey: Self.backupKey)
+        guard defaults.data(forKey: Self.backupKey) == data else {
+            throw OrbitFailure(message: "无法保存备份，本机内容已保留。")
+        }
+        backup = items
+        items = replacement
+    }
 }
 
 struct QuickPromptSettings: View {
+    let devices: DeviceStore
     @Environment(QuickPromptStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var editingID: UUID?
     @State private var title = ""
     @State private var text = ""
+    @State private var showPull = false
     @FocusState private var editingTitle: Bool
+    private var editing: Bool { editingID != nil || !title.isEmpty || !text.isEmpty }
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    Button { showPull = true } label: {
+                        HStack {
+                            Text("从其他设备拉取")
+                            Spacer()
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(editing)
+                } footer: {
+                    if editing { Text("请先保存或取消编辑，再拉取提示词或恢复备份。") }
+                }
                 Section {
                     ForEach(store.items) { item in
                         Button {
@@ -69,7 +117,7 @@ struct QuickPromptSettings: View {
                     TextField("提示词正文", text: $text, axis: .vertical)
                         .lineLimit(3...8)
                     HStack {
-                        if editingID != nil {
+                        if editing {
                             Button("取消编辑") { clearEditor() }
                         }
                         Spacer()
@@ -81,6 +129,7 @@ struct QuickPromptSettings: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
+            .navigationDestination(isPresented: $showPull) { QuickPromptPullView(devices: devices) }
             .navigationTitle("快捷提示词")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -89,6 +138,7 @@ struct QuickPromptSettings: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .modifier(QuickPromptApproval(devices: devices))
     }
 
     private func save() {

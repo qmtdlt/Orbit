@@ -265,6 +265,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 	m.HandleFunc("POST /workspace/invite", s.receiveInvitation)
 	api := http.NewServeMux()
 	api.HandleFunc("POST /v1/workspace/invite", s.manageInvitation)
+	api.HandleFunc("POST /v1/workspace/quick-prompts", s.quickPromptTransfer)
 	api.HandleFunc("GET /v1/access", s.remoteAccess)
 	api.HandleFunc("GET /v1/access/policy", s.remoteAccess)
 	api.HandleFunc("POST /v1/access", s.remoteAccess)
@@ -303,6 +304,8 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		info["workspaceNames"] = "1"
 		info["workspaceOrder"] = "1"
 		info["workspaceInvite"] = "1"
+		info["quickPromptPull"] = "1"
+		info["sessionFastMode"] = "1"
 		info["unifiedAccess"] = "1"
 		if status := s.p.workspaceStatus(); status["trusted"] == true && status["id"] == d.ID {
 			info["workspaceOwner"] = "1"

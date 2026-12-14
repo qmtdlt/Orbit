@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { copyText } from './clipboard'
 import { onMounted, onBeforeUnmount, ref, watch, nextTick } from 'vue'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { Terminal } from '@xterm/xterm'
@@ -79,7 +80,7 @@ onMounted(() => {
   term.onResize(sendSize)
   term.attachCustomKeyEventHandler((e) => {
     if (e.type === 'keydown' && e.ctrlKey && e.shiftKey && e.code === 'KeyC' && term.hasSelection()) {
-      void navigator.clipboard.writeText(term.getSelection()).catch(notify)
+      void copyText(term.getSelection()).catch(notify)
       return false
     }
     return true

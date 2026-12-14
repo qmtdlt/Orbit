@@ -34,6 +34,7 @@
 		68CC18CE9AB6353DBD7D7431 /* MicrosoftSpeechTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45598C0E83128B89326663B /* MicrosoftSpeechTests.swift */; };
 		73FACAD4C5A85DCA5709958A /* CompletionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8749EDDC61CCE2C19ADA3C2E /* CompletionNotifications.swift */; };
 		BA733E7587DA4E199E9E1139 /* QuickPrompts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */; };
+		B98AB42002624CCF9038999E /* QuickPromptTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 467853F7DA474CF989C1737D /* QuickPromptTransfer.swift */; };
 		773506B0A3E8340E9C3D042F /* SpeechSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DC3A6346DAF57A1B730862D /* SpeechSettingsView.swift */; };
 		C7513C7B6FA84E99B73C3BB9 /* UsageSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5838BC281C84B81A13D3756 /* UsageSettingsView.swift */; };
 		81FB9A8AAA5A4BC43503F489 /* Devices.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38BA8B3A5C682F3D8CE6DB3 /* Devices.swift */; };
@@ -94,6 +95,7 @@
 		FE90BB1F1A074F4890000011 /* OfflineCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineCache.swift; sourceTree = "<group>"; };
 		5F1D8AD58210D86433247B3E /* RecentHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentHistory.swift; sourceTree = "<group>"; };
 		C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPrompts.swift; sourceTree = "<group>"; };
+		467853F7DA474CF989C1737D /* QuickPromptTransfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickPromptTransfer.swift; sourceTree = "<group>"; };
 		6DC3A6346DAF57A1B730862D /* SpeechSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechSettingsView.swift; sourceTree = "<group>"; };
 		C5838BC281C84B81A13D3756 /* UsageSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UsageSettingsView.swift; sourceTree = "<group>"; };
 		7D222E24C75738A15EBE73AE /* silence.mp3 */ = {isa = PBXFileReference; lastKnownFileType = audio.mp3; path = silence.mp3; sourceTree = "<group>"; };
@@ -173,6 +175,7 @@
 				126EB657ABFCE66D94DE7E96 /* SSHTransport.swift */,
 				F12DF88B256EA96144964554 /* ReplyReader.swift */,
 				C0903428CDA643ECA740E4E8 /* QuickPrompts.swift */,
+				467853F7DA474CF989C1737D /* QuickPromptTransfer.swift */,
 				6DC3A6346DAF57A1B730862D /* SpeechSettingsView.swift */,
 				C5838BC281C84B81A13D3756 /* UsageSettingsView.swift */,
 			);
@@ -379,6 +382,7 @@
 				35C484C64A73D7D6377A1926 /* SSHTransport.swift in Sources */,
 				592D8EC83E4DF6DD1C08AA38 /* ReplyReader.swift in Sources */,
 				BA733E7587DA4E199E9E1139 /* QuickPrompts.swift in Sources */,
+				B98AB42002624CCF9038999E /* QuickPromptTransfer.swift in Sources */,
 				773506B0A3E8340E9C3D042F /* SpeechSettingsView.swift in Sources */,
 				C7513C7B6FA84E99B73C3BB9 /* UsageSettingsView.swift in Sources */,
 			);

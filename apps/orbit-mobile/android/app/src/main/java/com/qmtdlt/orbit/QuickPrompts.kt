@@ -34,6 +34,9 @@ import kotlinx.serialization.Serializable
 @Serializable data class QuickPrompt(val id: String = uuid(), val title: String, val text: String)
 class QuickPromptStore(private val vault: Vault) {
     private val key = "orbit.quickPrompts"
+    private val backupKey = "$key.backup"
+    var backup by mutableStateOf(vault.load<List<QuickPrompt>>(backupKey))
+        private set
     var items by mutableStateOf(vault.load<List<QuickPrompt>>(key) ?: listOf(
         QuickPrompt(title = "手动测试", text = "修改完成后告诉我改了什么。测试由我手动运行，只有我明确要求时才运行测试。"),
         QuickPrompt(title = "先分析", text = "先分析问题并给出建议，等我确认后再修改代码。"),
@@ -44,8 +47,33 @@ class QuickPromptStore(private val vault: Vault) {
         vault.save(next, key)
         items = next
     }
+    internal fun shareable(): List<SharedPrompt> {
+        val saved = try { vault.read<List<QuickPrompt>>(key) }
+            catch (_: Exception) { fail("无法读取本机快捷提示词，请解锁后重试。") }
+        if (saved != null && saved != items) fail("本机快捷提示词已变化，请重新打开 Orbit。")
+        return items.map { SharedPrompt(it.title, it.text) }.validated()
+    }
+    fun replace(next: List<QuickPrompt>) {
+        if (next.isEmpty()) fail("没有可替换的快捷提示词。")
+        saveWithBackup(next)
+    }
+    fun restoreBackup() = saveWithBackup(backup ?: fail("没有可用的备份。"))
+    private fun saveWithBackup(next: List<QuickPrompt>) {
+        // Check that the existing encrypted data can be read before replacing it.
+        val previous = vault.read<List<QuickPrompt>>(key) ?: items
+        val oldBackup = vault.read<List<QuickPrompt>>(backupKey)
+        vault.save(previous, backupKey)
+        try {
+            save(next)
+        } catch (e: Exception) {
+            if (oldBackup != null) vault.save(oldBackup, backupKey) else vault.delete(backupKey)
+            throw e
+        }
+        backup = previous
+    }
 }
-@Composable fun QuickPromptSettings(store: QuickPromptStore, close: () -> Unit) {
+@Composable fun QuickPromptSettings(devices: DeviceStore, close: () -> Unit) {
+    val store = devices.quickPrompts
     var id by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
@@ -59,6 +87,7 @@ class QuickPromptStore(private val vault: Vault) {
     }
     TopBar("快捷提示词") { LinkText("完成", click = close) }
     Form {
+        QuickPromptSync(devices, id != null || title.isNotEmpty() || text.isNotEmpty())
         if (store.items.isNotEmpty()) Section {
             store.items.forEachIndexed { index, item ->
                 key(item.id) {
@@ -90,7 +119,7 @@ class QuickPromptStore(private val vault: Vault) {
             Field(text, "提示词正文", Modifier.padding(14.dp).heightIn(min = 66.dp), lines = 8) { text = it }
             Separator()
             Row(Modifier.padding(horizontal = 12.dp)) {
-                if (id != null) LinkText("取消编辑") { clearEditor() }
+                if (id != null || title.isNotEmpty() || text.isNotEmpty()) LinkText("取消编辑") { clearEditor() }
                 Spacer(Modifier.weight(1f))
                 LinkText("保存", enabled = title.isNotBlank() && text.isNotBlank()) { save() }
             }

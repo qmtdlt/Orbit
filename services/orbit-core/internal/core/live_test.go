@@ -24,11 +24,15 @@ type previewWriter struct {
 
 func (v *previewWriter) Snapshot() (acp.Live, <-chan struct{}) {
 	v.once.Do(func() { close(v.read) })
+	speed := "off"
+	if v.configured == "fast-mode=on" {
+		speed = "on"
+	}
 	return acp.Live{Epoch: 2, Version: 7, ID: "a", Text: "你好",
 		ActivityVersion: 3, Activity: []acp.Activity{{ID: "read", Status: "completed"}},
 		ThoughtVersion: 4, Thought: "正在分析代码",
 		PlanVersion: 5, Plan: []acp.PlanStep{{Content: "检查路由", Status: "in_progress"}},
-		Options: []acp.Option{{ID: "fast-mode", Choices: []acp.Choice{{Value: "on"}}}}}, nil
+		Options: []acp.Option{{ID: "fast-mode", Current: speed, Choices: []acp.Choice{{Value: "on"}, {Value: "off"}}}}}, nil
 }
 func (v *previewWriter) Configure(id, value string) error {
 	v.configured = id + "=" + value

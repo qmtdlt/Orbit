@@ -129,7 +129,8 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.lockOutbox(r.PathValue("sid"))
+	id := r.PathValue("sid")
+	s.lockOutbox(id)
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()
@@ -154,11 +155,29 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.operating = true
+	restore := v.box.Restore
 	s.writeMu.Unlock()
 	timer := time.AfterFunc(45*time.Second, v.cancel)
-	err := client.Configure(b.ConfigID, b.Value)
+	var err error
+	if len(restore) != 0 {
+		err = s.recoverBeforeConfig(id, v, restore)
+		// A rollback can change the available options.
+		if err == nil {
+			snapshot, _ = client.Snapshot()
+			if _, valid := optionValue(snapshot, b.ConfigID, b.Value); !valid {
+				err = errors.New("option no longer available")
+			}
+		}
+	}
+	if err == nil {
+		_, err = configureChecked(client, b.ConfigID, b.Value)
+	}
 	timer.Stop()
-	s.writeMu.Lock()
+	s.lockOutbox(id)
+	var saveErr error
+	if err == nil && (b.ConfigID == "model" || b.ConfigID == "reasoning_effort" || b.ConfigID == "fast-mode") {
+		saveErr = s.rememberSessionSettings(id, v)
+	}
 	v.operating = false
 	var protocol acp.ProtocolError
 	if errors.As(err, &protocol) {
@@ -169,7 +188,24 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 		problem(w, 502, "电脑未确认设置，请刷新后重试")
 		return
 	}
+	if saveErr != nil {
+		problem(w, 500, "会话设置已调整，但未能保存，请刷新后重试")
+		return
+	}
 	send(w, 200, true)
+}
+
+// An RPC acknowledgement alone does not guarantee the adapter applied the
+// value. Never let a rejected option become a client's new-chat default.
+func configureChecked(client liveWriter, id, value string) (acp.Live, error) {
+	if err := client.Configure(id, value); err != nil {
+		return acp.Live{}, err
+	}
+	snapshot, _ := client.Snapshot()
+	if current, ok := optionValue(snapshot, id, value); !ok || current != value {
+		return snapshot, errors.New("session setting not confirmed")
+	}
+	return snapshot, nil
 }
 
 func optionValue(snapshot acp.Live, id, value string) (string, bool) {

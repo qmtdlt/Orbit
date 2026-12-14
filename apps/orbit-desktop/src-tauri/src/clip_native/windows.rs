@@ -25,6 +25,10 @@ use windows_sys::{
 
 pub(super) struct Watcher;
 
+const BUSY: &str = "系统剪贴板正被占用";
+const READ_FAILED: &str = "无法读取系统剪贴板";
+const FILES_UNAVAILABLE: &str = "无法读取文件列表";
+
 impl Watcher {
     pub(super) fn new() -> Result<Self> {
         Ok(Self)
@@ -84,14 +88,14 @@ impl Clipboard {
                 DestroyWindow(owner);
             }
         }
-        Err("系统剪贴板正被占用".into())
+        Err(BUSY.into())
     }
 
     fn bytes(&self, id: u32) -> Result<Vec<u8>> {
         unsafe {
             let handle = GetClipboardData(id);
             if handle.is_null() {
-                return Err("无法读取系统剪贴板".into());
+                return Err(READ_FAILED.into());
             }
             let size = GlobalSize(handle);
             if size as u64 > MAX_SIZE {
@@ -99,7 +103,7 @@ impl Clipboard {
             }
             let data = GlobalLock(handle);
             if data.is_null() {
-                return Err("无法读取系统剪贴板".into());
+                return Err(READ_FAILED.into());
             }
             let bytes = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
             GlobalUnlock(handle);
@@ -111,7 +115,7 @@ impl Clipboard {
         unsafe {
             let drop = GetClipboardData(CF_HDROP as u32);
             if drop.is_null() {
-                return Err("无法读取文件列表".into());
+                return Err(FILES_UNAVAILABLE.into());
             }
             let count = DragQueryFileW(drop, u32::MAX, ptr::null_mut(), 0);
             if count == 0 || count > 10_000 {
@@ -150,6 +154,25 @@ pub(super) fn own_copy() -> bool {
 }
 
 pub(super) fn read() -> Result<Content> {
+    // A producer or clipboard manager can still own the clipboard when
+    // the monitor sees the new sequence. Retry that sequence only, with
+    // the clipboard closed between attempts. Never retry excluded formats.
+    let sequence = Watcher.sequence();
+    for delay in [60, 150, 350] {
+        match read_once() {
+            Err(e) if matches!(e.as_str(), BUSY | READ_FAILED | FILES_UNAVAILABLE) => {
+                thread::sleep(Duration::from_millis(delay));
+                if Watcher.sequence() != sequence {
+                    return Err(e);
+                }
+            }
+            result => return result,
+        }
+    }
+    read_once()
+}
+
+fn read_once() -> Result<Content> {
     let board = Clipboard::open(false)?;
     if available(format(MARKER)) {
         return Ok(Content::Own);

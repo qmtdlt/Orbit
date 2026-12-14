@@ -197,6 +197,7 @@ private struct SpaceIdentity: Codable {
 }
 
 private struct SpaceRevision: Decodable {
+    let quickPromptRequest: QuickPromptRequest?
     let root: String
     let revision: Int64
     let computerName: WorkspaceName?
@@ -204,6 +205,7 @@ private struct SpaceRevision: Decodable {
 }
 
 private struct SpaceResponse: Decodable {
+    let quickPromptRequest: QuickPromptRequest?
     let pending: Bool?
     let envelope: SignedRoster?
     let ticket: String?
@@ -216,6 +218,7 @@ private struct SpaceResponse: Decodable {
 @MainActor @Observable final class Workspace {
     let transfer = WorkspaceTransfer()
     let clipboard = SharedClipboard()
+    let promptInbox = QuickPromptInbox()
     var routedLink: String?
     var visible = false
     var presentInSheet = false
@@ -251,7 +254,10 @@ private struct SpaceResponse: Decodable {
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: next.secret)
         let pub = key.publicKey.rawRepresentation.base64EncodedString()
         guard r.root == pub || r.clients.contains(where: { $0.key == pub }) else {
-            if r.root == roster?.root, pub == localKey { clipboard.leave() }
+            if r.root == roster?.root, pub == localKey {
+                clipboard.leave()
+                promptInbox.reset()
+            }
             throw OrbitFailure(message: "此客户端已被移除。")
         }
         var installed = next
@@ -264,6 +270,7 @@ private struct SpaceResponse: Decodable {
         localKey = pub
         identity = installed
         roster = r
+        promptInbox.revalidate(in: self)
         clipboard.configure(r, signing: key)
     }
 
@@ -294,6 +301,7 @@ private struct SpaceResponse: Decodable {
         try store.forgetSuspended { _ in true }
         try Vault.delete(Self.vaultKey)
         clipboard.leave()
+        promptInbox.reset()
         identity = nil
         roster = nil
         localKey = ""
@@ -698,6 +706,7 @@ private struct SpaceResponse: Decodable {
             let remote: SpaceRevision = try await device.request("v1/workspace")
             let needsOrderPush = canOrder && (localOrder?.version ?? 0) > (remote.hostOrder?.version ?? 0)
             if remote.root == current.root && remote.revision == current.revision && !needsOrderPush {
+                promptInbox.receive(remote.quickPromptRequest, root: remote.root, via: device, in: self)
                 try receiveName(remote.computerName, for: host, sent: nil, store: store)
                 try receiveOrder(remote.hostOrder, sent: nil, store: store)
                 return
@@ -763,6 +772,9 @@ private struct SpaceResponse: Decodable {
             try store.add(current.record(ticket: ticket), renewedFrom: result.renewedFrom)
         }
         confirmed[host.id] = remote.revision
+        if let device {
+            promptInbox.receive(result.quickPromptRequest, root: remote.root, via: device, in: self)
+        }
         try receiveName(result.computerName, for: current, sent: sentName, store: store)
         try receiveOrder(result.hostOrder, sent: sentOrder, store: store)
         applyOrder(to: store)

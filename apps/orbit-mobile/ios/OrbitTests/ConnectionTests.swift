@@ -3,6 +3,53 @@ import XCTest
 @testable import Orbit
 
 final class ConnectionTests: XCTestCase {
+    func testClipboardDiscoveryHandlesRenamedInstances() {
+        let base = "oc-0123456789abcdef"
+        XCTAssertEqual(ClipPeer.instanceBase(base.uppercased()), base)
+        XCTAssertEqual(ClipPeer.instanceBase(base + " (2)"), base)
+        XCTAssertEqual(ClipPeer.instanceBase(base + "-3"), base)
+        XCTAssertNil(ClipPeer.instanceBase(base + "-extra"))
+        XCTAssertNil(ClipPeer.instanceBase("oc-0123"))
+    }
+
+    func testOnlyRecentAppleCopiesCanSuppressPasteboardChanges() {
+        let copy = ClipItem(id: UUID().uuidString.lowercased(), at: 10_000, source: "peer",
+                            kind: .text, name: "", size: 1)
+        XCTAssertFalse(copy.mayMirrorPasteboard(from: .windows, now: 10_100))
+        XCTAssertFalse(copy.mayMirrorPasteboard(from: .android, now: 10_100))
+        XCTAssertFalse(copy.mayMirrorPasteboard(from: .androidTablet, now: 10_100))
+        XCTAssertFalse(copy.mayMirrorPasteboard(from: .linux, now: 10_100))
+        XCTAssertFalse(copy.mayMirrorPasteboard(from: nil, now: 10_100))
+        XCTAssertTrue(copy.mayMirrorPasteboard(from: .mac, now: 10_100))
+        XCTAssertTrue(copy.mayMirrorPasteboard(from: .iphone, now: 10_100))
+        XCTAssertFalse(copy.mayMirrorPasteboard(from: .ipad, now: 15_000))
+        let replay = ClipItem(id: copy.id, at: 10_200, source: "peer", kind: .text, name: "", size: 1)
+        XCTAssertFalse(replay.newer(than: copy))
+    }
+
+    func testClipboardMigratesLinkedPolicyOnlyOnce() throws {
+        let host = try JSONDecoder().decode(SpaceHost.self, from: Data(
+            #"{"id":"mac","origin":"https://mac.example","policy":"automatic","removed":false}"#.utf8
+        ))
+        let roster = SpaceRoster(root: "root", revision: 1, hosts: [host], clients: [])
+        var record = PairedHost(credentials: Credentials(origin: host.origin, ticket: "test"),
+                                policy: .tailscaleOnly, workspaceHost: host.id)
+        let legacy = try JSONDecoder().decode(SavedClipPeer.self, from: Data(
+            #"{"policy":"automatic","address":"100.64.0.12","hostID":"mac"}"#.utf8
+        ))
+        let migrated = legacy.independentPolicy(in: roster, records: [record])
+        XCTAssertEqual(migrated, ClipPeer(policy: .tailscaleOnly, address: "100.64.0.12"))
+
+        let saved = try JSONDecoder().decode(SavedClipPeer.self, from: JSONEncoder().encode(migrated))
+        XCTAssertNil(saved.hostID)
+        record.policy = .lanOnly
+        XCTAssertEqual(saved.independentPolicy(in: roster, records: [record]), migrated)
+        let paused = legacy.independentPolicy(in: roster, records: [])
+        XCTAssertEqual(paused.needsConfirmation, true)
+        XCTAssertEqual(paused.address, "100.64.0.12")
+        XCTAssertEqual(ClipPeer().policy, .automatic)
+    }
+
     func testDeviceCardMovesRespectInsertionAndDropPositions() {
         let mac = UUID(), linux = UUID(), win = UUID()
         let ids = [mac, linux, win]

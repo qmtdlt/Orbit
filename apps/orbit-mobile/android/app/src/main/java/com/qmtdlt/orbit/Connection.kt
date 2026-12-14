@@ -49,28 +49,37 @@ import kotlinx.serialization.json.JsonObject
     private fun Int?.orDefault(value: Int) = this ?: value
 }
 
-class SessionPreferences(core: Connection, agent: ProjectAgent) {
+class SessionPreferences(core: Connection, private val agent: ProjectAgent) {
     private val prefix = if (agent == ProjectAgent.antigravity) "orbit.last.agy." else "orbit.last."
     private val modeKey = prefix + "mode." + core.record.approvalKey
-    private val prefs = core.store.defaults
-    fun remember(key: String, value: String) {
-        val name = when (key) {
-            "model", "reasoning_effort" -> prefix + key
-            "mode" -> modeKey
-            else -> return
+    private val store = core.store
+    private val prefs = store.defaults
+
+    // A previous conversation's config response can arrive after the user has selected another combination.
+    fun pendingChoice(values: Map<String, String>): () -> Unit {
+        val token = Any()
+        store.latestChoice[agent] = token
+        return {
+            if (store.latestChoice[agent] === token) {
+                val editor = prefs.edit()
+                newSessionKeys.forEach { editor.putString(prefix + it, values[it]) }
+                editor.apply()
+                store.latestChoice.remove(agent)
+            }
         }
-        prefs.edit().putString(name, value).apply()
     }
+    fun rememberApproval(value: String) { prefs.edit().putString(modeKey, value).apply() }
     fun discardApproval() { prefs.edit().remove(modeKey).apply() }
-    val creationFields get() = listOf("model", "reasoning_effort").mapNotNull { k ->
+    val creationFields get() = newSessionKeys.mapNotNull { k ->
         prefs.getString(prefix + k, null)?.let { k to it }
     }.toMap()
-    val selections get() = creationFields + (prefs.getString(modeKey, null)?.let { mapOf("mode" to it) } ?: emptyMap())
+    val approval get() = prefs.getString(modeKey, null)?.let { mapOf("mode" to it) }.orEmpty()
 }
 
 class DeviceStore(val app: Application) : AndroidViewModel(app) {
     val scope get() = viewModelScope
     val defaults = app.getSharedPreferences("orbit", Context.MODE_PRIVATE)
+    internal val latestChoice = mutableMapOf<ProjectAgent, Any>()
     var sendMode by mutableStateOf(ChatSendMode.entries.find { it.value == defaults.getString(ChatSendMode.preferenceKey, null) } ?: ChatSendMode.immediate)
     var autoRead by mutableStateOf(defaults.getBoolean("orbit.autoRead", false))
 
@@ -81,6 +90,7 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
     internal val clipboard = SharedClipboard(this)
     val notifications = CompletionNotifications(this)
     val quickPrompts = QuickPromptStore(vault)
+    internal val quickPromptTransfer = QuickPromptTransfer(this)
     var devices by mutableStateOf<List<Connection>>(emptyList())
         private set
     private var suspended = emptyList<PairedHost>()
@@ -318,6 +328,7 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
         nextTurnSettings.clear()
     }
     fun detach() {
+        store.quickPromptTransfer.forget(this)
         chatImages.invalidate()
         libraryRequest?.cancel()
         hostRequest?.cancel()
@@ -381,7 +392,7 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
         return info
     }
     fun newSessionFields(id: String = uuid(), agent: ProjectAgent = ProjectAgent.codex) =
-        (if (hostInfo["sessionDefaults"] == "1") SessionPreferences(this, agent).creationFields else emptyMap()) + ("requestId" to id)
+        SessionPreferences(this, agent).creationFields + ("requestId" to id)
 
     fun registerPush(showDetails: Boolean) = store.notifications.register(this, showDetails)
     fun unregisterPushAfterRemoval() = store.notifications.unregister(this)
@@ -414,7 +425,8 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
     suspend fun fetch(path: String, body: JsonObject? = null, audio: ByteArray? = null): OrbitHTTP.Reply {
         val read = if (audio == null) OrbitHTTP.readTimeout(path, body) else null
         val channel = HostSessions.Channel.forPath(path)
-        var timeout = read ?: if (path in listOf("v1/workspace", "v1/workspace/invite", "v1/access", "v1/access/policy")) 10000L else 105000L
+        var timeout = read ?: if (path in listOf("v1/workspace", "v1/workspace/invite", "v1/workspace/quick-prompts",
+                "v1/access", "v1/access/policy")) 10000L else 105000L
         var retry = false
         var reselected = false
         while (true) {

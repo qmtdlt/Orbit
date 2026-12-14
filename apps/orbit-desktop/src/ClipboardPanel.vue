@@ -1,16 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { IconFile, IconPhoto, IconTypography, IconChevronRight, IconFolder } from '@tabler/icons-vue'
+import {
+  IconAlertTriangle,
+  IconChevronLeft,
+  IconChevronRight,
+  IconClipboard,
+  IconCopy,
+  IconDownload,
+  IconFile,
+  IconFolder,
+  IconPhoto,
+  IconSettings,
+  IconTrash,
+  IconTypography,
+} from '@tabler/icons-vue'
 import Modal from './Modal.vue'
-import DeviceIcon from './DeviceIcon.vue'
-import { clientKind } from './deviceKind'
-import { hosts, notify, policies } from './workspace'
+import ClipboardSettings from './ClipboardSettings.vue'
+import { notify } from './workspace'
 import { localKey, roster } from './space'
-import { fingerprint } from './roster'
 import {
   sharing,
-  updateSharing,
   clipMembers,
   clipItem,
   remoteItem,
@@ -30,240 +40,511 @@ import {
   cancelClip,
   progress,
   publishFile,
-  allowedAddress,
 } from './clipboard'
 
-defineProps<{ insert?: boolean; blocked?: string }>()
+defineProps<{ insert?: boolean; blocked?: string; fromSettings?: boolean }>()
 const emit = defineEmits<{ close: []; insert: [] }>()
-const draft = ref(structuredClone(sharing.value))
-const error = ref('')
-const saving = ref(false)
+
+const view = ref<'main' | 'settings'>('main')
 const online = computed(() => Object.keys(clipStatus.value.links).length)
-const selecting = computed(() => Object.keys(draft.value.peers).length)
-const editing = ref(!sharing.value.enabled)
-watch([clipReady, localKey], () => {
-  draft.value = structuredClone(sharing.value)
-  editing.value = !sharing.value.enabled
+const peerCount = computed(() => Object.keys(sharing.value.peers).length)
+const hasPaused = computed(() => Object.keys(sharing.value.paused ?? {}).length > 0)
+const progressPercent = computed(() => {
+  const total = clipItem.value?.size || 0
+  if (!total) return 0
+  return Math.min(100, Math.round((progress.value / total) * 100))
 })
-watch([() => remoteItem.value?.id, clipProblem], () => void previewLatest(), { immediate: true })
-function toggle(key: string) {
-  if (draft.value.peers[key]) delete draft.value.peers[key]
-  else draft.value.peers[key] = { address: '', policy: 'automatic' }
-}
-async function commit() {
-  const peers: typeof draft.value.peers = Object.fromEntries(
-    Object.entries(draft.value.peers).map(([key, p]) => [key, { ...p }]),
-  )
-  for (const key of Object.keys(peers)) {
-    const peer = peers[key]
-    if (!draft.value.enabled || !clipMembers.value.some((m) => m.key === key)) {
-      delete peers[key]
-      continue
-    }
-    peer.address = peer.address.trim()
-    if (peer.address && !allowedAddress(peer.address)) {
-      error.value = '请输入局域网或 Tailscale 的 IPv4 地址'
-      return
-    }
-    if (peer.host && !hosts.value.some((h) => h.id === peer.host && !h.revoked)) {
-      error.value = '关联电脑已不可用，请重新选择通讯方式'
-      return
-    }
-  }
-  saving.value = true
-  try {
-    error.value = ''
-    await updateSharing({ enabled: draft.value.enabled, peers })
-    draft.value = structuredClone(sharing.value)
-    editing.value = !draft.value.enabled
-  } catch (e) {
-    error.value = String(e)
-  } finally {
-    saving.value = false
-  }
-}
+const cardTitle = computed(() => {
+  const item = clipItem.value
+  if (!item) return ''
+  if (item.kind === 'text') return remoteItem.value ? `来自 ${sourceName.value} 的文字` : '本机文字'
+  return itemTitle(item)
+})
+
+watch([clipReady, localKey], () => {
+  view.value = 'main'
+})
+watch([() => remoteItem.value?.id, () => remoteItem.value?.session], () => void previewLatest(), { immediate: true })
+
 function clearClip() {
   void invoke('clip_clear').catch(notify)
 }
 </script>
+
 <template>
-  <Modal title="共享剪贴板" :badge="sharing.enabled ? online + ' 台在线' : undefined" @close="emit('close')">
+  <Modal
+    :title="view === 'settings' ? '共享设备' : '共享剪贴板'"
+    :badge="view === 'main' && sharing.enabled ? (online > 0 ? online + ' 台在线' : '等待连接') : undefined"
+    @close="emit('close')"
+  >
+    <template #tools>
+      <button
+        v-if="view === 'settings'"
+        type="button"
+        class="clip-head-btn"
+        @click="view = 'main'"
+      >
+        <IconChevronLeft />返回
+      </button>
+      <button
+        v-else-if="!fromSettings && roster && clipMembers.length && sharing.enabled"
+        type="button"
+        class="clip-head-btn"
+        title="管理共享设备"
+        @click="view = 'settings'"
+      >
+        <IconSettings />设备
+      </button>
+    </template>
+
     <div class="clip-panel">
-      <p v-if="!roster">请在「设置 → 设备与授权」加入工作空间，再选择共享设备。</p>
-      <p v-else-if="!clipMembers.length">请先在「设备与授权」邀请其他客户端。</p>
+      <ClipboardSettings v-if="view === 'settings' || !roster || !clipMembers.length" />
+
+      <div v-else-if="!sharing.enabled" class="clip-onboard">
+        <div class="clip-onboard-icon"><IconClipboard /></div>
+        <strong>跨设备直连共享剪贴板</strong>
+        <p>在工作空间的已选设备之间，通过局域网或 Tailscale 直接传输最新复制的文字、图片与文件。</p>
+        <div v-if="hasPaused" class="clip-notice warn" role="status">
+          <IconAlertTriangle />部分设备的共享已暂停，请确认连接方式后恢复。
+        </div>
+        <button type="button" class="primary clip-onboard-btn" @click="view = 'settings'">
+          {{ hasPaused ? '确认连接方式' : '选择共享设备' }}
+        </button>
+      </div>
+
       <template v-else>
-        <div v-if="clipError || error" class="alert" role="alert">{{ clipError || error }}</div>
-        <template v-if="sharing.enabled">
-          <div v-if="clipItem" class="clip-current">
-            <div class="row">
-              <img v-if="remoteItem?.kind === 'image' && clipPreview" :src="clipPreview" alt="图片预览" />
-              <IconPhoto v-else-if="clipItem.kind === 'image'" />
-              <IconFile v-else-if="clipItem.kind === 'file'" />
-              <IconTypography v-else />
-              <div class="grow">
-                <strong>{{ itemTitle(clipItem) }}</strong>
-                <small>{{ sourceName }} · {{ sizeText(clipItem.size) }}</small>
+        <div v-if="clipError" class="alert" role="alert">{{ clipError }}</div>
+
+        <div class="clip-card">
+          <template v-if="clipItem">
+            <div class="row clip-card-head">
+              <img
+                v-if="remoteItem?.kind === 'image' && clipPreview"
+                :src="clipPreview"
+                class="clip-thumb"
+                alt="图片预览"
+              />
+              <div v-else class="clip-kind-badge">
+                <IconPhoto v-if="clipItem.kind === 'image'" />
+                <IconFile v-else-if="clipItem.kind === 'file'" />
+                <IconTypography v-else />
               </div>
-              <button v-if="!clipBusy" @click="clearClip">清空</button>
+              <div class="grow clip-card-meta">
+                <strong class="cut" :title="itemTitle(clipItem)">{{ cardTitle }}</strong>
+                <small class="cut">{{ sourceName }} · {{ sizeText(clipItem.size) }}</small>
+              </div>
+              <button
+                v-if="!clipBusy"
+                type="button"
+                class="icon clip-clear-btn"
+                title="清空共享剪贴板"
+                aria-label="清空共享剪贴板"
+                @click="clearClip"
+              >
+                <IconTrash />
+              </button>
             </div>
-            <p v-if="remoteItem?.kind === 'text' && clipPreview" class="clip-text">{{ clipPreview }}</p>
-            <p v-if="clipBusy" class="row" role="status">
-              已接收 {{ sizeText(progress) }} <button @click="cancelClip">取消</button>
-            </p>
-            <p v-else-if="clipProblem || clipStatus.notice" role="alert">
-              {{ clipProblem || clipStatus.notice }}
-            </p>
+
+            <div v-if="remoteItem?.kind === 'text' && clipPreview" class="clip-preview-box">
+              {{ clipPreview }}
+            </div>
+
+            <div v-if="clipBusy" class="clip-transfer" role="status">
+              <div class="clip-progress-track">
+                <div class="clip-progress-fill" :style="{ width: progressPercent + '%' }"></div>
+              </div>
+              <div class="row clip-transfer-meta">
+                <small class="grow">已接收 {{ sizeText(progress) }} / {{ sizeText(clipItem.size) }}</small>
+                <button type="button" class="clip-sec-btn compact" @click="cancelClip">取消</button>
+              </div>
+            </div>
+
+            <div v-else-if="clipProblem || (!remoteItem && clipStatus.notice)" class="clip-notice warn" role="alert">
+              <IconAlertTriangle /><span>{{ clipProblem || clipStatus.notice }}</span>
+            </div>
+
             <template v-else-if="remoteItem">
-              <p v-if="previewError">{{ previewError }}</p>
-              <p v-if="insert && blocked">{{ blocked }}，仍可另存到本机。</p>
-              <div class="row clip-actions">
+              <div v-if="clipStatus.notice" class="clip-notice warn" role="alert">{{ clipStatus.notice }}</div>
+              <div v-if="previewError" class="clip-notice">{{ previewError }}</div>
+              <div v-if="insert && blocked" class="clip-notice">{{ blocked }}，仍可另存到本机。</div>
+              <div class="row clip-card-actions">
                 <button
                   v-if="remoteItem.kind === 'text' && remoteItem.size <= 20 << 20"
+                  type="button"
+                  class="clip-sec-btn"
                   @click="saveLatest('copy')"
                 >
-                  复制到本机
+                  <IconCopy />复制到本机
                 </button>
-                <button v-if="remoteItem.size <= limit" @click="saveLatest()">另存为…</button>
-                <button v-if="insert" class="primary" :disabled="!!blocked" @click="emit('insert')">
+                <button
+                  v-if="remoteItem.size <= limit"
+                  type="button"
+                  class="clip-sec-btn"
+                  @click="saveLatest()"
+                >
+                  <IconDownload />另存为…
+                </button>
+                <span class="grow"></span>
+                <button
+                  v-if="insert"
+                  type="button"
+                  class="primary clip-insert-btn"
+                  :disabled="!!blocked"
+                  @click="emit('insert')"
+                >
                   {{ remoteItem.kind === 'text' ? '插入文字' : '添加到对话' }}
                 </button>
               </div>
             </template>
-            <p v-else>其他已授权设备可以从本机取用这条内容。</p>
-          </div>
-          <p v-else>{{ clipStatus.notice || '暂无共享内容。在已开启共享的设备上复制文字、图片或文件。' }}</p>
-          <div class="row clip-buttons">
-            <button :disabled="clipBusy" @click="invoke('clip_publish_current').catch(notify)">
-              共享本机剪贴板
-            </button>
-            <button :disabled="clipBusy" @click="publishFile"><IconFolder />选择文件共享</button>
-            <span class="grow"></span>
-            <button :aria-expanded="editing" @click="editing = !editing">
-              共享设备<IconChevronRight :class="{ rotated: editing }" />
-            </button>
-          </div>
-        </template>
-        <fieldset v-if="editing || !sharing.enabled" :disabled="!clipReady || saving">
-          <label class="row clip-allow">
-            <input type="checkbox" v-model="draft.enabled" /> 开启共享剪贴板
-          </label>
-          <p>
-            双方都要选中对方。开启后会检测本机的新复制，所选设备能预览并取用最新内容，包括未标记的密码。请只选可信设备。
-          </p>
-          <template v-if="draft.enabled">
-            <div v-for="m in clipMembers" :key="m.key" class="clip-member">
-              <label class="row clip-allow">
-                <input type="checkbox" :checked="!!draft.peers[m.key]" @change="toggle(m.key)" />
-                <DeviceIcon :kind="clientKind(m.deviceKind, m.name)" :manager="m.key === roster.root" />
-                <span class="grow"
-                  >{{ m.name }}<small>{{ fingerprint(m.key) }}</small></span
-                >
-                <small>{{ clipStatus.links[m.key] || (sharing.peers[m.key] ? '未连接' : '') }}</small>
-              </label>
-              <div v-if="draft.peers[m.key]" class="clip-route">
-                <select v-model="draft.peers[m.key].host" aria-label="关联电脑">
-                  <option :value="undefined">单独选择通讯方式</option>
-                  <option v-for="h in hosts.filter((x) => !x.revoked)" :key="h.id" :value="h.id">
-                    沿用 {{ h.name }} · {{ policies[h.policy] }}
-                  </option>
-                </select>
-                <select
-                  v-if="!draft.peers[m.key].host"
-                  v-model="draft.peers[m.key].policy"
-                  aria-label="通讯方式"
-                >
-                  <option v-for="(title, key) in policies" :key="key" :value="key">{{ title }}</option>
-                </select>
-                <input
-                  v-model="draft.peers[m.key].address"
-                  placeholder="自动发现，或填写对方 IPv4"
-                  aria-label="对方客户端地址"
-                  maxlength="15"
-                />
-              </div>
-            </div>
-            <p>
-              同一局域网自动发现。跨网络需开启 Tailscale，并在任意一端填写对方的 Tailscale IPv4。单次最多 1
-              GiB。
+
+            <p v-else class="clip-local-hint">
+              {{ online ? '已连接的设备可以预览或取用。' : '等待共享设备连接，请确认双方已互选并打开 Orbit。' }}
             </p>
           </template>
-          <div class="row clip-actions">
-            <button class="primary" :disabled="draft.enabled && !selecting" @click="commit">保存</button>
+
+          <div v-else class="clip-empty-inner">
+            <IconClipboard />
+            <strong>暂无共享内容</strong>
+            <small>{{ clipStatus.notice || '在已选设备上复制文字、图片或文件后会自动显示' }}</small>
           </div>
-        </fieldset>
+        </div>
+
+        <div class="clip-publish-grid">
+          <button
+            type="button"
+            class="clip-sec-btn clip-publish-btn"
+            :disabled="clipBusy"
+            @click="invoke('clip_publish_current').catch(notify)"
+          >
+            <IconClipboard />共享本机剪贴板
+          </button>
+          <button type="button" class="clip-sec-btn clip-publish-btn" :disabled="clipBusy" @click="publishFile">
+            <IconFolder />选择文件共享
+          </button>
+        </div>
+
+        <button v-if="!fromSettings" type="button" class="row clip-devices-bar" @click="view = 'settings'">
+          <i class="clip-bar-dot" :class="{ online: online > 0 }"></i>
+          <span class="grow cut">
+            已选 {{ peerCount }} 台共享设备 · {{ online > 0 ? online + ' 台在线' : '等待连接' }}
+          </span>
+          <small>管理</small>
+          <IconChevronRight />
+        </button>
       </template>
     </div>
   </Modal>
 </template>
+
 <style scoped>
+.clip-head-btn {
+  height: 28px;
+  min-height: 28px !important;
+  padding: 0 9px !important;
+  gap: 4px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--second);
+  background: var(--side);
+  border: 1px solid var(--line);
+}
+.clip-head-btn:hover {
+  color: var(--text);
+  background: var(--hover) !important;
+}
+.clip-head-btn svg {
+  width: 14px;
+  height: 14px;
+}
 .clip-panel {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-  padding: 1px 4px 4px;
+  padding: 2px 2px 4px;
   overflow-wrap: anywhere;
 }
-.clip-panel fieldset {
-  padding: 0;
-  border: none;
-  min-width: 0;
-}
-.clip-panel small {
-  display: block;
-  color: var(--dim);
-  font-size: 12px;
-}
-.clip-panel .clip-current {
-  padding: 14px;
-  background: var(--side);
-  border-radius: 15px;
-}
-.clip-current img {
-  width: 64px;
-  height: 58px;
-  object-fit: contain;
-  border-radius: 8px;
-}
-.clip-panel p {
-  margin: 7px 0;
-  color: var(--second);
-  padding: 0;
-}
-.clip-panel .clip-text {
-  white-space: pre-wrap;
-  max-height: 10em;
-  overflow: auto;
-  color: var(--text);
-}
-.clip-panel .clip-allow {
+.clip-onboard {
   display: flex;
+  flex-direction: column;
   align-items: center;
+  text-align: center;
   gap: 10px;
-  color: var(--text);
-  font-size: 14px;
-  cursor: pointer;
+  padding: 26px 20px;
+  border-radius: 14px;
+  background: var(--side);
+  border: 1px solid var(--line);
 }
-.clip-allow input {
+.clip-onboard-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: var(--on);
+  color: var(--on-text);
+}
+.clip-onboard-icon svg {
+  width: 23px;
+  height: 23px;
+}
+.clip-onboard strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.clip-onboard p {
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--dim);
+  max-width: 340px;
+}
+.clip-onboard-btn {
+  margin-top: 4px;
+  border-radius: 10px;
+  padding: 0 16px;
+  height: 36px;
+  min-height: 36px;
+  font-size: 13.5px;
+}
+.clip-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--side);
+  border: 1px solid var(--line);
+}
+.clip-card-head {
+  gap: 11px;
+}
+.clip-thumb {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.clip-kind-badge {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--on);
+  color: var(--on-text);
+}
+.clip-kind-badge svg {
+  width: 20px;
+  height: 20px;
+}
+.clip-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.clip-card-meta strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+.clip-card-meta small {
+  font-size: 12px;
+  color: var(--dim);
+}
+.clip-clear-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--dim);
+}
+.clip-clear-btn svg {
   width: 16px;
   height: 16px;
-  margin: 0;
-  accent-color: var(--purple);
 }
-.clip-member {
+.clip-clear-btn:hover {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.clip-preview-box {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  max-height: 8.5em;
+  overflow-y: auto;
+  user-select: text;
+}
+.clip-transfer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.clip-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.clip-progress-fill {
+  height: 100%;
+  background: var(--purple);
+  border-radius: inherit;
+  transition: width 0.15s;
+}
+.clip-transfer-meta {
+  gap: 8px;
+}
+.clip-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dim);
+  padding: 2px 0;
+}
+.clip-notice.warn {
+  color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 10%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--orange) 26%, transparent);
+  border-radius: 9px;
+  padding: 7px 10px;
+}
+.clip-notice svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  flex: none;
+}
+.clip-card-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
 }
-.clip-buttons {
-  flex-wrap: wrap;
-  gap: 4px;
+.clip-sec-btn {
+  height: 32px;
+  min-height: 32px !important;
+  padding: 0 11px !important;
+  gap: 6px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--stroke);
+  box-shadow: 0 1px 2px #00000008;
 }
-.clip-route {
-  margin: 0 0 12px 26px;
+.clip-sec-btn:enabled:hover {
+  background: var(--hover) !important;
+  border-color: var(--dim);
 }
-.clip-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-top: 10px;
+.clip-sec-btn.compact {
+  height: 26px;
+  min-height: 26px !important;
+  padding: 0 9px !important;
+  font-size: 12px;
 }
-.rotated {
-  transform: rotate(90deg);
+.clip-sec-btn svg {
+  width: 15px;
+  height: 15px;
+  color: var(--second);
+}
+.clip-insert-btn {
+  height: 32px;
+  min-height: 32px !important;
+  padding: 0 13px !important;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+.clip-local-hint {
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+.clip-empty-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding: 16px 8px;
+}
+.clip-empty-inner svg {
+  width: 24px;
+  height: 24px;
+  color: var(--dim);
+  opacity: 0.7;
+  margin-bottom: 2px;
+}
+.clip-empty-inner strong {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--second);
+}
+.clip-empty-inner small {
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.5;
+}
+.clip-publish-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.clip-publish-btn {
+  height: 38px;
+  min-height: 38px !important;
+  width: 100%;
+  justify-content: center;
+  font-size: 13px;
+  background: var(--side);
+}
+.clip-devices-bar {
+  width: 100%;
+  min-height: 40px !important;
+  padding: 8px 12px !important;
+  border-radius: 11px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--second);
+  text-align: left;
+}
+.clip-devices-bar:hover {
+  background: var(--hover) !important;
+  color: var(--text);
+}
+.clip-devices-bar svg {
+  width: 15px;
+  height: 15px;
+  color: var(--dim);
+}
+.clip-bar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dim);
+  opacity: 0.6;
+}
+.clip-bar-dot.online {
+  background: var(--green);
+  opacity: 1;
 }
 </style>

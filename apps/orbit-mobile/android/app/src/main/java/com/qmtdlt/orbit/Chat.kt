@@ -10,7 +10,7 @@ import kotlinx.serialization.json.*
 
 /** A Chat lives as long as its route. Switching tabs cancels reads only.
  * Commands are owned by the device store so a close can wait for their lease. */
-class Chat(val core: Connection, val sessionID: String, created: Boolean = false) {
+class Chat(val core: Connection, val sessionID: String, createdWith: Map<String, String>? = null) {
     val base = "v1/sessions/$sessionID/"
     val layouts = AnswerLayouts()
     private val storage = core.unconfirmed
@@ -56,7 +56,8 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     private var writeGeneration = 0
     private var writeTask: Job? = null
     private var creation: Deferred<Conversation>? = null
-    private var needsCreatedLease = created
+    private var needsCreatedLease = createdWith != null
+    private val initialSettings = InitialSessionSettings(createdWith)
     private var closed by mutableStateOf(false)
     var openingWriter by mutableStateOf(false)
     var pending by mutableStateOf<Pending?>(null)
@@ -91,16 +92,33 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     }
     suspend fun selectSetting(id: String, value: String) {
         val lease = writer.lease ?: return
-        if (!canSelectSettings || live?.options?.find { it.id == id }?.options?.none { it.value == value } != false) return
+        val options = composerOptions
+        val option = options.find { it.id == id } ?: return
+        if (!canSelectSettings || option.currentValue == value || option.options.none { it.value == value }) return
         val intent = draftIntent
         if (intent != null) {
             val changed = intent.settings + (id to value)
             draftIntent = intent.copy(settings = writer.settingsForNextPrompt(changed, live?.options.orEmpty()) ?: changed)
-        } else if (writer.state == "ready" && live?.running != true) {
-            perform("config", fields("configId" to id, "value" to value))
+            return
+        }
+        val selection = options.newSessionSelection(id, value)
+        val rememberChoice = selection?.let(preferences::pendingChoice)
+        if (writer.state == "ready" && live?.running != true) {
+            perform("config", fields("configId" to id, "value" to value)) {
+                rememberChoice?.invoke()
+                if (writer.lease != lease) return@perform
+                live = live?.let { snapshot -> snapshot.copy(options = snapshot.options.map {
+                    if (it.id == id) it.copy(currentValue = value) else it
+                }) }
+                if (id == "model" && selection != null) {
+                    restoreSettings = SessionRestore(selection, mutableSetOf("model"))
+                    settingsGeneration++
+                }
+            }
         } else {
-            core.nextTurnSettings[sessionID] = lease to (nextSettings + (id to value))
-            restoreSettings = SessionRestore(includePreferences = restoreSettings?.includePreferences ?: false)
+            rememberChoice?.invoke()
+            core.nextTurnSettings[sessionID] = lease to (nextSettings + (selection ?: mapOf(id to value)))
+            restoreSettings = SessionRestore(restoreSettings?.initial.orEmpty())
         }
     }
     val restoringSettings get() = configuring || (restoreSettings != null && (core.modern || core.hostInfo.isEmpty()) &&
@@ -319,12 +337,12 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         val restore = restoreSettings ?: return false
         if (writer.lease != lease || writer.state != "ready" || event.running || permissions.isNotEmpty() || configuring) return false
         val selected = nextSettings
-        val saved = if (restore.includePreferences) preferences.selections + selected else selected
+        val saved = restore.initial + selected
         val change = restore.next(saved, event.options)
         if (change == null) {
             restoreSettings = null
             val missing = restore.missing(saved, event.options)
-            selected.forEach { (id, value) -> if (id !in missing) preferences.remember(id, value) }
+            if ("mode" !in missing) selected["mode"]?.let(preferences::rememberApproval)
             core.nextTurnSettings.remove(sessionID)
             if (missing.isNotEmpty()) {
                 val names = missing.mapNotNull { Option.labels[it] }.joinToString("、")
@@ -411,8 +429,10 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         writer.outbox.filter { next.receipts?.get(it.id) != null }.forEach { queueCache.remove(it.id) }
         if (writer.lease != next.lease) {
             if (core.nextTurnSettings[sessionID]?.first != next.lease) core.nextTurnSettings.remove(sessionID)
-            val hasSettings = preferences.selections.isNotEmpty() || core.nextTurnSettings[sessionID] != null
-            restoreSettings = if (next.lease != null && hasSettings) SessionRestore() else null
+            restoreSettings = next.lease?.let {
+                val initial = initialSettings.take(preferences.approval)
+                if (initial.isNotEmpty() || core.nextTurnSettings[sessionID] != null) SessionRestore(initial) else null
+            }
             queueCache.evictAll()
             live = null
             streamError = null
@@ -478,7 +498,8 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     suspend fun createSession(projectID: String, values: Map<String, String>): Conversation {
         if (closed) throw CancellationException()
         creation?.let { return it.await() }
-        val task = core.scope.async { core.request<Conversation>("v1/projects/$projectID/sessions", values.wire().jsonObject) }
+        val payload = creationPayload(values, core.hostInfo)
+        val task = core.scope.async { core.request<Conversation>("v1/projects/$projectID/sessions", payload.wire().jsonObject) }
         creation = task
         try { return task.await() }
         catch (e: Exception) { if (task.isCancelled) creation = null; throw e }
@@ -487,7 +508,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         if (closed) return
         closed = true
         creation?.let { task ->
-            core.scope.launch { runCatching { task.await() }.getOrNull()?.let { Chat(core, it.id, true).close() } }
+            core.scope.launch { runCatching { task.await() }.getOrNull()?.let { Chat(core, it.id, emptyMap()).close() } }
         }
         if ((writer.lease == null && !sending && !otherAction && !needsCreatedLease) || sessionID in core.closingChats) return
         val task = core.scope.launch(start = CoroutineStart.LAZY) {
@@ -771,7 +792,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
             if (e !is CancellationException) reportWriteError(e)
         } finally { sending = false }
     }
-    suspend fun perform(path: String, body: JsonObject = fields()) {
+    suspend fun perform(path: String, body: JsonObject = fields(), configured: (() -> Unit)? = null) {
         val lease = writer.lease ?: return
         if (!core.isPaired || action) return
         if (path == "stop") {
@@ -787,11 +808,8 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                 val key = body.getValue("configId").jsonPrimitive.content
                 val value = body.getValue("value").jsonPrimitive.content
                 if (!accepted) fail("电脑未确认设置，请重试。")
-                preferences.remember(key, value)
-                if (key == "model" && writer.lease == lease) {
-                    restoreSettings = SessionRestore(mutableSetOf("model"))
-                    settingsGeneration++
-                }
+                if (key == "mode") preferences.rememberApproval(value)
+                configured?.invoke()
             }
             notice = null
         } catch (e: Exception) {

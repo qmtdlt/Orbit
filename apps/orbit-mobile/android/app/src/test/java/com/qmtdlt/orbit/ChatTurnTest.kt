@@ -39,6 +39,36 @@ class ChatTurnTest {
         assertEquals(listOf("mode"), restore.missing(settings, updated))
     }
 
+    @Test fun onlyChangedConversationChoicesBecomeNewSessionDefaults() {
+        val options = listOf(Option("model", "B"), Option("reasoning_effort", "low"),
+            Option("fast-mode", "off"), Option("mode", "read-only"))
+        assertNull(options.newSessionSelection("model", "B"))
+        assertNull(options.newSessionSelection("mode", "agent"))
+        assertEquals(mapOf("model" to "B", "reasoning_effort" to "low", "fast-mode" to "on"),
+            options.newSessionSelection("fast-mode", "on"))
+        assertEquals(mapOf("model" to "B", "reasoning_effort" to "high"),
+            options.take(2).newSessionSelection("reasoning_effort", "high"))
+        assertEquals("low", options[1].currentValue)
+    }
+
+    @Test fun sessionCreationSendsOnlyDefaultsSupportedByThisCore() {
+        val request = mapOf("requestId" to "new", "model" to "A", "reasoning_effort" to "high", "fast-mode" to "on")
+        val capabilities = mapOf("sessionDefaults" to "1", "sessionFastMode" to "1")
+        assertEquals(request, creationPayload(request + ("mode" to "agent"), capabilities))
+        assertEquals(request - "fast-mode", creationPayload(request, capabilities - "sessionFastMode"))
+        assertEquals(mapOf("requestId" to "new"), creationPayload(request, emptyMap()))
+    }
+
+    @Test fun historicalOrReconnectedChatsOnlyReceiveThePairedApproval() {
+        val approval = mapOf("mode" to "read-only")
+        val defaults = mapOf("model" to "A", "reasoning_effort" to "high", "fast-mode" to "on")
+        val created = InitialSessionSettings(defaults + ("requestId" to "new"))
+        assertEquals(defaults + approval, created.take(approval))
+        assertEquals(approval, created.take(approval))
+        assertEquals(approval, InitialSessionSettings(null).take(approval))
+        assertTrue(InitialSessionSettings(null).take(emptyMap()).isEmpty())
+    }
+
     @Test fun historyPagesKeepTheLastGroupTogether() {
         for (count in 0..140) {
             val pages = TranscriptPages(count)

@@ -3,6 +3,7 @@ import SwiftUI
 // Keep fenced code literal (including indentation) while an incomplete fence
 // is still arriving. Inline Markdown preserves prose line breaks.
 struct AnswerText: View {
+    @Environment(SharedClipboard.self) private var clipboard
     private let source: AnswerSource
     let core: Connection
     let sessionBase: String
@@ -29,7 +30,7 @@ struct AnswerText: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
-                                UIPasteboard.general.string = value
+                                clipboard.copyText(value)
                                 copied = index
                             } label: {
                                 Image(systemName: copied == index ? "checkmark" : "doc.on.doc")

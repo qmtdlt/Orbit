@@ -50,7 +50,7 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 		t.Fatal("pair")
 	}
 	post := func(project, token string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", origin+"/v1/projects/"+project+"/sessions", strings.NewReader(`{"requestId":"repeat-create-1234","model":"Pro","reasoning_effort":"high"}`))
+		r := httptest.NewRequest("POST", origin+"/v1/projects/"+project+"/sessions", strings.NewReader(`{"requestId":"repeat-create-1234","model":"Pro","reasoning_effort":"high","fast-mode":"on"}`))
 		r.Header.Set("Origin", origin)
 		r.AddCookie(&http.Cookie{Name: cookieName, Value: token})
 		w := httptest.NewRecorder()
@@ -110,7 +110,7 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	if post("different", token).Code != 409 {
 		t.Fatal("request id reused across projects")
 	}
-	if strings.Join(a.writer.applied, ",") != "model=Pro,reasoning_effort=high" {
+	if strings.Join(a.writer.applied, ",") != "model=Pro,reasoning_effort=high,fast-mode=on" {
 		t.Fatalf("settings before first message: %v", a.writer.applied)
 	}
 	s.writeMu.Lock()
@@ -201,6 +201,15 @@ func (v *defaultsWriter) Snapshot() (acp.Live, <-chan struct{}) {
 	choices := []acp.Option{{ID: "model", Choices: []acp.Choice{{Value: "Pro"}}}}
 	if len(v.applied) > 0 {
 		choices = append(choices, acp.Option{ID: "reasoning_effort", Choices: []acp.Choice{{Value: "high"}}})
+		choices = append(choices, acp.Option{ID: "fast-mode", Choices: []acp.Choice{{Value: "on"}}})
+	}
+	for _, change := range v.applied {
+		id, value, _ := strings.Cut(change, "=")
+		for i := range choices {
+			if choices[i].ID == id {
+				choices[i].Current = value
+			}
+		}
 	}
 	return acp.Live{Options: choices}, nil
 }

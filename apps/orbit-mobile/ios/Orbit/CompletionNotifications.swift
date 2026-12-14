@@ -69,9 +69,16 @@ import UserNotifications
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .sound]
     }
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
-        guard let origin = info["origin"] as? String, let session = info["session"] as? String else { return }
-        await MainActor.run { destination = Destination(origin: origin, session: session) }
+        let origin = info["origin"] as? String
+        let session = info["session"] as? String
+        // UIKit may update the scene snapshot synchronously inside the completion.
+        DispatchQueue.main.async {
+            defer { completionHandler() }
+            guard let origin, let session else { return }
+            self.destination = Destination(origin: origin, session: session)
+        }
     }
 }

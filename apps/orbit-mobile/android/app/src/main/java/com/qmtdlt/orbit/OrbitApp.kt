@@ -149,7 +149,6 @@ class HomeState(val store: DeviceStore) {
     val store = home.store
     val notifications = store.notifications
     val deviceIDs = store.devices.map { it.id }
-    LaunchedEffect(store.devices.map { it.record.scopeKey to it.policy }) { store.clipboard.updateRoutes() }
     LaunchedEffect(store.backgrounded) {
         if (!store.backgrounded) while (isActive) { store.workspace.sync(); delay(30000) }
     }
@@ -199,6 +198,7 @@ class HomeState(val store: DeviceStore) {
     WorkspaceURLPresentation(home)
     home.terminal?.let { core -> FullScreen({ home.terminal = null }) { SSHTerminalScreen(core) { home.terminal = null } } }
     home.routeError?.let { Alert("无法打开对话", it, { home.routeError = null }) }
+    if (!store.backgrounded) QuickPromptShareDialog(store)
 }
 
 @Composable private fun WorkspaceURLPresentation(home: HomeState) {

@@ -72,6 +72,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             clipboard::clip_configure,
+            #[cfg(target_os = "macos")]
+            clip_native::clip_copy_local,
             clipboard::clip_status,
             clipboard::clip_pull,
             clipboard::clip_publish_file,

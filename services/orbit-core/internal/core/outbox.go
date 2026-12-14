@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -618,12 +619,10 @@ func (v *writeSession) applyPromptSettings(settings map[string]string) error {
 			return errors.New("unsupported session setting")
 		}
 		if current != value {
-			if err := client.Configure(id, value); err != nil {
+			var err error
+			snapshot, err = configureChecked(client, id, value)
+			if err != nil {
 				return err
-			}
-			snapshot, _ = client.Snapshot()
-			if applied, ok := optionValue(snapshot, id, value); !ok || applied != value {
-				return errors.New("session setting not confirmed")
 			}
 		}
 	}
@@ -663,6 +662,23 @@ func (v *writeSession) restorePromptSettings(before map[string]string) error {
 		return errors.New("session settings rollback not confirmed")
 	}
 	return nil
+}
+
+// A failed message may have been withdrawn before its rollback completed.
+// Recover the original options (including approval) and retire that checkpoint
+// before a new manual edit, or the next prompt would undo the edit.
+func (s *Server) recoverBeforeConfig(id string, v *writeSession, restore map[string]string) error {
+	if err := v.restorePromptSettings(restore); err != nil {
+		return err
+	}
+	s.lockOutbox(id)
+	defer s.writeMu.Unlock()
+	if s.writers[id] != v {
+		return errWriterRetired
+	}
+	next := v.box
+	next.Restore = nil
+	return s.saveOutbox(id, v, next)
 }
 
 // Save a recovery checkpoint before the first mutation. A disconnected
@@ -825,6 +841,11 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		}
 		v.lastKey = m.ID
 		s.recordTitle(id, promptTitle(m))
+		// A receipt must never turn into a retry just because the separate
+		// settings file could not be written. Retry on the next change/send.
+		if err := s.rememberSessionSettings(id, v); err != nil && !errors.Is(err, errWriterRetired) {
+			log.Print("unable to persist conversation settings")
+		}
 		if len(v.box.Items) > 0 {
 			v.wakeDispatch()
 		}

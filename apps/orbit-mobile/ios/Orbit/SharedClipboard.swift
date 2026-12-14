@@ -5,10 +5,28 @@ import Observation
 import UIKit
 import UniformTypeIdentifiers
 
-struct ClipHost: Identifiable, Equatable {
-    let id: String
-    let name: String
+// Only older keychain entries refer to a computer. Resolve the effective
+// policy once and write back just the independent clipboard settings.
+struct SavedClipPeer: Decodable {
     let policy: ConnectionPolicy
+    let address: String
+    let needsConfirmation: Bool?
+    let hostID: String?
+
+    func independentPolicy(in roster: SpaceRoster, records: [PairedHost]) -> ClipPeer {
+        var peer = ClipPeer(policy: policy, address: address, needsConfirmation: needsConfirmation)
+        guard let hostID else { return peer }
+        guard let host = roster.hosts.first(where: { $0.id == hostID && !$0.removed }),
+              let paired = records.first(where: {
+                  $0.renewal == nil && $0.credentials.origin == host.origin &&
+                  ($0.workspaceHost == nil || $0.workspaceHost == hostID)
+              }) else {
+            peer.needsConfirmation = true
+            return peer
+        }
+        peer.policy = paired.policy ?? .automatic
+        return peer
+    }
 }
 
 struct ClipFrame: Codable {
@@ -61,7 +79,14 @@ struct ClipItem: Identifiable, Equatable {
 
     func newer(than current: ClipItem?) -> Bool {
         guard let current else { return true }
-        return at > current.at || (at == current.at && id > current.id)
+        return id != current.id && (at > current.at || (at == current.at && id > current.id))
+    }
+
+    func mayMirrorPasteboard(from device: WorkspaceDeviceKind?, now: Int64) -> Bool {
+        // Other platforms and old offers replayed at reconnect cannot explain
+        // a newly changed Apple Universal Clipboard.
+        guard kind != .clear, at >= now - 3_000 else { return false }
+        return device == .mac || device == .iphone || device == .ipad
     }
 }
 
@@ -160,13 +185,14 @@ private struct ClipSnapshot {
 }
 
 @MainActor @Observable final class SharedClipboard {
-    struct Member: Identifiable, Equatable {
+    struct Member: Identifiable, Hashable {
         let id: String
         let name: String
+        var deviceKind: WorkspaceDeviceKind? = nil
+        var isOwner: Bool = false
     }
 
     private(set) var members = [Member]()
-    var hosts = [ClipHost]() { didSet { refresh() } }
     private(set) var selected = [String: ClipPeer]()
     private(set) var online = [String: String]()
     private(set) var localKey = ""
@@ -179,7 +205,7 @@ private struct ClipSnapshot {
 
     var current: ClipItem? { latest?.kind == .clear ? nil : latest }
     var remote: ClipItem? { current?.source == localKey ? nil : current }
-    var enabled: Bool { !selected.isEmpty }
+    var enabled: Bool { selected.values.contains { $0.needsConfirmation != true } }
     func source(_ item: ClipItem) -> String {
         item.source == localKey ? "本机" : members.first { $0.id == item.source }?.name ?? "其他设备"
     }
@@ -190,6 +216,8 @@ private struct ClipSnapshot {
     @ObservationIgnored private var activeRoutes = [String: ClipPeer]()
     @ObservationIgnored private var foreground = false
     @ObservationIgnored private var pasteCount: Int?
+    @ObservationIgnored private var pendingPaste: (count: Int, observedAt: Int64, ready: ContinuousClock.Instant)?
+    @ObservationIgnored private var skipPasteUntil = ContinuousClock.now
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var capture: Task<Void, Never>?
     @ObservationIgnored private var content: ClipFile?
@@ -206,10 +234,24 @@ private struct ClipSnapshot {
             localKey = key
             root = roster.root
             self.signing = signing
-            selected = Vault.load(preferenceKey) ?? [:]
+            do {
+                let saved: [String: SavedClipPeer] = try Vault.read(preferenceKey) ?? [:]
+                let migrating = saved.values.contains { $0.hostID != nil }
+                let records: [PairedHost] = migrating ? try Vault.read("paired-hosts") ?? [] : []
+                selected = saved.mapValues { $0.independentPolicy(in: roster, records: records) }
+                if migrating { try Vault.save(selected, key: preferenceKey) }
+            } catch {
+                selected = [:]
+                notice = "无法恢复共享设备设置。请解锁设备后重新打开 Orbit。"
+            }
         }
-        members = ([Member(id: roster.root, name: "管理端")] +
-            roster.clients.map { Member(id: $0.key, name: $0.name) }).filter { $0.id != key }
+        members = ([Member(id: roster.root, name: "管理端",
+                           deviceKind: WorkspaceDeviceKind.client(roster.ownerDeviceKind, name: "管理端"),
+                           isOwner: true)] +
+            roster.clients.map {
+                Member(id: $0.key, name: $0.name,
+                       deviceKind: WorkspaceDeviceKind.client($0.deviceKind, name: $0.name))
+            }).filter { $0.id != key }
         let allowed = Set(members.map(\.id))
         let valid = selected.filter { allowed.contains($0.key) }
         if valid != selected {
@@ -247,9 +289,11 @@ private struct ClipSnapshot {
     }
 
     func networkChanged() {
-        guard foreground, enabled else { return }
-        stop()
-        refresh()
+        guard foreground, !activeRoutes.isEmpty, let signing else { return }
+        // Keep observing and preparing the current local item across a
+        // network change. Its changeCount has already been consumed.
+        stopNetwork()
+        startNetwork(signing)
     }
 
     private func reset() {
@@ -259,16 +303,10 @@ private struct ClipSnapshot {
     }
 
     private func refresh() {
-        var routes = [String: ClipPeer]()
-        for (key, var config) in selected {
-            if let host = config.hostID {
-                guard let policy = hosts.first(where: { $0.id == host })?.policy else { continue }
-                config.policy = policy
-            }
-            routes[key] = config
-        }
+        let routes = selected.filter { $0.value.needsConfirmation != true }
         if !enabled {
             pasteCount = nil
+            skipPasteUntil = .now
             replace(nil)
         } else if let latest, latest.source != localKey && routes[latest.source] == nil {
             replace(nil)
@@ -277,10 +315,8 @@ private struct ClipSnapshot {
             stop()
         }
         guard foreground, let signing, !routes.isEmpty, transport == nil else { return }
-        let network = ClipTransport(root: root, signing: signing, peers: routes, owner: self)
-        transport = network
         activeRoutes = routes
-        network.start()
+        startNetwork(signing)
         if pasteCount == nil { pasteCount = UIPasteboard.general.changeCount }
         watcher = Task { [weak self] in
             while !Task.isCancelled {
@@ -292,28 +328,70 @@ private struct ClipSnapshot {
 
     private func stop() {
         watcher?.cancel()
+        pendingPaste = nil
         capture?.cancel()
         if capturing && latest?.source == localKey { replace(nil) }
         capturing = false
+        stopNetwork()
+        activeRoutes.removeAll()
+    }
+
+    private func startNetwork(_ signing: Curve25519.Signing.PrivateKey) {
+        let network = ClipTransport(root: root, signing: signing, peers: activeRoutes, owner: self)
+        transport = network
+        network.start()
+    }
+
+    private func stopNetwork() {
         transport?.stop()
         transport = nil
-        activeRoutes.removeAll()
         online.removeAll()
         cancelRequests()
     }
 
     private func checkPasteboard() {
         guard UIApplication.shared.applicationState == .active,
-              let previous = pasteCount, previous != UIPasteboard.general.changeCount else { return }
+              let previous = pasteCount else { return }
+        let count = UIPasteboard.general.changeCount
+        guard count != previous else { return }
+
+        // Universal Clipboard and an Orbit offer can arrive in either order.
+        // Only inspect the change count until the offer has had time to arrive.
+        let now = ContinuousClock.now
+        if now < skipPasteUntil {
+            skipPasteUntil = now
+            pasteCount = count
+            pendingPaste = nil
+            return
+        }
+        guard let pendingPaste, pendingPaste.count == count else {
+            let observedAt = max(Self.now, (latest?.at ?? 0) + 1)
+            self.pendingPaste = (count, observedAt, now.advanced(by: .milliseconds(1500)))
+            return
+        }
+        guard now >= pendingPaste.ready else { return }
+        // Don't give a delayed read a newer timestamp than a copy that won
+        // while waiting for a possible Universal Clipboard notification.
+        if let latest, latest.at > pendingPaste.observedAt {
+            pasteCount = count
+            self.pendingPaste = nil
+            return
+        }
         publishPasteboard()
+    }
+
+    private func consumePasteboardChange() {
+        pendingPaste = nil
+        skipPasteUntil = .now
+        pasteCount = enabled ? UIPasteboard.general.changeCount : nil
     }
 
     func publishPasteboard() {
         guard transport != nil else { notice = "请先开启有效的共享设备。"; return }
         let board = UIPasteboard.general
-        pasteCount = board.changeCount
+        consumePasteboardChange()
         guard board.numberOfItems == 1, let provider = board.itemProviders.first else {
-            clear()
+            invalidateLocalCopy()
             notice = board.numberOfItems > 1 ? "一次只能共享一个项目。" : "未读取到内容，请允许粘贴或选择文件。"
             return
         }
@@ -330,7 +408,7 @@ private struct ClipSnapshot {
                 guard let value = UTType($0) else { return false }
                 return value.conforms(to: .data) && !value.conforms(to: .url) && !value.conforms(to: .text)
             }) else {
-                clear()
+                invalidateLocalCopy()
                 notice = "无法读取文件，请点“选择文件共享”。"
                 return
             }
@@ -340,16 +418,31 @@ private struct ClipSnapshot {
         } else if let type = types.first(where: { UTType($0)?.conforms(to: .data) == true }) {
             importProvider(provider, type: type, name: provider.suggestedName, image: false)
         } else {
-            clear()
+            invalidateLocalCopy()
             notice = "无法读取剪贴板，请允许粘贴或选择文件。"
         }
     }
 
     func publishFile(_ url: URL) {
+        consumePasteboardChange()
         publish { try await Task.detached { try ClipSnapshot.copy(url) }.value }
     }
 
-    func publishText(_ value: String) {
+    func copyText(_ value: String, privateLink: Bool = false) {
+        let board = UIPasteboard.general
+        var options: [UIPasteboard.OptionsKey: Any] = [:]
+        if privateLink { options[.expirationDate] = Date().addingTimeInterval(120) }
+        if enabled { options[.localOnly] = true }
+        board.setItems([[UTType.utf8PlainText.identifier: value]], options: options)
+
+        // We already have the text. Skip the external pasteboard read and its delay.
+        guard enabled else { return }
+        consumePasteboardChange()
+        guard !privateLink, transport != nil else { return }
+        publishText(value)
+    }
+
+    private func publishText(_ value: String) {
         publish { try await Task.detached { try ClipSnapshot.text(value) }.value }
     }
 
@@ -385,13 +478,26 @@ private struct ClipSnapshot {
                 transport?.broadcast(item.offer)
             } catch {
                 guard !Task.isCancelled else { return }
-                if at > (latest?.at ?? 0) { clear() }
+                if at > (latest?.at ?? 0) { invalidateLocalCopy() }
                 notice = error.localizedDescription
             }
         }
     }
 
     func clear() {
+        consumePasteboardChange()
+        clearSharedItem()
+    }
+
+    private func invalidateLocalCopy() {
+        // A denied paste or unsupported local format must not erase a
+        // different device's valid offer.
+        capture?.cancel()
+        capturing = false
+        if current?.source == localKey { clearSharedItem() }
+    }
+
+    private func clearSharedItem() {
         capture?.cancel()
         capturing = false
         let item = ClipItem(id: UUID().uuidString.lowercased(), at: max(Self.now, (latest?.at ?? 0) + 1),
@@ -416,6 +522,11 @@ private struct ClipSnapshot {
         }
     }
 
+    func connectionID(for item: ClipItem) -> ObjectIdentifier? {
+        guard online[item.source] != nil, let channel = transport?.channel(item.source) else { return nil }
+        return ObjectIdentifier(channel)
+    }
+
     func disconnected(_ channel: ClipChannel) {
         online[channel.peer] = nil
         if channel.peer == latest?.source { cancelRequests() }
@@ -433,7 +544,19 @@ private struct ClipSnapshot {
             let name = frame.name ?? ""
             guard kind == .file ? ClipItem.safeName(name) : name.isEmpty || ClipItem.safeName(name) else { return }
             let item = ClipItem(id: id, at: at, source: channel.peer, kind: kind, name: name, size: size)
-            if item.newer(than: latest) { replace(item) }
+            if item.newer(than: latest) {
+                let device = members.first { $0.id == channel.peer }?.deviceKind
+                skipPasteUntil = .now
+                if item.mayMirrorPasteboard(from: device, now: Self.now) {
+                    if let pendingPaste {
+                        pasteCount = pendingPaste.count
+                        self.pendingPaste = nil
+                    } else {
+                        skipPasteUntil = .now.advanced(by: .seconds(3))
+                    }
+                }
+                replace(item)
+            }
         case "get", "preview":
             guard let id = frame.id, UUID(uuidString: id) != nil, let token = frame.request, UUID(uuidString: token) != nil,
                   let offset = frame.offset, offset >= 0 else { return }
@@ -590,7 +713,7 @@ private struct ClipSnapshot {
             board.setItems([[type as String: data]], options: [.localOnly: true])
         default: return
         }
-        pasteCount = board.changeCount
+        consumePasteboardChange()
     }
 }
 

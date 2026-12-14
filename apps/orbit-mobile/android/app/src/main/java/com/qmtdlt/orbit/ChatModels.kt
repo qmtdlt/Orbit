@@ -76,7 +76,31 @@ enum class ChatSendMode(val value: String, val title: String) {
     }
 }
 
-class SessionRestore(private val attempted: MutableSet<String> = mutableSetOf(), val includePreferences: Boolean = true) {
+internal val newSessionKeys = listOf("model", "reasoning_effort", "fast-mode")
+
+// A deliberate change captures this conversation's whole combination, never a mix of two conversations.
+internal fun List<Option>.newSessionSelection(id: String, value: String): Map<String, String>? {
+    if (id !in newSessionKeys || none { it.id == id && it.currentValue != value }) return null
+    return filter { it.id in newSessionKeys && it.currentValue.isNotEmpty() }
+        .associate { it.id to it.currentValue } + (id to value)
+}
+
+internal fun creationPayload(values: Map<String, String>, host: Map<String, String>) = values.filterKeys {
+    it == "requestId" || (host["sessionDefaults"] == "1" && it in newSessionKeys &&
+        (it != "fast-mode" || host["sessionFastMode"] == "1"))
+}
+
+// A new session can fill in creation fields on an older Core once. All subsequent leases are resumptions.
+internal class InitialSessionSettings(createdWith: Map<String, String>?) {
+    private var defaults = createdWith.orEmpty().filterKeys { it in newSessionKeys }
+    fun take(approval: Map<String, String>): Map<String, String> {
+        val initial = defaults + approval
+        defaults = emptyMap()
+        return initial
+    }
+}
+
+class SessionRestore(val initial: Map<String, String> = emptyMap(), private val attempted: MutableSet<String> = mutableSetOf()) {
     val started get() = attempted.isNotEmpty()
     fun next(saved: Map<String, String>, options: List<Option>): Pair<String, String>? {
         for (id in Option.labels.keys) {

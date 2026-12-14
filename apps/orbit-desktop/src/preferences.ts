@@ -30,6 +30,7 @@ export const preferences = reactive({
     { id: 'analysis', title: '先分析', text: '先分析问题并给出建议，等我确认后再修改代码。' },
     { id: 'push', title: '提交推送', text: '请提交本次改动，并推送到当前分支。' },
   ] as Prompt[],
+  promptBackup: undefined as Prompt[] | undefined,
   ...(JSON.parse(localStorage.orbitPreferences || '{}') as Partial<{
     delivery: string
     alerts: boolean
@@ -39,9 +40,17 @@ export const preferences = reactive({
     rate: number
     dictation: string
     prompts: Prompt[]
+    promptBackup: Prompt[]
   }>),
 })
 watch(preferences, (p) => (localStorage.orbitPreferences = JSON.stringify(p)))
+export function replacePrompts(prompts: Prompt[]) {
+  // Commit the replacement and its rollback copy in one storage operation.
+  // A quota error must leave both the visible and persisted lists untouched.
+  const promptBackup = preferences.prompts
+  localStorage.setItem('orbitPreferences', JSON.stringify({ ...preferences, prompts, promptBackup }))
+  Object.assign(preferences, { prompts, promptBackup })
+}
 export async function alerts(enabled: boolean) {
   if (enabled && !(await isPermissionGranted()) && (await requestPermission()) !== 'granted')
     throw Error('请在系统设置中允许 Orbit 发送通知')

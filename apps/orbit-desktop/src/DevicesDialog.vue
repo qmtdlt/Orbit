@@ -13,6 +13,7 @@ import {
   IconDevices,
   IconShieldCheck,
   IconChartPie,
+  IconClipboard,
   IconMailOpened,
 } from '@tabler/icons-vue'
 import {
@@ -32,6 +33,9 @@ import {
 import SpacePanel from './SpacePanel.vue'
 import UsagePanel from './UsagePanel.vue'
 import Preferences from './Preferences.vue'
+import ClipboardPanel from './ClipboardPanel.vue'
+import ClipboardSettings from './ClipboardSettings.vue'
+import { sharing } from './clipboard'
 import { backgroundSync, pause, roster, inviting, renameHost, syncSpace } from './space'
 import { computerKind, defaultClientName } from './deviceKind'
 import DeviceIcon from './DeviceIcon.vue'
@@ -45,6 +49,7 @@ const titles = {
   prompts: '快捷提示词',
   list: '我的电脑',
   space: '设备与授权',
+  clipboard: '共享剪贴板',
   usage: '用量与限额',
   pair: '添加电脑',
   settings: '电脑设置',
@@ -64,6 +69,7 @@ const categories = [
     items: [
       { id: 'list', icon: IconDevices, color: '#3286ec' },
       { id: 'space', icon: IconShieldCheck, color: '#30a66b' },
+      { id: 'clipboard', icon: IconClipboard, color: '#5e4fd1' },
       { id: 'usage', icon: IconChartPie, color: '#8466de' },
     ],
   },
@@ -71,6 +77,7 @@ const categories = [
 type Category = (typeof categories)[number]['items'][number]['id']
 type Mode = Category | 'pair' | 'settings' | 'forget'
 const dialog = ref<HTMLDialogElement>()
+const clipboardOpen = ref(false)
 const content = ref<HTMLElement>()
 onMounted(() => {
   dialog.value?.showModal()
@@ -124,6 +131,7 @@ function back() {
 }
 watch(mode, () => {
   message.value = ''
+  clipboardOpen.value = false
 })
 const address = ref(''),
   accept = ref(props.accept),
@@ -341,6 +349,9 @@ async function forget() {
             <IconChevronLeft />
           </button>
           <h2 id="settings-heading" class="grow cut">{{ heading }}</h2>
+          <button v-if="mode === 'clipboard' && sharing.enabled" type="button" @click="clipboardOpen = true">
+            查看内容
+          </button>
           <button class="icon" aria-label="关闭设置" title="关闭设置" @click="emit('close')">
             <IconX />
           </button>
@@ -352,6 +363,7 @@ async function forget() {
             @open="navigate($event, 'prefs')"
           />
           <SpacePanel ref="spacePanel" v-else-if="mode === 'space'" :incoming="incoming" :accept="accept" />
+          <ClipboardSettings v-else-if="mode === 'clipboard'" in-settings />
           <template v-else-if="mode === 'usage'">
             <UsagePanel ref="usagePanel" v-if="hosts.length" :initial="host" />
             <div v-else class="setting-card empty-setting">
@@ -530,5 +542,6 @@ async function forget() {
       </div>
     </div>
   </dialog>
+  <ClipboardPanel v-if="clipboardOpen" from-settings @close="clipboardOpen = false" />
 </template>
 <style src="./settings.css"></style>

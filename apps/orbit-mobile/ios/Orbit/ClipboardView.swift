@@ -1,52 +1,48 @@
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct ClipboardView: View {
     let clipboard: SharedClipboard
+    var insertReason: String? = nil
+    var onInsert: (() -> Void)? = nil
+
     @State private var selecting = false
     @State private var export: ClipboardExport?
     @State private var transfer: Task<Void, Never>?
     @State private var result: String?
+    @State private var editingMember: SharedClipboard.Member?
 
     var body: some View {
-        Form {
+        Group {
             if clipboard.localKey.isEmpty {
-                Section {
-                    Text("请先在“设置 → 设备与授权”加入工作空间。")
-                }
+                ContentUnavailableView(
+                    "请先加入工作空间",
+                    systemImage: "doc.on.clipboard",
+                    description: Text("在「设置 → 设备与授权」加入工作空间后，即可在可信设备间直连共享剪贴板。")
+                )
             } else {
-                if clipboard.enabled {
-                    currentItem
-                    Section {
-                        Button { clipboard.publishPasteboard() } label: {
-                            Label("共享本机剪贴板", systemImage: "doc.on.clipboard")
+                Form {
+                    if clipboard.enabled {
+                        currentItemSection
+                        quickShareSection
+                    }
+                    if let notice = clipboard.notice {
+                        Section {
+                            Label(notice, systemImage: "info.circle")
+                                .foregroundStyle(.secondary)
+                                .font(.footnote)
                         }
-                        Button { selecting = true } label: {
-                            Label("选择文件共享", systemImage: "folder")
-                        }
-                    } footer: {
-                        Text("Orbit 在前台时检测新复制的内容。系统可能会询问是否允许粘贴。只通知已选设备，取用时才传输内容。")
                     }
-                }
-                if let notice = clipboard.notice {
-                    Section { Text(notice).foregroundStyle(.secondary).font(.callout) }
-                }
-                Section {
-                    if clipboard.members.isEmpty {
-                        Text("在“设备与授权”邀请其他客户端后，即可选择共享设备。").foregroundStyle(.secondary)
-                    }
-                    ForEach(clipboard.members) { member in
-                        ClipPeerRow(clipboard: clipboard, member: member)
-                    }
-                } header: {
-                    Text("共享设备")
-                } footer: {
-                    Text("双方都勾选对方并打开 Orbit 后才能互通。只与可信设备共享，密码等敏感内容也可能被读取。")
+                    peersSection
                 }
             }
         }
         .navigationTitle("共享剪贴板")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $editingMember) { member in
+            ClipPeerDetailView(clipboard: clipboard, member: member)
+        }
         .fileImporter(isPresented: $selecting, allowedContentTypes: [.data]) { selection in
             do { clipboard.publishFile(try selection.get()) }
             catch where (error as NSError).code == NSUserCancelledError { return }
@@ -57,37 +53,210 @@ struct ClipboardView: View {
         .onChange(of: clipboard.current?.id) { _, _ in result = nil }
     }
 
-    private var currentItem: some View {
+    private var currentItemSection: some View {
         Section {
             if clipboard.capturing {
-                ProgressView("正在读取本机内容")
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在读取本机内容…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
             } else if let item = clipboard.current {
                 let remote = item.source != clipboard.localKey
                 let offline = remote && clipboard.online[item.source] == nil
-                ClipSummary(item: item, source: clipboard.source(item), preview: clipboard.preview, detail: nil)
-                    .task(id: offline) {
-                        if remote && !offline { await clipboard.loadPreview(for: item) }
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 11) {
+                        clipThumbnail(item: item, preview: remote ? clipboard.preview : nil, size: 42)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: cardTitle(item, remote: remote))
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(verbatim: "\(clipboard.source(item)) · \(item.bytes)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if clipboard.progress == nil {
+                            Button(role: .destructive) { clipboard.clear() } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("清空共享剪贴板")
+                        }
                     }
-                    .id(item.id)
-                if item.tooLarge {
-                    Text("超过 1 GiB，无法取用。").foregroundStyle(.secondary)
-                } else if offline {
-                    Text("来源设备离线，请在来源设备上打开 Orbit。").foregroundStyle(.secondary)
-                } else if let progress = clipboard.progress {
-                    ProgressView("正在取用", value: progress)
-                    if transfer != nil { Button("取消") { transfer?.cancel() } }
-                } else {
-                    if item.kind != .file && item.size <= 20 << 20 {
-                        Button("复制到本机剪贴板") { take(item, save: false) }
+
+                    if remote, item.kind == .text, let preview = clipboard.preview,
+                       let value = String(data: preview, encoding: .utf8), !value.isEmpty {
+                        Text(verbatim: value)
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color(uiColor: .tertiarySystemFill),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    Button("存储到“文件”") { take(item, save: true) }
+
+                    if item.tooLarge {
+                        Label("超过 1 GiB，无法取用。", systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    } else if offline {
+                        Label("来源设备离线，请在来源设备上打开 Orbit。", systemImage: "wifi.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    } else if let progress = clipboard.progress {
+                        HStack(spacing: 10) {
+                            ProgressView("正在取用", value: progress)
+                            if transfer != nil {
+                                Button("取消") { transfer?.cancel() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                    } else if remote {
+                        if let previewError = clipboard.previewError {
+                            Text(previewError).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if onInsert != nil, let insertReason {
+                            Text("\(insertReason)，仍可保存到本机。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        VStack(spacing: 8) {
+                            if let onInsert, insertReason == nil {
+                                Button(action: onInsert) {
+                                    Text(item.kind == .text ? "插入输入框" : "添加到对话")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+                            }
+                            HStack(spacing: 8) {
+                                if item.kind != .file && item.size <= 20 << 20 {
+                                    Button { take(item, save: false) } label: {
+                                        Label("复制到本机", systemImage: "doc.on.doc")
+                                            .font(.subheadline.weight(.medium))
+                                            .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                                }
+                                Button { take(item, save: true) } label: {
+                                    Label("存到文件", systemImage: "folder")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                            }
+                        }
+                    } else {
+                        Text(clipboard.online.isEmpty ? "等待共享设备连接，请确认双方已互选并打开 Orbit。" : "已连接的设备可以预览或取用。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let result {
+                        Text(result).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
-                if let result { Text(result).font(.callout).foregroundStyle(.secondary) }
-                Button("清空共享剪贴板", role: .destructive) { clipboard.clear() }
+                .padding(.vertical, 4)
+                .task(id: clipboard.connectionID(for: item)) {
+                    if remote && !offline { await clipboard.loadPreview(for: item) }
+                }
+                .id(item.id)
             } else {
-                Text("暂无共享内容").foregroundStyle(.secondary)
+                HStack(spacing: 11) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("暂无共享内容")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Text("在已选设备上复制文字、图片或文件后会自动显示")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.vertical, 6)
             }
-        } header: { Text("最新一条") }
+        } header: {
+            Text("最新内容")
+        }
+    }
+
+    private var quickShareSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                Button { clipboard.publishPasteboard() } label: {
+                    Label("本机剪贴板", systemImage: "doc.on.clipboard")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+
+                Button { selecting = true } label: {
+                    Label("选择文件", systemImage: "folder")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("从本机共享")
+        } footer: {
+            Text("Orbit 在前台时检测新复制，系统可能会询问粘贴权限；取用时才传输内容。")
+        }
+    }
+
+    private var peersSection: some View {
+        Section {
+            if clipboard.members.isEmpty {
+                Text("在「设备与授权」邀请其他客户端后，即可选择共享设备。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(clipboard.members) { member in
+                    ClipPeerRow(clipboard: clipboard, member: member) {
+                        editingMember = member
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("共享设备")
+                Spacer()
+                if clipboard.enabled {
+                    Text(clipboard.online.isEmpty ? "等待连接" : "\(clipboard.online.count) 台在线")
+                        .font(.caption)
+                        .foregroundStyle(clipboard.online.isEmpty ? Color.secondary : Color.green)
+                }
+            }
+            .textCase(nil)
+        } footer: {
+            Text("双方开启对方并打开 Orbit 后互通。点设备可设置通讯方式和地址。仅与可信设备共享，密码等敏感内容也可能被读取。")
+        }
+    }
+
+    private func cardTitle(_ item: ClipItem, remote: Bool) -> String {
+        if item.kind == .text {
+            return remote ? "来自 \(clipboard.source(item)) 的文字" : "本机文字"
+        }
+        return item.title
     }
 
     private func take(_ item: ClipItem, save: Bool) {
@@ -110,7 +279,28 @@ struct ClipboardView: View {
     }
 }
 
-private struct ClipboardExport: Identifiable {
+@ViewBuilder private func clipThumbnail(item: ClipItem, preview: Data?, size: CGFloat, tint: Color = .accentColor) -> some View {
+    if item.kind == .image, let preview, let image = UIImage(data: preview) {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+            }
+    } else {
+        let symbol = item.kind == .image ? "photo" : item.kind == .file ? "doc" : "doc.text"
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+    }
+}
+
+struct ClipboardExport: Identifiable {
     let id = UUID()
     let file: ClipFile
 }
@@ -126,158 +316,282 @@ private struct ClipSavePicker: UIViewControllerRepresentable {
 private struct ClipPeerRow: View {
     let clipboard: SharedClipboard
     let member: SharedClipboard.Member
-    @State private var expanded = false
-    @State private var address = ""
-    @State private var error: String?
+    let openDetail: () -> Void
 
     private var config: ClipPeer? { clipboard.selected[member.id] }
+    private var needsConfirm: Bool { config?.needsConfirmation == true }
     private var active: Binding<Bool> {
-        Binding(get: { config != nil }, set: { enabled in
+        Binding(get: { config != nil && !needsConfirm }, set: { enabled in
+            if enabled, needsConfirm {
+                openDetail()
+                return
+            }
             clipboard.set(enabled ? ClipPeer() : nil, for: member.id)
-            expanded = enabled
         })
     }
 
     var body: some View {
-        Toggle(isOn: active) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: member.name)
-                if config != nil {
-                    Text(clipboard.online[member.id] ?? "离线").font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            Button(action: openDetail) {
+                HStack(spacing: 11) {
+                    WorkspaceDeviceIcon(kind: member.deviceKind, owner: member.isOwner)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: member.name)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        statusSubtitle
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Toggle("", isOn: active)
+                .labelsHidden()
+                .accessibilityLabel("与 \(member.name) 共享剪贴板")
+        }
+    }
+
+    @ViewBuilder private var statusSubtitle: some View {
+        if needsConfirm {
+            HStack(spacing: 5) {
+                Circle().fill(.orange).frame(width: 6, height: 6)
+                Text("已暂停 · 请确认连接方式").lineLimit(1)
+            }
+            .font(.caption)
+            .foregroundStyle(.orange)
+        } else if let config {
+            let route = clipboard.online[member.id]
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(route != nil ? Color.green : Color.secondary.opacity(0.5))
+                    .frame(width: 6, height: 6)
+                Text(verbatim: "\(route.map { "在线 · \($0)" } ?? "等待连接") · \(config.policy.title)")
+                    .lineLimit(1)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else {
+            Text("未开启")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ClipPeerDetailView: View {
+    let clipboard: SharedClipboard
+    let member: SharedClipboard.Member
+    @State private var draftPolicy: ConnectionPolicy = .automatic
+    @State private var address = ""
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    private var config: ClipPeer? { clipboard.selected[member.id] }
+    private var needsConfirm: Bool { config?.needsConfirmation == true }
+    private var active: Bool { config != nil && !needsConfirm }
+
+    var body: some View {
+        Form {
+            Section {
+                if needsConfirm {
+                    Label("连接方式需要重新确认，共享已暂停。", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                } else {
+                    Toggle("允许与此设备共享", isOn: Binding(get: { active }, set: { enabled in
+                        clipboard.set(enabled ? ClipPeer(policy: draftPolicy, address: address.trimmingCharacters(in: .whitespacesAndNewlines)) : nil, for: member.id)
+                    }))
+                    if active {
+                        let status = clipboard.online[member.id].map { "在线 · \($0)" } ?? "等待连接"
+                        LabeledContent("当前状态") {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(clipboard.online[member.id] != nil ? Color.green : Color.secondary.opacity(0.5))
+                                    .frame(width: 7, height: 7)
+                                Text(status)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
-        }
-        if let config {
-            DisclosureGroup("通讯方式", isExpanded: $expanded) {
-                Picker("沿用电脑设置", selection: Binding(get: { config.hostID ?? "" }, set: {
-                    var next = config
-                    next.hostID = $0.isEmpty ? nil : $0
-                    clipboard.set(next, for: member.id)
-                })) {
-                    Text("单独设置").tag("")
-                    ForEach(clipboard.hosts) { Text(verbatim: $0.name).tag($0.id) }
-                }
-                if let hostID = config.hostID {
-                    let host = clipboard.hosts.first { $0.id == hostID }
-                    Text(host?.policy.title ?? "关联电脑已移除，请重新选择。").foregroundStyle(.secondary)
-                } else {
-                    Picker("连接方式", selection: Binding(get: { config.policy }, set: {
-                        var next = config
-                        next.policy = $0
-                        clipboard.set(next, for: member.id)
+
+            if active || needsConfirm {
+                Section {
+                    Picker("连接方式", selection: Binding(get: {
+                        active ? (config?.policy ?? draftPolicy) : draftPolicy
+                    }, set: { nextPolicy in
+                        draftPolicy = nextPolicy
+                        if active, var next = config {
+                            next.policy = nextPolicy
+                            clipboard.set(next, for: member.id)
+                        }
                     })) {
                         ForEach(ConnectionPolicy.allCases) { Text($0.title).tag($0) }
                     }
+                } header: {
+                    Text("通讯方式")
+                } footer: {
+                    Text("智能选择优先使用局域网。固定模式仅使用指定网络。")
                 }
-                TextField("对方 IPv4 地址（局域网可自动发现）", text: $address)
-                    .keyboardType(.decimalPad).autocorrectionDisabled()
-                    .onChange(of: config.address, initial: true) { _, saved in address = saved; error = nil }
-                if address != config.address {
-                    Button("保存地址") {
-                        let ip = address.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard ip.isEmpty || ClipPeer.isTailnet(ip) || LANDiscovery.localURL(address: ip, port: ClipTransport.port) != nil else {
-                            error = "请填写同一局域网或 Tailscale 的 IPv4 地址。"
-                            return
+
+                Section {
+                    TextField(draftPolicy == .tailscaleOnly ? "100.x.x.x" : "自动发现，或填写 IPv4", text: $address)
+                        .keyboardType(.decimalPad)
+                        .autocorrectionDisabled()
+                    if active && address.trimmingCharacters(in: .whitespacesAndNewlines) != (config?.address ?? "") {
+                        Button("保存地址") { saveAddress() }
+                    }
+                    if let error {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("对方地址")
+                } footer: {
+                    Group {
+                        switch active ? (config?.policy ?? draftPolicy) : draftPolicy {
+                        case .automatic:
+                            Text("优先使用局域网。跨网时双方开启 Tailscale，任意一端填写对方的 Tailscale IPv4 地址即可。")
+                        case .lanOnly:
+                            Text("仅在同一局域网内自动发现，也可填写对方的局域网 IPv4 地址。")
+                        case .tailscaleOnly:
+                            Text("双方开启 Tailscale，任意一端填写对方的 Tailscale IPv4 地址即可。")
                         }
-                        var next = config
-                        next.address = ip
-                        clipboard.set(next, for: member.id)
-                        address = ip
-                        error = nil
                     }
                 }
-                if let error { Text(error).font(.footnote).foregroundStyle(.red) }
-                Text("跨网时填写对方客户端的 Tailscale IPv4 地址。固定模式只用指定网络。")
-                    .font(.footnote).foregroundStyle(.secondary)
+
+                if needsConfirm {
+                    Section {
+                        Button("确认并恢复共享") { confirmAndRestore() }
+                        Button("清除已保存的设置", role: .destructive) {
+                            clipboard.set(nil, for: member.id)
+                            dismiss()
+                        }
+                    }
+                }
             }
         }
+        .navigationTitle(member.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { syncDraft() }
+        .onChange(of: config) { _, _ in syncDraft() }
+    }
+
+    private func syncDraft() {
+        if let config {
+            draftPolicy = config.policy
+            address = config.address
+        }
+        error = nil
+    }
+
+    private func validatedAddress() -> String? {
+        let ip = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ip.isEmpty || ClipPeer.isTailnet(ip) || LANDiscovery.localURL(address: ip, port: ClipTransport.port) != nil else {
+            error = "请填写同一局域网或 Tailscale 的 IPv4 地址。"
+            return nil
+        }
+        return ip
+    }
+
+    private func saveAddress() {
+        guard let ip = validatedAddress(), var next = config else { return }
+        next.address = ip
+        clipboard.set(next, for: member.id)
+        address = ip
+        error = nil
+    }
+
+    private func confirmAndRestore() {
+        guard let ip = validatedAddress() else { return }
+        clipboard.set(ClipPeer(policy: draftPolicy, address: ip), for: member.id)
+        error = nil
     }
 }
 
-private struct ClipSummary: View {
-    let item: ClipItem
-    let source: String
-    let preview: Data?
-    let detail: String?
+// Keep UTF-16 offsets together with the exact text the editor reported.
+// Canonically equivalent strings can have different offsets.
+struct ClipboardSelection: Equatable {
+    private let text: String
+    private let offsets: NSRange
 
-    private var title: String {
-        if item.kind == .text, let preview, let value = String(data: preview, encoding: .utf8) { return value }
-        return item.title
+    init?(text: String, start: Int, end: Int) {
+        guard start >= 0, start <= end, end <= text.utf16.count else { return nil }
+        let offsets = NSRange(location: start, length: end - start)
+        guard Range(offsets, in: text) != nil else { return nil }
+        self.text = text
+        self.offsets = offsets
     }
 
-    var body: some View {
-        HStack(spacing: 9) {
-            if item.kind == .image, let preview, let image = UIImage(data: preview) {
-                Image(uiImage: image).resizable().scaledToFill().frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            } else {
-                Image(systemName: item.kind == .image ? "photo" : item.kind == .file ? "doc" : "doc.on.clipboard")
-                    .foregroundStyle(.secondary).frame(width: 24)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: title).lineLimit(2).font(.subheadline)
-                Text(verbatim: detail ?? "\(source) · \(item.bytes)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .accessibilityElement(children: .combine)
+    func range(in draft: String) -> Range<String.Index>? {
+        guard text.utf8.elementsEqual(draft.utf8) else { return nil }
+        return Range(offsets, in: draft)
     }
 }
 
-// iOS 17 does not expose TextField selection. Ask only the focused editor for
-// its current range, without examining other windows or accessing the pasteboard.
 private final class ClipCursor: NSObject {
-    var range: NSRange?
+    var selection: ClipboardSelection?
 }
 
 fileprivate extension UIResponder {
     @objc func orbitCaptureClipCursor(_ cursor: ClipCursor) {
-        guard let text = self as? UITextInput, let selection = text.selectedTextRange else { return }
-        let start = text.offset(from: text.beginningOfDocument, to: selection.start)
-        let end = text.offset(from: text.beginningOfDocument, to: selection.end)
-        if start >= 0 && end >= start { cursor.range = NSRange(location: start, length: end - start) }
+        guard isFirstResponder, let input = self as? UITextInput, input.markedTextRange == nil,
+              let selection = input.selectedTextRange,
+              let document = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
+              let text = input.text(in: document) else { return }
+        let start = input.offset(from: input.beginningOfDocument, to: selection.start)
+        let end = input.offset(from: input.beginningOfDocument, to: selection.end)
+        cursor.selection = ClipboardSelection(text: text, start: start, end: end)
     }
 }
 
-struct ClipboardComposer: View {
-    let chat: Chat
-    let clipboard: SharedClipboard
-    let focus: FocusState<Bool>.Binding
-    let compact: Bool
-    let creating: Bool
-    let reveal: Int
-    @State private var hidden: String?
-    @State private var work: Task<Void, Never>?
-    @State private var selectedRange: NSRange?
-    @State private var export: ClipboardExport?
-    @State private var error: String?
-    @Environment(\.scenePhase) private var phase
+@MainActor @Observable final class ClipboardDraftModel {
+    static let freshWindowMs: Int64 = 5 * 60 * 1000
 
-    private var item: ClipItem? {
-        guard phase == .active, focus.wrappedValue, let item = clipboard.remote,
+    var hidden: String?
+    var work: Task<Void, Never>?
+    var selectedRange: ClipboardSelection?
+    var insertedDraft: String?
+    var export: ClipboardExport?
+    var error: String?
+
+    func activeItem(chat: Chat, clipboard: SharedClipboard, phase: ScenePhase,
+                    focused: Bool, creating: Bool) -> ClipItem? {
+        guard phase == .active, focused, let item = clipboard.remote,
               item.id != hidden else { return nil }
+        if work != nil { return item }
+        guard problem(item, chat: chat, clipboard: clipboard, creating: creating) == nil else { return nil }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        guard nowMs - item.at <= Self.freshWindowMs else { return nil }
         return item
     }
 
-    private func maximum(_ key: String, _ limit: Int) -> Int {
+    private func maximum(_ key: String, _ limit: Int, chat: Chat) -> Int {
         guard let value = chat.core.hostInfo[key].flatMap(Int.init), value > 0 else { return limit }
         return min(limit, value)
     }
 
-    private func problem(_ item: ClipItem) -> String? {
+    func problem(_ item: ClipItem, chat: Chat, clipboard: SharedClipboard,
+                 creating: Bool, selection: ClipboardSelection? = nil) -> String? {
         if item.tooLarge { return "超过 1 GiB，无法取用" }
         if creating { return "正在创建会话，完成后即可添加" }
         if item.kind == .text {
-            let limit = maximum("chatTextBytes", 32 << 10)
-            let replaced = selectedRange.flatMap { Range($0, in: chat.draft) }.map { chat.draft[$0].utf8.count } ?? 0
-            if chat.draft.utf8.count - replaced + item.size > limit { return "文字合计最多 \(limit / 1024) KiB" }
+            let limit = maximum("chatTextBytes", 32 << 10, chat: chat)
+            let draft = chat.draft
+            let replaced = (selection ?? selectedRange)?.range(in: draft).map { draft[$0].utf8.count } ?? 0
+            if draft.utf8.count - replaced + item.size > limit { return "文字合计最多 \(limit / 1024) KiB" }
         } else {
             if !chat.core.chatDelivery || (item.kind == .file && !chat.core.chatFiles) { return "当前电脑不支持此附件" }
-            let maxImage = maximum("chatImageBytes", 8 << 20)
+            let maxImage = maximum("chatImageBytes", 8 << 20, chat: chat)
             if item.kind == .image && item.size > maxImage { return "单张图片最多 \(maxImage >> 20) MiB" }
-            let maxCount = maximum("chatAttachmentCount", chat.core.multiImage ? 9 : 1)
+            let maxCount = maximum("chatAttachmentCount", chat.core.multiImage ? 9 : 1, chat: chat)
             if chat.images.count + chat.files.count >= maxCount { return "每条消息最多 \(maxCount) 个附件" }
-            let maxBytes = maximum("chatAttachmentBytes", 20 << 20)
+            let maxBytes = maximum("chatAttachmentBytes", 20 << 20, chat: chat)
             let total = chat.images.reduce(0) { $0 + $1.data.count } + chat.files.reduce(0) { $0 + $1.data.count }
             if total + item.size > maxBytes { return "附件合计最多 \(maxBytes >> 20) MiB" }
             if chat.draft.split(whereSeparator: \.isWhitespace).first == "/goal" { return "目标只支持文字" }
@@ -286,137 +600,49 @@ struct ClipboardComposer: View {
         return nil
     }
 
-    private var sharedSuggestion: String? {
-        guard chat.draft.isEmpty, chat.suggestionText == nil, !chat.hasAttachments, !chat.loadingAttachment,
-              let item, item.kind == .text, problem(item) == nil, let preview = clipboard.preview,
-              let text = String(data: preview, encoding: .utf8), !text.isEmpty else { return nil }
-        return text + (preview.count < item.size ? "…" : "")
-    }
-
-    private var draft: Binding<String> {
-        Binding(get: { chat.draft }, set: { value in
-            let previous = chat.draft
-            if previous.isEmpty, value.unicodeScalars.count == 1,
-               value.unicodeScalars.first?.properties.generalCategory == .spaceSeparator,
-               sharedSuggestion != nil, let item {
-                take(item)
-            } else {
-                chat.draft = value
-                chat.acceptSuggestionOnSpace(previous: previous, input: value)
-            }
-        })
-    }
-
-    @available(iOS 18.0, *)
-    private var selection: Binding<TextSelection?> {
-        Binding(get: {
-            guard let selectedRange, let range = Range(selectedRange, in: chat.draft) else { return nil }
-            return TextSelection(range: range)
-        }, set: { value in
-            guard let value, case .selection(let range) = value.indices else { selectedRange = nil; return }
-            selectedRange = NSRange(range, in: chat.draft)
-        })
-    }
-
-    private func cursor() -> NSRange? {
-        if #available(iOS 18.0, *) { return selectedRange }
+    func cursor(chat: Chat, focused: Bool, allowAnyKind: Bool = false, clipboard: SharedClipboard) -> ClipboardSelection? {
+        guard focused, !chat.draft.isEmpty, allowAnyKind || clipboard.remote?.kind == .text else { return nil }
         let value = ClipCursor()
         UIApplication.shared.sendAction(#selector(UIResponder.orbitCaptureClipCursor(_:)), to: nil, from: value, for: nil)
-        return value.range
+        guard let selection = value.selection, selection.range(in: chat.draft) != nil else { return nil }
+        return selection
     }
 
-    @ViewBuilder private func input(_ placeholder: String) -> some View {
-        if #available(iOS 18.0, *) {
-            TextField(placeholder, text: draft, selection: selection, axis: .vertical)
-        } else {
-            TextField(placeholder, text: draft, axis: .vertical)
-        }
+    func resetForChat() {
+        work?.cancel()
+        error = nil
+        selectedRange = nil
+        insertedDraft = nil
     }
 
-    var body: some View {
-        let suggestion = chat.suggestionText ?? sharedSuggestion
-        VStack(alignment: .leading, spacing: 0) {
-            if let item {
-                previewRow(item)
-                    .id(item.id)
-                    .task(id: clipboard.online[item.source]) { await clipboard.loadPreview(for: item) }
-            }
-            ZStack(alignment: .topLeading) {
-                if let suggestion {
-                    (Text(verbatim: suggestion) + Text("  按空格接受").font(.caption))
-                        .foregroundStyle(.secondary).lineLimit(6).allowsHitTesting(false).accessibilityHidden(true)
-                }
-                input(suggestion == nil ? "在 \(chat.core.name) 上工作" : "")
-                    .focused(focus)
-                    .accessibilityIdentifier("compose")
-                    .accessibilityLabel("消息")
-                    .accessibilityHint(suggestion.map { "建议：\($0)。按空格接受。" } ?? "")
-                    .lineLimit(1...(compact ? 3 : 6))
-            }
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 14)
-            .contentShape(Rectangle())
-            .onTapGesture { focus.wrappedValue = true }
-        }
-        .onChange(of: reveal) { _, _ in hidden = nil; error = nil }
-        .sheet(item: $export) { selection in ClipSavePicker(file: selection.file) }
-        .onChange(of: clipboard.latest?.id) { _, _ in error = nil }
-        .onChange(of: ObjectIdentifier(chat)) { _, _ in work?.cancel(); error = nil; selectedRange = nil }
-        .onDisappear { work?.cancel() }
+    func cancel() {
+        work?.cancel()
     }
 
-    private func previewRow(_ item: ClipItem) -> some View {
-        let reason = problem(item)
-        let detail = reason ?? error ?? clipboard.previewError
-        let preview = sharedSuggestion == nil ? clipboard.preview : nil
-        return HStack(spacing: 6) {
-            ClipSummary(item: item, source: clipboard.source(item), preview: preview, detail: detail)
-            if work != nil {
-                ProgressView()
-            } else if reason != nil && !item.tooLarge && clipboard.online[item.source] != nil && !creating {
-                Button("另存") { save(item) }
-                    .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
-                    .disabled(clipboard.progress != nil || chat.loadingAttachment)
-            } else {
-                Button(item.kind == .text ? "插入" : "添加") { take(item) }
-                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
-                    .disabled(reason != nil || chat.loadingAttachment || clipboard.progress != nil)
-            }
-            Button {
-                work?.cancel()
-                hidden = item.id
-            } label: {
-                Image(systemName: "xmark").frame(width: 38, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("收起共享剪贴板")
-        }
-        .padding(.leading, 12).padding(.trailing, 2)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 7).padding(.top, 6)
-        .buttonStyle(.plain)
+    func hide(_ id: String) {
+        work?.cancel()
+        hidden = id
     }
 
-    private func save(_ item: ClipItem) {
-        guard work == nil else { return }
-        work = Task {
-            defer { work = nil }
-            do {
-                let file = try await clipboard.download(item)
-                try Task.checkCancellation()
-                guard item == clipboard.current, phase == .active else { return }
-                export = ClipboardExport(file: file)
-            } catch {
-                if !Task.isCancelled { chat.notice = error.localizedDescription }
-            }
-        }
-    }
-
-    private func take(_ item: ClipItem) {
-        guard work == nil, problem(item) == nil, !chat.loadingAttachment,
+    func take(_ item: ClipItem, chat: Chat, clipboard: SharedClipboard,
+              creating: Bool, phase: ScenePhase, focused: Bool, fromSheet: Bool = false,
+              onFocus: @escaping () -> Void) {
+        guard work == nil, !chat.loadingAttachment,
               clipboard.progress == nil, chat.editingQueueID == nil else { return }
         let original = chat.draft
-        let range = cursor()
+        let liveCursor = cursor(chat: chat, focused: focused, allowAnyKind: true, clipboard: clipboard)
+        let captured = liveCursor ?? (selectedRange?.range(in: original) != nil ? selectedRange : nil)
+        func report(_ message: String) {
+            if fromSheet { chat.notice = message } else { self.error = message }
+        }
+        if item.kind == .text, !fromSheet, !original.isEmpty, captured == nil {
+            report("请先在输入框中确认光标位置，再插入文字")
+            return
+        }
+        if let reason = problem(item, chat: chat, clipboard: clipboard, creating: creating, selection: captured) {
+            report(reason)
+            return
+        }
         let target = chat
         error = nil
         target.loadingAttachment = true
@@ -427,31 +653,42 @@ struct ClipboardComposer: View {
                 let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: file.url) }.value
                 try Task.checkCancellation()
                 guard item == clipboard.current, target.core.isPaired, target.editingQueueID == nil, phase == .active else { return }
-                if let reason = problem(item) { error = reason; return }
+                if let reason = problem(item, chat: target, clipboard: clipboard, creating: creating, selection: captured) {
+                    report(reason); return
+                }
                 switch item.kind {
                 case .text:
-                    guard original == target.draft, original.isEmpty || range == cursor() else { error = "草稿或光标已变化，请重新插入"; return }
-                    guard let value = String(data: data, encoding: .utf8), ClipItem.validText(value) else {
-                        error = "内容无效或包含授权信息"; return
+                    if !fromSheet {
+                        let currentCursor = cursor(chat: target, focused: focused, allowAnyKind: true, clipboard: clipboard)
+                        guard original.utf8.elementsEqual(target.draft.utf8), original.isEmpty || captured == (currentCursor ?? captured) else {
+                            report("草稿或光标已变化，请重新插入"); return
+                        }
+                    } else if !original.utf8.elementsEqual(target.draft.utf8) {
+                        report("草稿已变化，请重新插入"); return
                     }
-                    let selection = range.flatMap { Range($0, in: original) } ?? original.endIndex..<original.endIndex
+                    guard let value = String(data: data, encoding: .utf8), ClipItem.validText(value) else {
+                        report("内容无效或包含授权信息"); return
+                    }
+                    let selection = captured?.range(in: original) ?? original.endIndex..<original.endIndex
                     let start = selection.lowerBound.utf16Offset(in: original)
                     let updated = original.replacingCharacters(in: selection, with: value)
-                    guard updated.utf8.count <= maximum("chatTextBytes", 32 << 10) else {
-                        error = "插入后文字超出限制"
+                    guard updated.utf8.count <= maximum("chatTextBytes", 32 << 10, chat: target) else {
+                        report("插入后文字超出限制")
                         return
                     }
+                    if updated != original { insertedDraft = updated }
                     target.draft = updated
-                    selectedRange = NSRange(location: start + value.utf16.count, length: 0)
+                    let caret = start + value.utf16.count
+                    selectedRange = ClipboardSelection(text: updated, start: caret, end: caret)
                 case .image:
                     try SharedClipboard.checkImage(data)
                     if let image = try? DraftImage(queued: data) { target.images.append(image) }
                     else {
                         let image = try DraftImage(data)
                         let existing = target.images.reduce(0) { $0 + $1.data.count } + target.files.reduce(0) { $0 + $1.data.count }
-                        guard image.data.count <= maximum("chatImageBytes", 8 << 20),
-                              existing + image.data.count <= maximum("chatAttachmentBytes", 20 << 20) else {
-                            error = "图片转换后超出附件限制"; return
+                        guard image.data.count <= maximum("chatImageBytes", 8 << 20, chat: target),
+                              existing + image.data.count <= maximum("chatAttachmentBytes", 20 << 20, chat: target) else {
+                            report("图片转换后超出附件限制"); return
                         }
                         target.images.append(image)
                     }
@@ -459,17 +696,172 @@ struct ClipboardComposer: View {
                 case .clear: return
                 }
                 hidden = item.id
-                focus.wrappedValue = true
+                onFocus()
             } catch is CancellationError {
-                if !Task.isCancelled && item == clipboard.current { self.error = "取用已中断，请重试。" }
-            } catch { self.error = error.localizedDescription }
+                if !Task.isCancelled && item == clipboard.current { report("取用已中断，请重试。") }
+            } catch { report(error.localizedDescription) }
         }
     }
 }
 
-#Preview("共享文件") {
-    ClipSummary(item: ClipItem(id: "sample", at: 0, source: "peer", kind: .file, name: "设备说明.pdf", size: 240_000),
-                source: "iPad", preview: nil, detail: nil).padding()
+struct ClipboardSuggestionPill: View {
+    let chat: Chat
+    let clipboard: SharedClipboard
+    @Bindable var model: ClipboardDraftModel
+    let accent: Color
+    let focused: Bool
+    let creating: Bool
+    let onFocus: () -> Void
+    @Environment(\.scenePhase) private var phase
+
+    private var item: ClipItem? {
+        model.activeItem(chat: chat, clipboard: clipboard, phase: phase, focused: focused, creating: creating)
+    }
+
+    private func inlineText(_ item: ClipItem) -> String {
+        if item.kind == .text {
+            if let preview = clipboard.preview, let value = String(data: preview, encoding: .utf8) {
+                let compact = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                return compact.isEmpty ? "共享文字" : compact
+            }
+            return clipboard.previewError != nil ? "共享文字" : "正在加载预览…"
+        }
+        return item.title
+    }
+
+    var body: some View {
+        Group {
+            if let item {
+                let detail = model.error ?? clipboard.previewError
+                HStack(spacing: 4) {
+                    Button {
+                        model.take(item, chat: chat, clipboard: clipboard, creating: creating,
+                                   phase: phase, focused: focused, onFocus: onFocus)
+                    } label: {
+                        HStack(spacing: 9) {
+                            clipThumbnail(item: item, preview: clipboard.preview, size: 36, tint: accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: inlineText(item))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(verbatim: detail ?? "来自 \(clipboard.source(item)) · \(item.bytes)")
+                                    .font(.caption)
+                                    .foregroundStyle(detail != nil ? Color.red : Color.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if model.work != nil {
+                                ProgressView().controlSize(.small)
+                                    .padding(.horizontal, 6)
+                            } else {
+                                Text(item.kind == .text ? "插入" : "添加")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(accent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(accent.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        .padding(.vertical, 5)
+                        .padding(.leading, 6)
+                        .padding(.trailing, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.work != nil || chat.loadingAttachment || clipboard.progress != nil)
+
+                    Button {
+                        model.hide(item.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 30, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起共享剪贴板")
+                }
+                .padding(.trailing, 4)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.12), lineWidth: 0.6)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                .padding(.bottom, 6)
+                .id(item.id)
+                .task(id: clipboard.connectionID(for: item)) { await clipboard.loadPreview(for: item) }
+            }
+        }
+        .sheet(item: $model.export) { selection in ClipSavePicker(file: selection.file) }
+        .onChange(of: clipboard.latest?.id) { _, _ in model.error = nil }
+    }
+}
+
+struct ClipboardComposer: View {
+    @Bindable var chat: Chat
+    let clipboard: SharedClipboard
+    @Bindable var model: ClipboardDraftModel
+    let focus: FocusState<Bool>.Binding
+    let compact: Bool
+
+    @available(iOS 18.0, *)
+    private var selection: Binding<TextSelection?> {
+        Binding(get: {
+            guard let range = model.selectedRange?.range(in: chat.draft) else { return nil }
+            return TextSelection(range: range)
+        }, set: { value in
+            // SwiftUI may deliver indices from an earlier edit or the placeholder.
+            // Never apply those String.Index values to the current draft.
+            model.selectedRange = value == nil ? nil : model.cursor(chat: chat, focused: focus.wrappedValue, clipboard: clipboard)
+        })
+    }
+
+    @ViewBuilder private func input(_ placeholder: String) -> some View {
+        if #available(iOS 18.0, *), clipboard.enabled {
+            TextField(placeholder, text: $chat.draft, selection: selection, axis: .vertical)
+        } else {
+            TextField(placeholder, text: $chat.draft, axis: .vertical)
+        }
+    }
+
+    var body: some View {
+        let suggestion = chat.suggestionText
+        ZStack(alignment: .topLeading) {
+            if let suggestion {
+                (Text(verbatim: suggestion) + Text("  按空格接受").font(.caption))
+                    .foregroundStyle(.secondary).lineLimit(6).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            input(suggestion == nil ? "在 \(chat.core.name) 上工作" : "")
+                // Let the editor commit the space before replacing it.
+                // A second write inside the binding setter can be lost.
+                .onChange(of: chat.draft) { previous, input in
+                    // A shared item can itself be a single space.
+                    if let insertedDraft = model.insertedDraft {
+                        model.insertedDraft = nil
+                        if input == insertedDraft { return }
+                    }
+                    chat.acceptSuggestionOnSpace(previous: previous, input: input)
+                }
+                .focused(focus)
+                .accessibilityIdentifier("compose")
+                .accessibilityLabel("消息")
+                .accessibilityHint(suggestion.map { "建议：\($0)。按空格接受。" } ?? "")
+                .lineLimit(1...(compact ? 3 : 6))
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.horizontal, 14)
+        .contentShape(Rectangle())
+        .onTapGesture { focus.wrappedValue = true }
+        .onChange(of: ObjectIdentifier(chat)) { _, _ in model.resetForChat() }
+        .onDisappear { model.cancel() }
+    }
 }
 
 #Preview("共享剪贴板 · 未加入工作空间") {

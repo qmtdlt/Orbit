@@ -275,6 +275,15 @@ pub fn start_monitor(on_change: impl Fn(Capture) + Send + Sync + 'static) -> Res
     Ok(monitor)
 }
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn clip_copy_local(text: String, private_link: bool) -> Result<()> {
+    if text.contains('\0') {
+        return Err("文本包含系统剪贴板不支持的字符".into());
+    }
+    system::write_local(&text, private_link)
+}
+
 pub fn copy_text(text: &str) -> Result<()> {
     if text.contains('\0') {
         return Err("文本包含系统剪贴板不支持的字符".into());

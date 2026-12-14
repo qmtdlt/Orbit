@@ -99,7 +99,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         if (!active || creationFields == null || error != null) return@LaunchedEffect
         try {
             val row = chat.createSession(link.project.id, creationFields)
-            val connected = Chat(core, row.id, true)
+            val connected = Chat(core, row.id, creationFields)
             if (recovery != null) chat.copyDraft(connected) else connected.draft = chat.draft
             ensureActive()
             home.created(chat, row, connected)
@@ -173,19 +173,20 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
                             LinkText(error.orEmpty() + " · 重试", Accent) { attempt++; error = null }
                             if (recovery != null) LinkText("返回原会话") { recovery = null; error = null }
                         } else if (creationFields != null || chat.writer.state == "loading") Hint(if (creationFields != null) "正在创建会话" else "正在同步会话")
-                        val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
-                        val showsPendingRow = chat.pending != null && !chat.sending
-                        queueView(chat, compact, !showsPendingRow, ::focus)
-                        chat.pending?.takeUnless { chat.sending }?.let { pending ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(pending.text.ifEmpty { pending.files.firstOrNull()?.name ?: "图片" }, Modifier.weight(1f),
-                                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                LinkText("重试同一条", Accent, !chat.action && chat.writer.allowsSubmission(core.chatDelivery), 14) { chat.retry(pending.requestId) }
-                                if (chat.rejected) LinkText("移除", Danger, !chat.action, 14) { chat.discardRejected(pending.requestId) }
-                            }
-                        }
                         Composer(chat, requester, creationFields != null, attachmentsOpen, { attachmentsOpen = it },
-                            { plugins = true }, { options = it }, ::focus) {
+                            { plugins = true }, { options = it }, ::focus, queue = {
+                                val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
+                                val showsPendingRow = chat.pending != null && !chat.sending
+                                queueView(chat, compact, !showsPendingRow, ::focus)
+                                chat.pending?.takeUnless { chat.sending }?.let { pending ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(pending.text.ifEmpty { pending.files.firstOrNull()?.name ?: "图片" }, Modifier.weight(1f),
+                                            fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        LinkText("重试同一条", Accent, !chat.action && chat.writer.allowsSubmission(core.chatDelivery), 14) { chat.retry(pending.requestId) }
+                                        if (chat.rejected) LinkText("移除", Danger, !chat.action, 14) { chat.discardRejected(pending.requestId) }
+                                    }
+                                }
+                            }) {
                             focusManager.clearFocus()
                             attachmentsOpen = false
                             chat.notice = null
@@ -219,7 +220,8 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
 }
 
 @Composable private fun Composer(chat: Chat, requester: FocusRequester, creating: Boolean, show: Boolean, present: (Boolean) -> Unit,
-                                 plugins: () -> Unit, options: (OptionsOrigin) -> Unit, focus: () -> Unit, record: () -> Unit) {
+                                 plugins: () -> Unit, options: (OptionsOrigin) -> Unit, focus: () -> Unit,
+                                 queue: @Composable () -> Unit = {}, record: () -> Unit) {
     val core = chat.core
     val focusManager = LocalFocusManager.current
     val mode = core.store.sendMode
@@ -246,10 +248,11 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
     fun send(requested: ChatSendMode) {
         if (chat.send(requested)) focusManager.clearFocus()
     }
-    val clipboard = ChatClipboard(chat, editor, composing && !show && !creating, { value ->
+    val openClipboard = ChatClipboard(chat, editor, composing && !show && !creating, { value ->
         selection = value
         chat.draft = value.text
     }, focus)
+    queue()
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Paper)
         .border(.8.dp, Ink.copy(.19f), RoundedCornerShape(22.dp)).padding(vertical = 2.dp)) {
         if (chat.live?.planMode == true) Row(Modifier.padding(start = 8.dp, top = 2.dp).clip(CircleShape)
@@ -265,14 +268,9 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         val accent = Accent
         BasicTextField(editor, { next ->
             val previous = chat.draft
-            if (clipboard.ghost != null && chat.suggestionText == null && previous.isEmpty() &&
-                next.text.singleOrNull()?.category == CharCategory.SPACE_SEPARATOR) {
-                clipboard.insert()
-            } else {
-                selection = next
-                chat.draft = next.text
-                chat.acceptSuggestionOnSpace(previous, next.text)
-            }
+            selection = next
+            chat.draft = next.text
+            chat.acceptSuggestionOnSpace(previous, next.text)
         }, Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("compose").semantics { contentDescription = "消息" }.padding(horizontal = 14.dp, vertical = 8.dp).focusRequester(requester).onFocusChanged { composing = it.isFocused }
             .onPreviewKeyEvent {
                 if (it.type == KeyEventType.KeyDown && it.key == Key.Enter && (it.isCtrlPressed || it.isMetaPressed)) {
@@ -282,7 +280,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
             textStyle = TextStyle(color = Ink, fontSize = 17.sp, lineHeight = 22.sp), decorationBox = { input ->
                 Box {
                     if (chat.draft.isEmpty()) {
-                        val suggestion = chat.suggestionText ?: clipboard.ghost
+                        val suggestion = chat.suggestionText
                         Text(if (suggestion == null) "在 ${core.name} 上工作" else "$suggestion  按空格接受",
                             fontSize = 17.sp, color = Muted.copy(if (suggestion == null) .64f else 1f), maxLines = 6)
                     }
@@ -292,7 +290,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             if (core.chatDelivery && !creating) Box {
                 ActionIcon(Icons.Rounded.Add, "添加附件", !busy && !chat.loadingAttachment, size = 26, modifier = Modifier.testTag("添加图片")) { present(!show) }
-                attachments(chat, show, { present(false) }, focus, plugins, clipboard.open)
+                attachments(chat, show, { present(false) }, focus, plugins, openClipboard)
             }
             Row(Modifier.weight(1f).height(44.dp).clickable(!busy && chat.canOpenSettings) { chat.openControls { options(OptionsOrigin.model) } }
                 .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

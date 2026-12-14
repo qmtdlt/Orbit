@@ -29,8 +29,8 @@ type creation struct {
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		RequestID, Model string
-		Effort           string `json:"reasoning_effort"`
+		RequestID string
+		sessionSettings
 	}
 	if !body(w, r, &b) {
 		return
@@ -102,18 +102,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	timer := time.AfterFunc(75*time.Second, cancel)
 	id, client, err := s.archive.NewWriter(ctx, project)
 	if live, ok := client.(liveWriter); err == nil && ok {
-		for _, pref := range []struct{ id, value string }{{"model", b.Model}, {"reasoning_effort", b.Effort}} {
-			if pref.value == "" {
-				continue
-			}
-			// Setting the model may replace the available reasoning levels.
-			snapshot, _ := live.Snapshot()
-			if current, supported := optionValue(snapshot, pref.id, pref.value); supported && current != pref.value {
-				if err = live.Configure(pref.id, pref.value); err != nil {
-					break
-				}
-			}
-		}
+		err = b.sessionSettings.apply(live)
 	}
 	timer.Stop()
 	s.lockOutbox(id)

@@ -24,6 +24,7 @@ import {
 import { beforeClose, load, save } from './store'
 import { confirmAction } from './confirm'
 import { completed, preferences } from './preferences'
+import { approvalDefaults, creationDefaults, engineSelection, rememberApproval } from './sessionPreferences'
 import {
   api,
   beforeQuarantine,
@@ -38,8 +39,6 @@ import {
   type Tab,
   wait,
   agent,
-  defaults,
-  rememberSettings,
   indicators,
   cacheLibrary,
   closingChat,
@@ -174,6 +173,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const reload = ref(0)
   const editingId = ref<string>()
   let editChanged = false
+  // A message taken back for editing owns its snapshot. Changing its picker
+  // must not reconfigure the writer or set the next new conversation's defaults.
+  let messageOnly = false
   let cursor = '',
     disposed = false
   let cacheTimer = 0
@@ -214,12 +216,17 @@ export function useSession(tab: Tab, visible: () => boolean) {
       unconfirmed.value,
       editingId.value,
       editChanged,
+      messageOnly,
     )
   }
   watch(
     [draft, files, nextSettings],
     () => {
       if (!loaded.value || disposed) return
+      if (messageOnly && !draft.value && !files.value.length) {
+        messageOnly = false
+        nextSettings.value = {}
+      }
       if (editingId.value) editChanged = true
       if (!session.id) {
         if (tab.creation) tab.creation.hasDraft = !!draft.value || !!files.value.length
@@ -261,6 +268,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
           draft.value = item.text
           files.value = item.files.map(unpackFile)
           nextSettings.value = item.settings || {}
+          messageOnly = !!item.messageOnly || !!item.edit
         }
         for (const saved of stored) {
           const local = {
@@ -566,10 +574,10 @@ export function useSession(tab: Tab, visible: () => boolean) {
         !visible()
       )
         return
-      const { model, reasoning_effort } = defaults(tab)
+      const initial = creationDefaults(host.id, agent(project), host.info)
       const row = await api<Session>(host, 'projects/' + project.id + '/sessions', {
         requestId: tab.firstId,
-        ...(host.info.sessionDefaults === '1' ? { model, reasoning_effort } : {}),
+        ...initial.body,
       })
       if (!row.id || row.projectId !== project.id || row.id === session.id)
         throw Error('新会话无效，已保留草稿')
@@ -581,7 +589,8 @@ export function useSession(tab: Tab, visible: () => boolean) {
         return
       }
       next.firstId = crypto.randomUUID()
-      await saveDraft(next, draft.value, files.value, nextSettings.value, [])
+      next.initialOptions = initial.onConnect
+      await saveDraft(next, draft.value, files.value, nextSettings.value, [], undefined, false, messageOnly)
       if (disposed || cancelled() || host.revoked || tab.draftPrefix !== host.draftPrefix) {
         releaseClosedChat(host, row.id)
         return
@@ -798,7 +807,6 @@ export function useSession(tab: Tab, visible: () => boolean) {
     if (local.files.length && (!item.queue || !item.waiting)) item.uploads = local.files
     item.local = undefined
     tab.firstId = undefined
-    if (local.settings) rememberSettings(tab, local.settings)
     if (indicators[tab.key] === 'pending') indicators[tab.key] = 'busy'
     if (session.title === '新会话')
       session.title = local.text.slice(0, 44) || local.files[0]?.name || '新会话'
@@ -904,11 +912,20 @@ export function useSession(tab: Tab, visible: () => boolean) {
 
   let restoreLease = '',
     attempted = new Set<string>()
+  let modelRestore: Settings | undefined
+  let pendingApproval: string | undefined
+  function sessionDefaults() {
+    return {
+      ...approvalDefaults(host.id, agent(project)),
+      ...(tab.firstId ? tab.initialOptions : undefined),
+    }
+  }
   async function restoreOptions(key: string, next: Live) {
     if (!visible() && !preparing.value) return
     if (restoreLease !== key) {
       restoreLease = key
       attempted = new Set()
+      modelRestore = undefined
     }
     if (
       working.value ||
@@ -922,7 +939,15 @@ export function useSession(tab: Tab, visible: () => boolean) {
       unconfirmed.value.some((m) => m.uncertain)
     )
       return
-    const wanted = { ...defaults(tab), ...nextSettings.value }
+    // A queued approval can become a preference only after the writer
+    // actually reports it. A receipt alone just means the item was accepted.
+    if (pendingApproval && !messageOnly && !host.revoked && tab.draftPrefix === host.draftPrefix) {
+      if (next.options.some((o) => o.configId === 'mode' && o.currentValue === pendingApproval)) {
+        rememberApproval(host.id, agent(project), pendingApproval)
+        pendingApproval = undefined
+      } else if (!nextSettings.value.mode) pendingApproval = undefined
+    }
+    const wanted = { ...sessionDefaults(), ...modelRestore, ...(messageOnly ? {} : nextSettings.value) }
     for (const id of promptSettingOrder) {
       const option = next.options.find((o) => o.configId === id),
         value = wanted[id]
@@ -941,30 +966,72 @@ export function useSession(tab: Tab, visible: () => boolean) {
       // Wait for the updated options before enabling the first send.
       return true
     }
+    // Model-dependent choices may disappear on the refreshed option list.
+    // Show the writer's actual values instead of submitting a stale combination.
+    if (!messageOnly && (modelRestore || nextSettings.value.model || tab.initialOptions)) {
+      const unsupported = ['reasoning_effort', 'fast-mode'].filter((id) => {
+        const value = wanted[id]
+        const option = next.options?.find((o) => o.configId === id)
+        return value && option?.currentValue !== value && !option?.options.some((o) => o.value === value)
+      })
+      if (unsupported.length) {
+        for (const id of unsupported) delete nextSettings.value[id]
+        notify('当前模型不支持原来的思考程度或速度，请核对会话设置')
+      }
+    }
+    tab.initialOptions = undefined
+    modelRestore = undefined
     if (
+      !messageOnly &&
       Object.keys(nextSettings.value).length &&
       Object.entries(nextSettings.value).every(([id, v]) =>
         next.options?.some((o) => o.configId === id && o.currentValue === v),
       )
     ) {
-      rememberSettings(tab, nextSettings.value)
       nextSettings.value = {}
     }
   }
   async function selectSetting(configId: string, value: string) {
     if (resuming.value || !lease.value || working.value || configuring.value) return
+    if (messageOnly) {
+      nextSettings.value = { ...nextSettings.value, [configId]: value }
+      return
+    }
+    const choice = engineSelection(agent(project), live.value?.options, nextSettings.value, configId, value)
+    if (configId !== 'mode' && !choice) return
     if (running.value || writer.value.state === 'busy' || writer.value.outbox?.length) {
-      const settings = { ...nextSettings.value, [configId]: value }
+      // A queued predecessor may switch models before the next send.
+      // Keep the entire selection the user just saw, as on mobile.
+      const settings = { ...nextSettings.value, ...choice?.selected, [configId]: value }
       const mode = live.value?.options?.find((o) => o.configId === 'mode')?.currentValue
       if (!settings.mode && mode) settings.mode = mode
       nextSettings.value = settings
       attempted.clear()
+      if (configId === 'model') modelRestore = choice?.selected
+      if (configId === 'mode') pendingApproval = value
+      if (!host.revoked && tab.draftPrefix === host.draftPrefix) choice?.confirm()
       return
     }
     working.value = true
     try {
-      await request('config', { lease: lease.value, configId, value })
-      rememberSettings(tab, { [configId]: value })
+      const key = lease.value
+      const accepted = await request<boolean>('config', { lease: key, configId, value })
+      if (!accepted) throw Error('电脑未确认设置，请重试')
+      if (host.revoked || tab.draftPrefix !== host.draftPrefix) return
+      if (configId === 'mode') {
+        pendingApproval = undefined
+        rememberApproval(host.id, agent(project), value)
+      } else choice?.confirm()
+      if (key !== lease.value) return
+      // The config acknowledgement may arrive before the live update.
+      // A second selection must include this first confirmed change.
+      const option = live.value?.options?.find((o) => o.configId === configId)
+      if (option) option.currentValue = value
+      if (configId === 'model') {
+        modelRestore = choice?.selected
+        attempted.clear()
+        preparing.value = true
+      }
       if (nextSettings.value[configId]) delete nextSettings.value[configId]
       attempted.add(configId)
     } catch (e) {
@@ -1000,6 +1067,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
           draft.value = item.text
           files.value = attachments
           nextSettings.value = item.settings || {}
+          messageOnly = true
+          modelRestore = undefined
+          pendingApproval = undefined
           editingId.value = item.id
           editChanged = false
         }
@@ -1008,6 +1078,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
       draft.value = item.text
       files.value = attachments
       nextSettings.value = item.settings || {}
+      messageOnly = true
+      modelRestore = undefined
+      pendingApproval = undefined
       editingId.value = undefined
       editChanged = false
       delete writer.value.outboxVersion
@@ -1048,7 +1121,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const canSend = computed(() => canSubmit.value && hasDraft.value)
   function send(alternate = false) {
     if (!canSend.value) return
-    const original = { text: draft.value, settings: nextSettings.value }
+    const original = { text: draft.value, settings: nextSettings.value, messageOnly }
     const text = original.text.trim()
     if (new TextEncoder().encode(text).length > 32768) return notify('消息不能超过 32 KB')
     if (
@@ -1070,7 +1143,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
       original.settings,
       live.value?.options,
       earlierSettings,
-      !lease.value && host.info.queuedSettings === '1' ? defaults(tab) : undefined,
+      !lease.value && host.info.queuedSettings === '1' ? sessionDefaults() : undefined,
     )
     const hasSettings = !!Object.keys(settings).length
     if (hasSettings && host.info.queuedSettings !== '1')
@@ -1094,13 +1167,15 @@ export function useSession(tab: Tab, visible: () => boolean) {
         (running.value || writer.value.state === 'busy' || !!writer.value.outbox?.length),
     })
     outgoing.push(item)
+    messageOnly = false
+    modelRestore = undefined
     draft.value = ''
     files.value = []
     nextSettings.value = {}
     pendingWrite = deliver(item, original)
   }
 
-  async function deliver(item: Outgoing, original?: { text: string; settings: Settings }) {
+  async function deliver(item: Outgoing, original?: { text: string; settings: Settings; messageOnly: boolean }) {
     const local = item.local
     if (!local || !canSubmit.value) return
     const { requestId, text, mode, settings } = local
@@ -1172,6 +1247,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
         draft.value = original.text
         files.value = local.files
         nextSettings.value = original.settings
+        messageOnly = original.messageOnly
         forgetOutgoing(item)
       }
       if (!local.uncertain && indicators[tab.key] === 'pending') delete indicators[tab.key]
@@ -1198,6 +1274,9 @@ export function useSession(tab: Tab, visible: () => boolean) {
     draft.value = item.local.text
     files.value = item.local.files
     nextSettings.value = item.local.settings || {}
+    messageOnly = true
+    modelRestore = undefined
+    pendingApproval = undefined
     forgetOutgoing(item)
     if (indicators[tab.key] === 'pending' && !unconfirmed.value.some((m) => m.uncertain))
       delete indicators[tab.key]

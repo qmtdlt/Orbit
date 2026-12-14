@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { copyText } from './clipboard'
 import MarkdownIt from 'markdown-it'
 import { computed } from 'vue'
 import { reading, speak } from './preferences'
@@ -30,7 +31,7 @@ async function share() {
 }
 async function copy(text: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    await copyText(text)
     notify('已复制')
   } catch (e) {
     notify(e)

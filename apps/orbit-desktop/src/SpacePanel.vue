@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { copyText } from './clipboard'
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import QRCode from 'qrcode'
@@ -255,7 +256,7 @@ async function old(s: AbortSignal) {
 }
 async function copy() {
   try {
-    await navigator.clipboard.writeText(out.value)
+    await copyText(out.value, true)
     info.value =
       '已复制，请只发给可信设备。' + (page.value === 'legacy' && keys ? '核对码 ' + pendingCode.value : '')
   } catch {

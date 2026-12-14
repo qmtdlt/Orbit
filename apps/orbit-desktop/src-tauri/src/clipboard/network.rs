@@ -36,20 +36,17 @@ impl Target {
     }
 }
 
-fn lan_ips() -> Vec<(Ipv4Addr, Ipv4Addr)> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|iface| {
-            if let if_addrs::IfAddr::V4(a) = iface.addr {
-                if a.ip.is_private() && a.netmask != Ipv4Addr::UNSPECIFIED {
-                    return Some((a.ip, a.netmask));
-                }
-            }
-            None
-        })
-        .collect()
+fn same_lan(local: Ipv4Addr, prefix: u8, peer: Ipv4Addr) -> bool {
+    if !local.is_private() || !peer.is_private() || local == peer || !(1..=31).contains(&prefix) {
+        return false;
+    }
+    // On Windows if-addrs 0.13 can pick a host /32 from the adapter's
+    // prefix list as its netmask. prefixlen comes from this unicast address.
+    let hosts = u32::MAX >> prefix;
+    let host = u32::from(peer) & hosts;
+    (u32::from(local) ^ u32::from(peer)) <= hosts && (hosts == 1 || (host != 0 && host != hosts))
 }
+
 fn route(ip: IpAddr) -> Option<bool> {
     let IpAddr::V4(ip) = ip else { return None };
     let bytes = ip.octets();
@@ -57,11 +54,8 @@ fn route(ip: IpAddr) -> Option<bool> {
         return Some(false);
     }
     if ip.is_private()
-        && lan_ips().iter().any(|&(local, mask)| {
-            let mask = u32::from(mask);
-            (u32::from(ip) ^ u32::from(local)) & mask == 0
-                && ip != local
-                && (u32::from(ip) | mask) != u32::MAX
+        && if_addrs::get_if_addrs().unwrap_or_default().into_iter().any(|iface| {
+            matches!(iface.addr, if_addrs::IfAddr::V4(a) if same_lan(a.ip, a.prefixlen, ip))
         })
     {
         return Some(true);
@@ -77,18 +71,18 @@ fn instance(key: &str) -> String {
 }
 
 impl Node {
-    fn session(self: &Arc<Self>, mut stream: TcpStream, expected: Option<&str>, lan: bool) {
-        let Some((key, mut tx, mut rx)) = wire::handshake(&mut stream, self, expected, lan) else {
-            return;
-        };
-        let Ok(socket) = stream.try_clone() else {
-            return;
-        };
-        let Ok(mut writer) = stream.try_clone() else {
-            return;
-        };
+    fn session(
+        self: &Arc<Self>,
+        mut stream: TcpStream,
+        expected: Option<&str>,
+        lan: bool,
+    ) -> Option<()> {
+        let (key, mut tx, mut rx) = wire::handshake(&mut stream, self, expected, lan)?;
+        let socket = stream.try_clone().ok()?;
+        let mut writer = stream.try_clone().ok()?;
         let (send, queue) = mpsc::sync_channel(16);
         let peer = Arc::new(Peer {
+            session: Uuid::new_v4().to_string(),
             socket,
             send,
             lan,
@@ -98,11 +92,11 @@ impl Node {
         {
             let mut state = self.state.lock().unwrap();
             if !self.running() {
-                return;
+                return None;
             }
             if let Some(previous) = state.links.get(&key) {
                 if (previous.lan, previous.preferred) >= (peer.lan, peer.preferred) {
-                    return;
+                    return Some(());
                 }
                 previous.close();
             }
@@ -144,6 +138,7 @@ impl Node {
             drop(state);
             self.changed();
         }
+        Some(())
     }
 
     pub(super) fn listen(self: &Arc<Self>) -> Result<thread::JoinHandle<()>, String> {
@@ -171,7 +166,7 @@ impl Node {
                         let (node, count) = (node.clone(), count.clone());
                         count.fetch_add(1, Ordering::Relaxed);
                         thread::spawn(move || {
-                            node.session(stream, None, lan);
+                            let _ = node.session(stream, None, lan);
                             count.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
@@ -203,8 +198,11 @@ impl Node {
                 if let Ok(socket) =
                     TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_millis(1600))
                 {
-                    node.session(socket, Some(&target.0), lan);
-                    break;
+                    // A stale manual address may now belong to another Orbit
+                    // client. A TCP connection alone is not an authenticated hit.
+                    if node.session(socket, Some(&target.0), lan).is_some() {
+                        break;
+                    }
                 }
             }
             node.state.lock().unwrap().dialing.remove(&target);
@@ -232,7 +230,7 @@ impl Node {
             self.state.lock().unwrap().notice = Some("局域网发现不可用，请手动填写对端 IP".into());
             self.changed();
         }
-        let mut found: HashMap<String, Vec<Ipv4Addr>> = HashMap::new();
+        let mut found: HashMap<String, (String, Vec<Ipv4Addr>)> = HashMap::new();
         let mut next = Instant::now();
         while self.running() {
             if let Some(rx) = &events {
@@ -254,24 +252,23 @@ impl Node {
                                 .filter(Ipv4Addr::is_private)
                                 .take(4)
                                 .collect::<Vec<_>>();
-                            if found.get(key) != Some(&ips) {
-                                found.insert(key.clone(), ips);
+                            let entry = (name, ips);
+                            if !entry.1.is_empty() && found.get(key) != Some(&entry) {
+                                found.insert(key.clone(), entry);
                                 next = Instant::now();
                             }
                         }
                     } else if let ServiceEvent::ServiceRemoved(_, name) = event {
-                        found.retain(|key, _| {
-                            !name
-                                .to_ascii_lowercase()
-                                .starts_with(&instance(key).to_ascii_lowercase())
-                        });
+                        // A late goodbye for the old name must not remove a
+                        // newly resolved service with a conflict suffix.
+                        found.retain(|_, (current, _)| !current.eq_ignore_ascii_case(&name));
                     }
                 }
             }
             if Instant::now() >= next {
                 for (key, target) in &self.targets {
                     let mut ips = target.addresses.clone();
-                    if let Some(more) = found.get(key) {
+                    if let Some((_, more)) = found.get(key) {
                         ips.extend(more);
                     }
                     let mut seen = HashSet::new();
@@ -287,5 +284,26 @@ impl Node {
         if let Some(d) = daemon {
             let _ = d.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_uses_the_address_prefix_and_excludes_non_hosts() {
+        let local = Ipv4Addr::new(192, 168, 1, 20);
+        let phone = Ipv4Addr::new(192, 168, 1, 98);
+        assert!(same_lan(local, 24, phone));
+        assert!(!same_lan(local, 26, phone));
+        assert!(!same_lan(local, 24, local));
+        assert!(!same_lan(local, 24, Ipv4Addr::new(192, 168, 1, 0)));
+        assert!(!same_lan(local, 24, Ipv4Addr::new(192, 168, 1, 255)));
+        assert!(same_lan(local, 31, Ipv4Addr::new(192, 168, 1, 21)));
+        for prefix in [0, 32, 255] {
+            assert!(!same_lan(local, prefix, phone));
+        }
+        assert!(!same_lan(local, 1, Ipv4Addr::new(100, 64, 0, 1)));
     }
 }

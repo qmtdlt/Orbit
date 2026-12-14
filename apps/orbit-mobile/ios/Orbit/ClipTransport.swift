@@ -8,10 +8,18 @@ import Network
 struct ClipPeer: Codable, Equatable {
     var policy: ConnectionPolicy = .automatic
     var address = ""
-    var hostID: String?
+    var needsConfirmation: Bool?
 
     static func instance(_ key: String) -> String {
         "OC-" + SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func instanceBase(_ name: String) -> String? {
+        // DNS-SD may add a conflict suffix during a quick restart.
+        let lower = name.lowercased()
+        guard lower.range(of: #"^oc-[0-9a-f]{16}(?: \([0-9]+\)|-[0-9]+)?$"#, options: .regularExpression) != nil
+        else { return nil }
+        return String(lower.prefix(19))
     }
 
     static func isTailnet(_ address: String) -> Bool {
@@ -289,6 +297,9 @@ private struct ClipCipher {
 
     private func maintain(ping: Bool) {
         for (key, peer) in peers {
+            if ping, channel(key) == nil, discovered[key] == nil {
+                services[key]?.resolve(withTimeout: 5)
+            }
             if let channel = channel(key) {
                 if channel.lastRead.duration(to: .now) >= .seconds(60) || !peer.accepts(channel.address) {
                     channel.close()
@@ -363,8 +374,8 @@ private struct ClipCipher {
 
 extension ClipTransport: @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        guard browser === self.browser, let key = peers.first(where: {
-            $0.value.policy != .tailscaleOnly && ClipPeer.instance($0.key) == service.name
+        guard browser === self.browser, let base = ClipPeer.instanceBase(service.name), let key = peers.first(where: {
+            $0.value.policy != .tailscaleOnly && ClipPeer.instance($0.key).lowercased() == base
         })?.key else { return }
         services[key]?.stop()
         services[key] = service
@@ -375,7 +386,7 @@ extension ClipTransport: @preconcurrency NetServiceBrowserDelegate, @preconcurre
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
         guard browser === self.browser,
-              let key = services.first(where: { $0.value.name == service.name })?.key else { return }
+              let key = services.first(where: { $0.value.name.caseInsensitiveCompare(service.name) == .orderedSame })?.key else { return }
         services.removeValue(forKey: key)?.stop()
         discovered[key] = nil
     }

@@ -168,7 +168,7 @@ func (s *workspaceStore) hostOrder() *hostOrder {
 }
 
 // Called with p.mu held, only after verifying the pairing and workspace membership.
-func (p *pairs) workspaceReply(w http.ResponseWriter, bound bool, rename *renameComputer, order *hostOrder) {
+func (p *pairs) workspaceReply(w http.ResponseWriter, device Device, bound bool, rename *renameComputer, order *hostOrder) {
 	t := p.space.trust
 	name := p.space.computerName()
 	currentOrder := p.space.hostOrder()
@@ -229,7 +229,9 @@ func (p *pairs) workspaceReply(w http.ResponseWriter, bound bool, rename *rename
 			return
 		}
 	}
-	send(w, 200, map[string]any{"envelope": t.Envelope, "bound": bound, "computerName": name, "hostOrder": currentOrder})
+	reply := map[string]any{"envelope": t.Envelope, "bound": bound, "computerName": name, "hostOrder": currentOrder}
+	p.addQuickPromptRequest(device, reply)
+	send(w, 200, reply)
 }
 
 type workspaceRequest struct {
@@ -243,6 +245,7 @@ type workspaceStore struct {
 	pending    *workspaceRequest
 	challenges map[string]time.Time
 	invite     *workspaceInvitation
+	pulls      map[string]*quickPromptPull
 }
 
 func (p *pairs) loadWorkspace() error {
@@ -283,6 +286,7 @@ func (p *pairs) saveWorkspace(t workspaceTrust) error {
 		p.space.invite = nil
 	}
 	p.space.trust = t
+	p.pruneQuickPromptPulls()
 	return nil
 }
 func (p *pairs) active(d Device) bool {
@@ -545,7 +549,9 @@ func (s *Server) workspaceRevision(w http.ResponseWriter, req *http.Request) {
 		problem(w, 403, "请同步工作空间授权")
 		return
 	}
-	send(w, 200, map[string]any{"root": t.roster.Root, "revision": t.roster.Revision, "computerName": p.space.computerName(), "hostOrder": p.space.hostOrder()})
+	reply := map[string]any{"root": t.roster.Root, "revision": t.roster.Revision, "computerName": p.space.computerName(), "hostOrder": p.space.hostOrder()}
+	p.addQuickPromptRequest(d, reply)
+	send(w, 200, reply)
 }
 
 func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
@@ -602,7 +608,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 				return
 			}
 			p.space.pending = nil
-			p.workspaceReply(w, false, b.Rename, b.Order)
+			p.workspaceReply(w, d, false, b.Rename, b.Order)
 			return
 		}
 		a := p.space.pending
@@ -640,7 +646,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 			workspaceDenied(w)
 			return
 		}
-		p.workspaceReply(w, b.Adopt, b.Rename, b.Order)
+		p.workspaceReply(w, p.devices[digest(cookie.Value)], b.Adopt, b.Rename, b.Order)
 		return
 	}
 	if d.ID != t.Owner && d.WorkspaceKey == "" {
@@ -663,7 +669,7 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 		workspaceDenied(w)
 		return
 	}
-	p.workspaceReply(w, d.WorkspaceKey != "", b.Rename, b.Order)
+	p.workspaceReply(w, d, d.WorkspaceKey != "", b.Rename, b.Order)
 }
 
 // Unlike /pair/request, this cannot create trust. It requires an existing

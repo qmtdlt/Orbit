@@ -45,6 +45,9 @@ struct Offer {
     size: u64,
 }
 impl Offer {
+    fn newer_than(&self, other: &Self) -> bool {
+        self.id != other.id && (self.at, &self.id) > (other.at, &other.id)
+    }
     fn valid(&self) -> bool {
         Uuid::parse_str(&self.id).is_ok_and(|v| v.to_string() == self.id)
             && self.at > 0
@@ -67,6 +70,7 @@ impl Offer {
 }
 
 struct Peer {
+    session: String,
     socket: TcpStream,
     send: mpsc::SyncSender<Value>,
     lan: bool,
@@ -120,18 +124,56 @@ struct Item {
 #[derive(Default)]
 struct Board {
     latest: Option<Item>,
+    preparing: Option<Offer>,
     links: HashMap<String, Arc<Peer>>,
     dialing: HashSet<(String, bool)>,
     notice: Option<String>,
 }
 impl Board {
+    fn version(&self) -> Option<&Offer> {
+        self.preparing
+            .as_ref()
+            .or_else(|| self.latest.as_ref().map(|item| &item.offer))
+    }
+
+    fn accept_remote(&mut self, key: &str, offer: Offer) -> bool {
+        if !offer.valid()
+            || self
+                .latest
+                .as_ref()
+                .is_some_and(|item| !offer.newer_than(&item.offer))
+        {
+            return false;
+        }
+        // An in-progress read might fail. Keep a valid incoming offer until
+        // the read succeeds, and cancel the read if the remote copy is newer.
+        if let Some(pending) = &self.preparing {
+            if pending.id == offer.id {
+                return false;
+            }
+            if offer.newer_than(pending) {
+                self.preparing = None;
+            }
+        }
+        self.latest = Some(Item {
+            key: key.into(),
+            offer,
+            source: None,
+        });
+        self.notice = None;
+        true
+    }
+
     fn active(&self, key: &str, peer: &Arc<Peer>) -> bool {
         self.links.get(key).is_some_and(|p| Arc::ptr_eq(peer, p))
     }
-    fn current(&self, id: &str) -> Option<&Item> {
+    fn visible(&self) -> Option<&Item> {
         self.latest
             .as_ref()
-            .filter(|item| item.offer.id == id && item.offer.kind != "clear")
+            .filter(|item| !item.key.is_empty() && item.offer.kind != "clear")
+    }
+    fn current(&self, id: &str) -> Option<&Item> {
+        self.visible().filter(|item| item.offer.id == id)
     }
 }
 struct Node {
@@ -157,15 +199,14 @@ impl Node {
             .iter()
             .map(|(key, p)| (key, if p.lan { "局域网" } else { "Tailscale" }))
             .collect::<HashMap<_, _>>();
-        let item = board
-            .latest
-            .as_ref()
-            .filter(|v| v.offer.kind != "clear")
-            .map(|i| {
-                let mut data = json!(i.offer);
-                data["key"] = json!(i.key);
-                data
-            });
+        let item = board.visible().map(|i| {
+            let mut data = json!(i.offer);
+            data["key"] = json!(i.key);
+            if let Some(link) = board.links.get(&i.key) {
+                data["session"] = json!(link.session);
+            }
+            data
+        });
         json!({"item":item,"links":links,"notice":board.notice})
     }
     fn publish(&self, capture: Option<clip_native::Capture>) -> Result<bool, String> {
@@ -180,41 +221,46 @@ impl Node {
                 return Err(CHANGED.into());
             }
         }
-        // Reserve (at, id) before decoding images or walking a directory. An
-        // empty owner hides this reservation from reconnecting peers. It has
-        // no readable source, so a previous offer stops serving immediately.
-        let mut offer = {
+        // Retire our previous source immediately. Keep a remote item usable
+        // until we actually have a replacement, even if the OS denies a read.
+        let (mut offer, retired_local) = {
             let mut state = self.state.lock().unwrap();
             if !self.running() {
                 return Err("共享设置已变更，请重试".into());
             }
             let offer = Offer {
                 id: Uuid::new_v4().to_string(),
-                at: now().max(state.latest.as_ref().map_or(0, |v| v.offer.at + 1)),
+                at: now().max(state.version().map_or(0, |v| v.at + 1)),
                 name: String::new(),
                 kind: "clear".into(),
                 size: 0,
             };
-            state.latest = Some(Item {
-                key: String::new(),
-                offer: offer.clone(),
-                source: None,
+            let retired = state.latest.as_mut().is_some_and(|item| {
+                if item.source.take().is_none() {
+                    return false;
+                }
+                // Keep the old version as a lower bound against replays, but
+                // drop its owner so it cannot be displayed or re-advertised.
+                item.key.clear();
+                true
             });
+            state.preparing = Some(offer.clone());
             state.notice = None;
-            offer
+            (offer, retired)
         };
-        let reserved = |state: &Board| {
-            self.running()
-                && state.latest.as_ref().is_some_and(|v| {
-                    v.key.is_empty() && v.offer.id == offer.id && v.offer.at == offer.at
-                })
-        };
+        let reserved = |state: &Board| self.running() && state.preparing.as_ref() == Some(&offer);
         let result = if let Some(input) = &capture {
-            self.changed();
+            if retired_local {
+                self.changed();
+            }
             let prepared = input.prepare(|| !reserved(&self.state.lock().unwrap()));
             if input.stale() {
                 // A new OS item is pending on the monitor. Do not broadcast
                 // the stale offer or an error caused by canceling its ZIP.
+                let mut state = self.state.lock().unwrap();
+                if reserved(&state) {
+                    state.preparing = None;
+                }
                 return Err(CHANGED.into());
             }
             prepared.map(Some)
@@ -225,6 +271,7 @@ impl Node {
         if !reserved(&state) {
             return Err(CHANGED.into());
         }
+        state.preparing = None;
         let (mut source, mut error) = match result {
             Ok(value) => (value, None),
             Err(e) => (None, Some(e)),
@@ -244,14 +291,21 @@ impl Node {
         state.notice = error
             .clone()
             .or_else(|| (offer.size > MAX_BYTES).then(|| TOO_LARGE.into()));
-        for link in state.links.values() {
-            link.enqueue(offer.message())
+        if error.is_none()
+            || state
+                .latest
+                .as_ref()
+                .is_some_and(|item| item.key.is_empty())
+        {
+            for link in state.links.values() {
+                link.enqueue(offer.message())
+            }
+            state.latest = Some(Item {
+                key: self.identity.key.clone(),
+                offer,
+                source: source.map(Arc::new),
+            });
         }
-        state.latest = Some(Item {
-            key: self.identity.key.clone(),
-            offer,
-            source: source.map(Arc::new),
-        });
         drop(state);
         self.changed();
         error.map_or(Ok(true), Err)
@@ -265,23 +319,12 @@ impl Node {
         match msg.get("op")?.as_str()? {
             "ping" => {}
             "offer" => {
-                let offer: Offer = serde_json::from_value(msg).ok()?;
-                if !offer.valid() {
+                let Ok(offer) = serde_json::from_value::<Offer>(msg) else {
+                    return Some(());
+                };
+                if !state.accept_remote(key, offer) {
                     return Some(());
                 }
-                if let Some(old) = &state.latest {
-                    if offer.id == old.offer.id
-                        || (offer.at, &offer.id) <= (old.offer.at, &old.offer.id)
-                    {
-                        return Some(());
-                    }
-                }
-                state.latest = Some(Item {
-                    key: key.into(),
-                    offer,
-                    source: None,
-                });
-                state.notice = None;
                 drop(state);
                 self.changed()
             }
@@ -629,5 +672,46 @@ pub fn clip_clear(state: State<'_, Clipboard>) -> Result<(), String> {
 pub fn clip_cancel(state: State<'_, Clipboard>) {
     if let Ok(node) = state.current() {
         node.canceled.store(true, Ordering::Release)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(at: u64) -> Offer {
+        Offer {
+            id: Uuid::new_v4().to_string(),
+            at,
+            kind: "text".into(),
+            name: String::new(),
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn remote_copy_survives_an_unreadable_local_clipboard() {
+        let mut board = Board::default();
+        let phone = text(10);
+        board.preparing = Some(text(11));
+        assert!(board.accept_remote("phone", phone.clone()));
+        assert_eq!(board.version().unwrap().at, 11);
+        board.preparing = None;
+        assert!(board.current(&phone.id).is_some());
+        assert!(!board.accept_remote("phone", Offer { at: 12, ..phone }));
+        assert!(!board.accept_remote("tablet", text(9)));
+    }
+
+    #[test]
+    fn newer_remote_copy_supersedes_an_unfinished_local_capture() {
+        let mut board = Board {
+            preparing: Some(text(10)),
+            ..Board::default()
+        };
+        assert!(!board.accept_remote("phone", text(0)));
+        assert!(board.preparing.is_some());
+        assert!(board.accept_remote("phone", text(11)));
+        assert!(board.preparing.is_none());
+        assert_eq!(board.visible().unwrap().key, "phone");
     }
 }

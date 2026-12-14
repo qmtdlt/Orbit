@@ -41,6 +41,7 @@ export interface Draft {
   settings?: Settings
   edit?: string
   editChanged?: boolean
+  messageOnly?: boolean
 }
 
 export function isImageUpload(file: File) {
@@ -94,6 +95,7 @@ export function saveDraft(
   outgoing: LocalSend[],
   edit?: string,
   editChanged = false,
+  messageOnly = !!edit,
 ) {
   if (t.host.revoked || t.draftPrefix !== t.host.draftPrefix)
     return Promise.reject(Error('电脑授权已改变，请重新打开对话'))
@@ -115,6 +117,7 @@ export function saveDraft(
         ),
         edit,
         editChanged: edit ? editChanged : undefined,
+        messageOnly: messageOnly || undefined,
         files: await packFiles(copy, reuse),
       }
     },

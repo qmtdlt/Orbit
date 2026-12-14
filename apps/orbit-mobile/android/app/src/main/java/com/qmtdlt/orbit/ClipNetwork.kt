@@ -14,9 +14,12 @@ import kotlinx.serialization.Serializable
 private const val portNumber = 47824
 private const val clipServiceType = "_orbit-clip._tcp"
 private fun clipServiceName(key: String) = "OC-" + key.digest().take(16)
+// DNS-SD can rename a service while the previous advertisement expires.
+private val clipInstance = Regex("""(oc-[0-9a-f]{16})(?: \([0-9]+\)|-[0-9]+)?""")
+internal fun clipInstanceBase(name: String?) = name?.let { clipInstance.matchEntire(it.lowercase())?.groupValues?.get(1) }
 
 @Serializable internal data class ClipRoute(val policy: ConnectionPolicy = ConnectionPolicy.automatic,
-    val lan: String = "", val tail: String = "", val computer: String? = null) {
+    val lan: String = "", val tail: String = "") {
     fun permits(isLAN: Boolean) = if (isLAN) policy != ConnectionPolicy.tailscaleOnly else policy != ConnectionPolicy.lanOnly
     fun valid() = (lan.isEmpty() || clipAddress(lan) == true) && (tail.isEmpty() || clipAddress(tail) == false)
 }
@@ -253,7 +256,8 @@ internal class ClipNetwork(private val app: Context, private val identity: ClipI
     }
     private fun discover() {
         val manager = nsd ?: return
-        val names = routes.filterValues { it.permits(true) }.keys.associateBy { clipServiceName(it) }
+        val names = routes.filterValues { it.permits(true) }.keys.associateBy { clipServiceName(it).lowercase() }
+        val current = mutableMapOf<String, NsdServiceInfo>()
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
@@ -262,10 +266,22 @@ internal class ClipNetwork(private val app: Context, private val identity: ClipI
                 worker.launch { problem("未能自动发现，请手动填写对端地址。") }
             }
             override fun onServiceLost(info: NsdServiceInfo) {
-                worker.launch { names[info.serviceName]?.let { discovered.remove(it) } }
+                val key = clipInstanceBase(info.serviceName)?.let(names::get) ?: return
+                worker.launch {
+                    if (current[key]?.serviceName.equals(info.serviceName, ignoreCase = true)) {
+                        current.remove(key)
+                        discovered.remove(key)
+                    }
+                }
             }
             override fun onServiceFound(info: NsdServiceInfo) {
-                names[info.serviceName]?.let { found.trySend(it to info) }
+                val key = clipInstanceBase(info.serviceName)?.let(names::get) ?: return
+                worker.launch {
+                    val previous = current.put(key, info)
+                    if (found.trySend(key to info).isFailure) {
+                        if (previous == null) current.remove(key) else current[key] = previous
+                    }
+                }
             }
         }
         lock = runCatching {
@@ -274,20 +290,28 @@ internal class ClipNetwork(private val app: Context, private val identity: ClipI
         browser = listener
         runCatching { manager.discoverServices("$clipServiceType.", NsdManager.PROTOCOL_DNS_SD, listener) }
             .onFailure { problem("未能自动发现，请手动填写对端地址。") }
+        suspend fun resolve(info: NsdServiceInfo) = withTimeoutOrNull(4500) {
+            suspendCancellableCoroutine<NsdServiceInfo?> { wait ->
+                runCatching {
+                    manager.resolveService(info, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(service: NsdServiceInfo, error: Int) { wait.resume(null) }
+                        override fun onServiceResolved(service: NsdServiceInfo) { wait.resume(service) }
+                    })
+                }.onFailure { wait.resume(null) }
+            }
+        }
         worker.launch {
-            // On older Android releases NSD only permits one outstanding resolve.
+            // Older Android versions share one resolver with Core discovery.
+            // A busy resolver may not issue another onServiceFound callback.
             for ((key, info) in found) {
-                val resolved = withTimeoutOrNull(4500) {
-                    suspendCancellableCoroutine<NsdServiceInfo?> { wait ->
-                        runCatching {
-                            manager.resolveService(info, object : NsdManager.ResolveListener {
-                                override fun onResolveFailed(service: NsdServiceInfo, error: Int) { wait.resume(null) }
-                                override fun onServiceResolved(service: NsdServiceInfo) { wait.resume(service) }
-                            })
-                        }.onFailure { wait.resume(null) }
-                    }
-                } ?: continue
-                if (resolved.port != portNumber) continue
+                if (current[key] !== info) continue
+                var resolved = resolve(info)
+                if (resolved == null) {
+                    delay(750)
+                    if (current[key] !== info) continue
+                    resolved = resolve(info)
+                }
+                if (resolved == null || resolved.port != portNumber || current[key] !== info) continue
                 val addresses = if (android.os.Build.VERSION.SDK_INT >= 34) resolved.hostAddresses else listOfNotNull(resolved.host)
                 val ip = addresses.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
                     .firstOrNull { LANDiscovery.hasLAN(app, it) } ?: continue

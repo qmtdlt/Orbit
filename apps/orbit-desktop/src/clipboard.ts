@@ -2,13 +2,15 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { configureClipboard, localKey, roster } from './space'
-import { hosts, notify, type Host } from './workspace'
+import { hosts, notify, policies, type Host } from './workspace'
 import { load, save } from './store'
+import { localKind } from './deviceKind'
 
 export interface ClipboardItem {
   id: string
   at: number
   key: string
+  session?: string
   kind: 'text' | 'file' | 'image'
   name: string
   size: number
@@ -19,16 +21,23 @@ interface Board {
   notice?: string
 }
 export interface RouteChoice {
-  policy: Host['policy']
+  policy: keyof typeof policies
   address: string
-  host?: string
 }
 export interface Sharing {
   enabled: boolean
   peers: Record<string, RouteChoice>
+  // Keep unconfirmed settings out of the authorized peers, including on older clients.
+  paused?: Record<string, RouteChoice>
 }
 const defaults = (): Sharing => ({ enabled: false, peers: {} })
 export const sharing = shallowRef(defaults())
+export function copyText(text: string, privateLink = false) {
+  if (localKind === 'mac' && sharing.value.enabled)
+    return invoke<void>('clip_copy_local', { text, privateLink })
+  return navigator.clipboard.writeText(text)
+}
+
 export const clipError = ref('')
 export const clipStatus = shallowRef<Board>({ links: {} })
 const memberHere = computed(
@@ -82,20 +91,36 @@ const storageKey = computed(() =>
 )
 export const clipReady = ref(false)
 const targets = computed(() => {
-  const out: Record<string, { policy: Host['policy']; addresses: string[] }> = {}
+  const out: Record<string, { policy: RouteChoice['policy']; addresses: string[] }> = {}
   if (sharing.value.enabled)
     for (const m of clipMembers.value) {
       const route = sharing.value.peers[m.key]
       if (!route) continue
-      const h = route.host ? hosts.value.find((h) => h.id === route.host && !h.revoked) : undefined
-      if (route.host && !h) continue // Never fall back to automatic for a missing linked host.
-      const addresses = [route.address, h?.manual, h && new URL(h.origin).hostname].filter(
-        (s): s is string => !!s && allowedAddress(s),
-      )
-      out[m.key] = { policy: h?.policy || route.policy, addresses: [...new Set(addresses)] }
+      const addresses = route.address && allowedAddress(route.address) ? [route.address] : []
+      out[m.key] = { policy: route.policy, addresses }
     }
   return out
 })
+
+// Older clients could follow a computer's network policy. The clipboard peer may
+// be a different device, so only keep the address entered for the peer itself.
+function migrateLinkedPeers(settings: Sharing) {
+  let changed = false
+  for (const [key, route] of Object.entries(settings.peers)) {
+    if (!('host' in route)) continue
+    changed = true
+    const host = hosts.value.find((h) => h.id === route.host && !h.revoked)
+    if (route.host && (!host || !Object.hasOwn(policies, host.policy))) {
+      settings.paused ??= {}
+      settings.paused[key] = { policy: route.policy, address: route.address }
+      delete settings.peers[key]
+    } else {
+      settings.peers[key] = { policy: host?.policy ?? route.policy, address: route.address }
+    }
+  }
+  if (changed && !Object.keys(settings.peers).length) settings.enabled = false
+  return changed
+}
 
 export function allowedAddress(ip: string) {
   const parts = ip.split('.')
@@ -150,6 +175,11 @@ function configure() {
 export async function updateSharing(settings: Sharing) {
   const key = storageKey.value
   if (!key || !clipReady.value) throw Error('请先加入工作空间')
+  if (settings.enabled && sharing.value.paused) {
+    const paused = { ...sharing.value.paused }
+    for (const id of Object.keys(settings.peers)) delete paused[id]
+    if (Object.keys(paused).length) settings.paused = paused
+  }
   await save('account', key, settings)
   if (key !== storageKey.value) throw Error('工作空间已经切换')
   const retry = !!clipError.value
@@ -169,11 +199,16 @@ export function startClipboard() {
     (members) => {
       const key = storageKey.value
       if (!key || !clipReady.value) return
-      const peers = Object.fromEntries(
-        Object.entries(sharing.value.peers).filter(([id]) => members.some((m) => m.key === id)),
-      )
-      if (Object.keys(peers).length !== Object.keys(sharing.value.peers).length) {
-        sharing.value = { enabled: sharing.value.enabled && !!Object.keys(peers).length, peers }
+      const ids = new Set(members.map((m) => m.key))
+      const peers = { ...sharing.value.peers }
+      const paused = { ...sharing.value.paused }
+      const removed = [...Object.keys(peers), ...Object.keys(paused)].filter((id) => !ids.has(id))
+      if (removed.length) {
+        for (const id of removed) {
+          delete peers[id]
+          delete paused[id]
+        }
+        sharing.value = { enabled: sharing.value.enabled && !!Object.keys(peers).length, peers, paused }
         void save('account', key, sharing.value).catch(notify)
       }
     },
@@ -188,10 +223,16 @@ export function startClipboard() {
       if (!key) return
       try {
         const s = await load<Sharing>('account', key)
-        if (key === storageKey.value) {
-          clipReady.value = true
-          if (s) sharing.value = s
+        if (key !== storageKey.value) return
+        if (s && migrateLinkedPeers(s)) {
+          await save('account', key, s)
+          if (key !== storageKey.value) return
+          if (Object.keys(s.paused ?? {}).length) {
+            notify('部分设备的剪贴板共享已暂停，请重新勾选并确认连接方式。')
+          }
         }
+        clipReady.value = true
+        if (s) sharing.value = s
       } catch (e) {
         if (key === storageKey.value) clipError.value = String(e)
       }
@@ -209,29 +250,29 @@ export function startClipboard() {
 }
 
 // Only cache a preview for the current offer. Never persist it in chat history.
-let pendingPreview = ''
+let pendingPreview: ClipboardItem | undefined
 watch(
-  [() => remoteItem.value?.id, clipProblem],
-  () => {
-    clipPreview.value = ''
-    pendingPreview = ''
+  [() => remoteItem.value?.id, () => remoteItem.value?.session],
+  ([id], [oldID]) => {
+    if (id !== oldID) clipPreview.value = ''
+    pendingPreview = undefined
     previewError.value = ''
   },
   { flush: 'sync' },
 )
 export async function previewLatest() {
   const item = remoteItem.value
-  if (!item || item.kind === 'file' || clipProblem.value || clipPreview.value || pendingPreview === item.id)
+  if (!item || item.kind === 'file' || clipProblem.value || clipPreview.value || pendingPreview?.id === item.id)
     return
-  pendingPreview = item.id
+  pendingPreview = item
   previewError.value = ''
   try {
     const preview = await invoke<string>('clip_pull', { id: item.id, action: 'preview' })
-    if (pendingPreview === item.id && remoteItem.value?.id === item.id) clipPreview.value = preview
+    if (pendingPreview === item && remoteItem.value?.id === item.id) clipPreview.value = preview
   } catch (e) {
-    if (pendingPreview === item.id) previewError.value = String(e)
+    if (pendingPreview === item) previewError.value = String(e)
   } finally {
-    if (pendingPreview === item.id) pendingPreview = ''
+    if (pendingPreview === item) pendingPreview = undefined
   }
 }
 export function attachmentProblem(item: ClipboardItem, host: Host, files: File[], existing: string) {

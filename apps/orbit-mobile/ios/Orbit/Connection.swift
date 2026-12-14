@@ -320,6 +320,12 @@ struct PairedHost: Codable, Equatable {
 }
 
 struct SessionPreferences {
+    static let modelKeys: Set<String> = ["model", "reasoning_effort", "fast-mode"]
+    struct Choice {
+        fileprivate let id = UUID()
+        let fields: [String: String]
+    }
+    @MainActor private static var latestChoice: [String: UUID] = [:]
     private let prefix: String
     private let modeKey: String
     private let defaults: UserDefaults
@@ -333,17 +339,33 @@ struct SessionPreferences {
         self.defaults = defaults
     }
 
-    func remember(_ key: String, value: String) {
-        switch key {
-        case "model", "reasoning_effort": defaults.set(value, forKey: prefix + key)
-        case "mode": defaults.set(value, forKey: modeKey)
-        default: break
+    // Capture the whole visible combination at the tap. A later reply from
+    // another conversation must never overwrite this choice.
+    @MainActor func beginChoice(_ key: String, value: String, options: [Option]) -> Choice? {
+        guard Self.modelKeys.contains(key) else { return nil }
+        var values = [key: value]
+        for option in options where Self.modelKeys.contains(option.id) && option.id != key && !option.currentValue.isEmpty {
+            values[option.id] = option.currentValue
         }
+        let choice = Choice(fields: values)
+        Self.latestChoice[prefix] = choice.id
+        return choice
     }
 
+    @MainActor func confirmChoice(_ choice: Choice) {
+        guard Self.latestChoice[prefix] == choice.id else { return }
+        defaults.set(choice.fields, forKey: prefix + "modelOptions")
+        Self.latestChoice[prefix] = nil
+    }
+
+    func rememberApproval(_ value: String) { defaults.set(value, forKey: modeKey) }
     func discardApproval() { defaults.removeObject(forKey: modeKey) }
 
     var creationFields: [String: String] {
+        if let saved = defaults.dictionary(forKey: prefix + "modelOptions") as? [String: String] {
+            return saved.filter { Self.modelKeys.contains($0.key) }
+        }
+        // Read pre-upgrade preferences until the next manual selection.
         var fields: [String: String] = [:]
         for key in ["model", "reasoning_effort"] {
             fields[key] = defaults.string(forKey: prefix + key)
@@ -351,10 +373,19 @@ struct SessionPreferences {
         return fields
     }
 
-    var selections: [String: String] {
-        var fields = creationFields
+    func restoreFields(creation: [String: String]? = nil) -> [String: String] {
+        var fields = (creation ?? [:]).filter { Self.modelKeys.contains($0.key) }
         fields["mode"] = defaults.string(forKey: modeKey)
         return fields
+    }
+
+    static func requestFields(_ fields: [String: String], capabilities: [String: String]) -> [String: String] {
+        fields.filter { key, _ in
+            if key == "requestId" { return true }
+            guard capabilities["sessionDefaults"] == "1" else { return false }
+            if key == "fast-mode" { return capabilities["sessionFastMode"] == "1" }
+            return key == "model" || key == "reasoning_effort"
+        }
     }
 }
 
@@ -810,7 +841,8 @@ struct SessionPreferences {
     }
 
     func newSessionFields(id: String = UUID().uuidString, agent: ProjectAgent = .codex) -> [String: String] {
-        var fields = hostInfo["sessionDefaults"] == "1" ? SessionPreferences(host: record, agent: agent).creationFields : [:]
+        // Keep the full initial selection for the first lease on older hosts.
+        var fields = SessionPreferences(host: record, agent: agent).creationFields
         fields["requestId"] = id
         return fields
     }
@@ -880,7 +912,8 @@ struct SessionPreferences {
         // normal paired transfer channel, never the automatic read retry.
         let readTimeout = audio == nil ? OrbitHTTP.readTimeout(path, body: body) : nil
         let channel = HostSessions.Channel(path)
-        var timeout = readTimeout ?? (["v1/workspace", "v1/workspace/invite", "v1/access", "v1/access/policy"].contains(path) ? 10 : 105)
+        var timeout = readTimeout ?? (["v1/workspace", "v1/workspace/invite", QuickPromptTransfer.path,
+                                       "v1/access", "v1/access/policy"].contains(path) ? 10 : 105)
         var retry = false
         var reselected = false
         while true {

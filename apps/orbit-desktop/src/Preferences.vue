@@ -13,6 +13,7 @@ import {
   IconMessageCircle,
 } from '@tabler/icons-vue'
 import { confirmAction } from './confirm'
+import QuickPromptTransfer from './QuickPromptTransfer.vue'
 const emit = defineEmits<{ open: [page: 'voice' | 'prompts']; insert: [text: string] }>()
 defineProps<{ picker?: boolean; page?: 'prefs' | 'voice' | 'prompts' }>()
 const item = ref<Prompt>(),
@@ -130,6 +131,7 @@ async function toggle(e: Event) {
       </div>
     </template>
     <template v-else>
+      <QuickPromptTransfer v-if="!picker" />
       <div class="setting-heading">
         <h3>{{ picker ? '插入提示词' : '我的提示词' }}</h3>
         <button class="secondary" @click="change()"><IconPlus />添加</button>

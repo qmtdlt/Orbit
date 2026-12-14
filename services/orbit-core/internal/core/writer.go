@@ -19,6 +19,7 @@ var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 type writeSession struct {
 	box                 outbox
+	savedSettings       sessionSettings
 	boxRevision         uint64
 	held                int // recovered prefix, paused until explicit retry of its head
 	delivering          string
@@ -205,6 +206,11 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 	timer := time.AfterFunc(75*time.Second, cancel)
 	stopDisconnect := context.AfterFunc(r.Context(), cancel)
 	client, err := s.archive.OpenWriter(ctx, id)
+	if live, ok := client.(liveWriter); err == nil && ok && ctx.Err() == nil && !client.Busy() {
+		// The writer is reserved but not yet visible to live/config/dispatch.
+		// Never use the acquiring client's new-chat defaults here.
+		v.savedSettings, err = s.resumeSessionSettings(id, live)
+	}
 	connected := stopDisconnect()
 	timer.Stop()
 	s.writeMu.Lock()

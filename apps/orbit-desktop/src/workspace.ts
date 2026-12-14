@@ -1,4 +1,5 @@
 import { load, save, purge } from './store'
+import { creationDefaults } from './sessionPreferences'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import codex from './assets/codex.png'
@@ -70,6 +71,7 @@ export interface Tab extends Place {
   session: Session
   draftPrefix?: string
   firstId?: string
+  initialOptions?: Record<string, string>
   // Keep the editor mounted when Core assigns the real session ID.
   creation?: { editorId: string; error: string; hasDraft?: boolean }
 }
@@ -423,12 +425,13 @@ async function createSession(tab: Tab) {
   creations.set(key, requestId)
   let session: Session
   try {
-    const { model, reasoning_effort } = defaults(tab)
+    const initial = creationDefaults(host.id, agent(project), host.info)
     session = await api<Session>(host, 'projects/' + project.id + '/sessions', {
       requestId,
-      ...(host.info.sessionDefaults === '1' ? { model, reasoning_effort } : {}),
+      ...initial.body,
     })
     if (!session.id || session.projectId !== project.id) throw Error('电脑返回的会话信息无效')
+    tab.initialOptions = initial.onConnect
   } catch (e) {
     creation.error = (e instanceof Error ? e.message : String(e)) || '请重试'
     return
@@ -509,16 +512,6 @@ export function closeShell(id: string) {
 }
 export const artifacts = reactive(new Map<string, { diff: string; html: string }>())
 
-export function defaults(p: Place): Record<string, string> {
-  return JSON.parse(localStorage.getItem('orbit.engine.' + p.host.id + '.' + agent(p.project)) || '{}')
-}
-export function rememberSettings(p: Place, values: Record<string, string>) {
-  if (!p.host.revoked)
-    localStorage.setItem(
-      'orbit.engine.' + p.host.id + '.' + agent(p.project),
-      JSON.stringify({ ...defaults(p), ...values }),
-    )
-}
 export function cacheLibrary(h: Host) {
   if (!h.revoked)
     void save(h.id, 'index', { projects: h.projects, sessions: h.sessions, agent: h.info.agent }).catch(

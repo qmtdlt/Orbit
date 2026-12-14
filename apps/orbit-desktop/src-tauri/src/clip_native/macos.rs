@@ -2,7 +2,9 @@
 //! See EasyCopy-LICENSE.txt in this directory.
 use super::{Content, Result, MARKER, MAX_SIZE, TOO_LARGE};
 use objc2::{rc::autoreleasepool, runtime::ProtocolObject};
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
+};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 const PLAIN: &str = "public.utf8-plain-text";
@@ -92,17 +94,22 @@ pub(super) fn read() -> Result<Content> {
 }
 
 pub(super) fn write_text(text: &str) -> Result<()> {
+    write_local(text, true)
+}
+
+pub(super) fn write_local(text: &str, skip_monitor: bool) -> Result<()> {
     autoreleasepool(|_| {
         let board = NSPasteboard::generalPasteboard();
         let item = NSPasteboardItem::new();
         if !item.setString_forType(&NSString::from_str(text), &NSString::from_str(PLAIN))
-            || !item.setString_forType(&NSString::from_str("1"), &NSString::from_str(MARKER))
+            || (skip_monitor
+                && !item.setString_forType(&NSString::from_str("1"), &NSString::from_str(MARKER)))
         {
             return Err("无法准备剪贴板文本".into());
         }
         let object: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
         let items = NSArray::from_slice(&[object]);
-        board.clearContents();
+        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
         if !board.writeObjects(&items) {
             return Err("系统拒绝写入剪贴板".into());
         }

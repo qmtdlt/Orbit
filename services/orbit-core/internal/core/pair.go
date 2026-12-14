@@ -96,6 +96,7 @@ func (p *pairs) save(next map[string]Device) error {
 		return err
 	}
 	p.devices = next
+	p.pruneQuickPromptPulls()
 	return nil
 }
 

@@ -33,6 +33,7 @@ interface Identity {
 }
 interface Result {
   envelope: Envelope
+  quickPromptRequest?: { id: string; peer: string }
   computerName?: { host: string; version: number; nickname: string }
   hostOrder?: { version: number; hosts: string[] }
   sentName?: string
@@ -57,6 +58,7 @@ export interface Access {
 }
 export const roster = shallowRef<Roster>()
 export const localKey = ref('')
+export const promptRequests = reactive<Record<string, { root: string; id: string; peer: string }>>({})
 export const owner = computed(() => !!roster.value && roster.value.root === localKey.value)
 export const statuses = reactive<Record<string, string>>({})
 export const confirmed = reactive<Record<string, number>>({})
@@ -214,6 +216,7 @@ export function leave() {
     identity.value = undefined
     localKey.value = ''
     roster.value = undefined
+    for (const id of Object.keys(promptRequests)) delete promptRequests[id]
     syncDisplayNames()
     for (const dict of [statuses, confirmed, limits]) for (const id of Object.keys(dict)) delete dict[id]
   })
@@ -293,10 +296,16 @@ async function talk(c: Computer, enroll: boolean): Promise<Result> {
       revision: number
       computerName?: Result['computerName']
       hostOrder?: Result['hostOrder']
+      quickPromptRequest?: Result['quickPromptRequest']
     }>(h, 'workspace')
     const needsOrderPush = canOrder && localOrder.version > (remote.hostOrder?.version ?? 0)
     if (remote.root === r.root && remote.revision === r.revision && !needsOrderPush)
-      return { envelope: state.envelope, computerName: remote.computerName, hostOrder: remote.hostOrder }
+      return {
+        envelope: state.envelope,
+        computerName: remote.computerName,
+        hostOrder: remote.hostOrder,
+        quickPromptRequest: remote.quickPromptRequest,
+      }
   }
   const fields: Record<string, unknown> = { envelope: state.envelope }
   if (sentName !== undefined) fields.rename = { host: c.id, version: label?.version ?? 0, nickname: sentName }
@@ -524,6 +533,13 @@ async function applyResult(c: Computer, result: Result) {
     } else if (result.id) throw Error('已存在此电脑的配对')
   }
   confirmed[c.id] = remote.revision
+  if (result.quickPromptRequest && remote.revision === roster.value!.revision)
+    promptRequests[c.id] = {
+      root: remote.root,
+      id: result.quickPromptRequest.id,
+      peer: result.quickPromptRequest.peer,
+    }
+  else delete promptRequests[c.id]
   statuses[c.id] = updated?.removed ? '已停止共享' : !owner.value && !h?.shared ? '保留独立配对' : '已同步'
   if (h && updated && !updated.removed) {
     receiveName(h, updated, result)
@@ -584,6 +600,7 @@ async function synchronize(enrollId?: string) {
             if (invalid) await removeHost(invalid)
           }
           delete confirmed[c.id]
+          delete promptRequests[c.id]
           delete limits[c.id]
           statuses[c.id] = String(e)
           if (

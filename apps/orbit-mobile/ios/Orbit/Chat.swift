@@ -120,11 +120,11 @@ struct Option: Decodable, Identifiable {
 struct SessionRestore {
     private static let order = ["model", "reasoning_effort", "fast-mode", "mode"]
     private var attempted: Set<String>
-    let includePreferences: Bool
+    let baseline: [String: String]
 
-    init(attempted: Set<String> = [], includePreferences: Bool = true) {
+    init(attempted: Set<String> = [], baseline: [String: String] = [:]) {
         self.attempted = attempted
-        self.includePreferences = includePreferences
+        self.baseline = baseline
     }
 
     var started: Bool { !attempted.isEmpty }
@@ -204,7 +204,7 @@ struct Live: Decodable {
     var text: String?
     let append: Bool?
     let epoch: UInt64?
-    let options: [Option]?
+    var options: [Option]?
     let planMode, canSetGoal, canListPlugins: Bool?
     var thought: String?
     var thoughtVersion: UInt64?
@@ -364,6 +364,7 @@ private struct OutgoingMessage {
     var writer = Writer(state: "loading")
     var live: Live?
     private let preferences: SessionPreferences
+    private var initialSettings: [String: String]?
     private var draftIntent: PromptIntent?
     private var nextSettings: [String: String] {
         guard let pending = core.nextTurnSettings[sessionID], pending.lease == writer.lease else { return [:] }
@@ -393,7 +394,7 @@ private struct OutgoingMessage {
 
     func selectSetting(_ id: String, value: String) async {
         guard canSelectSettings, let lease = writer.lease,
-              let option = live?.options?.first(where: { $0.id == id }),
+              let option = composerOptions.first(where: { $0.id == id }), option.currentValue != value,
               option.options.contains(where: { $0.value == value }) else { return }
         if var intent = draftIntent {
             intent.settings[id] = value
@@ -401,15 +402,21 @@ private struct OutgoingMessage {
             draftIntent = intent
             return
         }
+        let choice = preferences.beginChoice(id, value: value, options: composerOptions)
         if writer.state == "ready", live?.running != true {
-            await perform("config", body: ["configId": id, "value": value])
+            await perform("config", body: ["configId": id, "value": value], choice: choice)
             return
         }
         var selections = nextSettings
-        selections[id] = value
+        if let choice {
+            preferences.confirmChoice(choice)
+            selections.merge(choice.fields) { _, new in new }
+        } else {
+            selections[id] = value
+        }
         core.nextTurnSettings[sessionID] = (lease, selections)
         // Editing speed alone must not pull a different approval mode from another chat.
-        restoreSettings = SessionRestore(includePreferences: restoreSettings?.includePreferences ?? false)
+        restoreSettings = SessionRestore(baseline: restoreSettings?.baseline ?? [:])
     }
 
     private var restoreSettings: SessionRestore?
@@ -494,10 +501,11 @@ private struct OutgoingMessage {
     private var writeGeneration = 0
     let replyUpdates = PassthroughSubject<(baseline: Bool, rows: [Message]), Never>()
     var revision = 0
-    init(core: Connection, id: String, created: Bool = false) {
+    init(core: Connection, id: String, creationFields: [String: String]? = nil) {
         self.core = core
         sessionID = id
-        needsCreatedLease = created
+        needsCreatedLease = creationFields != nil
+        initialSettings = creationFields
         preferences = SessionPreferences(host: core.record, agent: id.hasPrefix("agy-") ? .antigravity : .codex)
         base = "v1/sessions/\(id)/"
         let file = core.unconfirmed.file(for: id)
@@ -780,14 +788,14 @@ private struct OutgoingMessage {
               writer.state == "ready", !event.running,
               permissions.isEmpty, !configuring else { return .finished }
         let selected = nextSettings
-        let saved = restore.includePreferences ? preferences.selections.merging(selected) { _, new in new } : selected
+        let saved = restore.baseline.merging(selected) { _, new in new }
         let options = event.options ?? []
         guard let change = restore.next(saved, options: options) else {
             restoreSettings = nil
             let missing = restore.missing(saved, options: options)
             if !selected.isEmpty {
-                for (id, value) in selected where !missing.contains(id) {
-                    preferences.remember(id, value: value)
+                if let approval = selected["mode"], !missing.contains("mode") {
+                    preferences.rememberApproval(approval)
                 }
                 core.nextTurnSettings[sessionID] = nil
             }
@@ -918,8 +926,12 @@ private struct OutgoingMessage {
             if core.nextTurnSettings[sessionID]?.lease != next.lease {
                 core.nextTurnSettings[sessionID] = nil
             }
-            let hasSettings = !preferences.selections.isEmpty || core.nextTurnSettings[sessionID] != nil
-            restoreSettings = next.lease != nil && hasSettings ? SessionRestore() : nil
+            // Only the first lease of a newly created chat may inherit the
+            // local model defaults. A resumed chat belongs to its own writer.
+            let baseline = preferences.restoreFields(creation: initialSettings)
+            if next.lease != nil { initialSettings = nil }
+            let hasSettings = !baseline.isEmpty || core.nextTurnSettings[sessionID] != nil
+            restoreSettings = next.lease != nil && hasSettings ? SessionRestore(baseline: baseline) : nil
             queueCache.removeAllObjects()
             live = nil
             streamError = nil
@@ -948,7 +960,7 @@ private struct OutgoingMessage {
         }
     }
     // Reading history and editing a draft never start a writer. The first write
-    // must respect the same saved settings as an already connected conversation.
+    // must respect the same approval policy as an already connected conversation.
     private func acquireWriter(forTools: Bool = false) async throws -> String {
         if let lease = writer.lease { return lease }
         guard writer.state == "available" else { throw OrbitFailure(message: "对话状态已变化，请稍后重试。") }
@@ -1014,8 +1026,9 @@ private struct OutgoingMessage {
     func createSession(projectID: String, fields: [String: String]) async throws -> Conversation {
         guard !closed else { throw CancellationError() }
         if let creation { return try await creation.value }
+        let request = SessionPreferences.requestFields(fields, capabilities: core.hostInfo)
         let task = Task<Conversation, Error> {
-            try await core.request("v1/projects/\(projectID)/sessions", fields)
+            try await core.request("v1/projects/\(projectID)/sessions", request)
         }
         creation = task
         do { return try await task.value }
@@ -1030,7 +1043,7 @@ private struct OutgoingMessage {
         if let creation {
             Task {
                 if let row = try? await creation.value {
-                    Chat(core: core, id: row.id, created: true).close()
+                    Chat(core: core, id: row.id, creationFields: [:]).close()
                 }
             }
         }
@@ -1426,7 +1439,7 @@ private struct OutgoingMessage {
         }
     }
 
-    func perform(_ path: String, body: [String: Any] = [:]) async {
+    func perform(_ path: String, body: [String: Any] = [:], choice: SessionPreferences.Choice? = nil) async {
         guard core.isPaired, !action, let lease = writer.lease else { return }
         if path == "stop" {
             guard let id = body["turn"] as? UInt64, id == stoppableTurn else { return }
@@ -1441,10 +1454,17 @@ private struct OutgoingMessage {
             if path == "stop" { requestHistory() }
             if path == "config", let key = body["configId"] as? String, let value = body["value"] as? String {
                 guard accepted else { throw OrbitFailure(message: "电脑未确认设置，请重试。") }
-                preferences.remember(key, value: value)
-                if key == "model", writer.lease == lease {
+                if key == "mode" { preferences.rememberApproval(value) }
+                if let choice { preferences.confirmChoice(choice) }
+                guard writer.lease == lease else { return }
+                // The acknowledgement can arrive before the live event. A
+                // second tap must see the first confirmed value immediately.
+                if let options = live?.options, let index = options.firstIndex(where: { $0.id == key }) {
+                    live?.options?[index] = Option(configId: key, currentValue: value, options: options[index].options)
+                }
+                if key == "model", let choice {
                     // Recheck dependent choices even if the live update preceded the acknowledgement.
-                    restoreSettings = SessionRestore(attempted: ["model"])
+                    restoreSettings = SessionRestore(attempted: ["model"], baseline: choice.fields)
                     settingsGeneration += 1
                 }
             }
@@ -1485,7 +1505,8 @@ struct ChatView: View {
     @State private var replacement: QueuedMessage?
     @State private var editTask: Task<Void, Never>?
     @State private var showAttachments = false
-    @State private var showClip = 0
+    @State private var showClipboardSheet = false
+    @State private var clipDraft = ClipboardDraftModel()
     @Environment(SharedClipboard.self) private var clipboard
     @State private var showPlugins = false
     @State private var reader = ReplyReader()
@@ -1613,7 +1634,7 @@ struct ChatView: View {
                 do {
                     let row = try await chat.createSession(projectID: projectID, fields: creationFields)
                     try Task.checkCancellation()
-                    let connected = Chat(core: chat.core, id: row.id, created: true)
+                    let connected = Chat(core: chat.core, id: row.id, creationFields: creationFields)
                     let recovering = recoveryCreation == nil ? nil : chat
                     if let recovering {
                         await recovering.copyDraft(to: connected)
@@ -1671,6 +1692,33 @@ struct ChatView: View {
             optionsContent
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showClipboardSheet) {
+            let remote = clipboard.remote
+            let reason = remote.flatMap { clipDraft.problem($0, chat: chat, clipboard: clipboard, creating: creationFields != nil) }
+            NavigationStack {
+                ClipboardView(
+                    clipboard: clipboard,
+                    insertReason: reason,
+                    onInsert: remote.map { item in
+                        {
+                            showClipboardSheet = false
+                            clipDraft.take(item, chat: chat, clipboard: clipboard, creating: creationFields != nil,
+                                           phase: phase, focused: composing, fromSheet: true) {
+                                composing = true
+                            }
+                        }
+                    }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") { showClipboardSheet = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .tint(chatAccent)
         }
     }
 
@@ -1881,6 +1929,10 @@ struct ChatView: View {
                 } else if chat.writer.state == "loading" && openedFromCreate {
                     Text(creationFields == nil ? "正在同步会话" : "正在创建会话").font(.footnote).foregroundStyle(.secondary)
                 }
+                ClipboardSuggestionPill(chat: chat, clipboard: clipboard, model: clipDraft, accent: chatAccent,
+                                        focused: composing, creating: creationFields != nil) {
+                    composing = true
+                }
                 VStack(alignment: .leading, spacing: 0) {
                     let queue = chat.visibleQueue
                     let showsPendingRow = chat.pending != nil && !chat.sending
@@ -1948,10 +2000,11 @@ struct ChatView: View {
                                     allowFiles: chat.core.chatFiles, isOpen: $showAttachments, images: $chat.images,
                                     files: $chat.files, notice: $chat.notice, loading: $chat.loadingAttachment,
                                     planMode: loadTools ? false : chat.live?.planMode, canChangePlan: canChangePlan,
-                                    togglePlan: togglePlan, showClipboard: clipboard.enabled ? {
-            composing = true
-            showClip += 1
-            if clipboard.remote == nil { chat.notice = "暂无来自其他设备的共享内容。" }
+                                    togglePlan: togglePlan, showClipboard: !clipboard.localKey.isEmpty ? {
+            if let captured = clipDraft.cursor(chat: chat, focused: composing, allowAnyKind: true, clipboard: clipboard) {
+                clipDraft.selectedRange = captured
+            }
+            showClipboardSheet = true
         } : nil, choosePlugin: loadTools || chat.live?.canListPlugins == true ? choosePlugin : nil,
                                     pursueGoal: loadTools || chat.live?.canSetGoal == true ? {
             guard !chat.hasAttachments else { chat.notice = "请先移除附件，目标只支持文字。"; return }
@@ -2028,8 +2081,7 @@ struct ChatView: View {
                 DraftAttachmentsView(images: $chat.images, files: $chat.files, side: compactDraft ? 64 : 110)
             }
 
-            ClipboardComposer(chat: chat, clipboard: clipboard, focus: $composing, compact: compactDraft,
-                              creating: creationFields != nil, reveal: showClip)
+            ClipboardComposer(chat: chat, clipboard: clipboard, model: clipDraft, focus: $composing, compact: compactDraft)
 
             HStack(spacing: 0) {
                 if chat.core.chatDelivery && creationFields == nil {
@@ -2534,6 +2586,7 @@ struct ReplyNarration {
 }
 
 private struct Transcript: View {
+    @Environment(SharedClipboard.self) private var clipboard
     let chat: Chat
     let reader: ReplyReader
     let dictating: Bool
@@ -2585,7 +2638,7 @@ private struct Transcript: View {
                                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
                                     .contextMenu {
                                         Button("复制", systemImage: "doc.on.doc") {
-                                            UIPasteboard.general.string = m.text
+                                            clipboard.copyText(m.text)
                                         }
                                     }
                             }
@@ -2692,6 +2745,7 @@ private struct Transcript: View {
 }
 
 private struct ReplyActions: View {
+    @Environment(SharedClipboard.self) private var clipboard
     let message: Message
     let finished: Date?
     let reader: ReplyReader
@@ -2700,7 +2754,7 @@ private struct ReplyActions: View {
     @State private var copied = false
     var body: some View {
         HStack(spacing: 0) {
-            Button { UIPasteboard.general.string = message.text; copied = true } label: {
+            Button { clipboard.copyText(message.text); copied = true } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel("复制回复")

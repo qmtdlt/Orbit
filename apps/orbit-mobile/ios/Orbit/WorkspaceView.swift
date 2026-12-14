@@ -355,8 +355,7 @@ struct WorkspaceView: View {
 
     private func copyButton(_ title: String, _ value: String) -> some View {
         Button {
-            UIPasteboard.general.setItems([["public.utf8-plain-text": value]],
-                                          options: [.expirationDate: Date().addingTimeInterval(120)])
+            space.clipboard.copyText(value, privateLink: true)
             copied = value
         } label: {
             Label(copied == value ? "已复制" : title, systemImage: copied == value ? "checkmark" : "doc.on.doc")
@@ -434,45 +433,26 @@ struct WorkspaceView: View {
     }
 }
 
-private struct WorkspaceDeviceLabel: View {
-    let name: String
+struct WorkspaceDeviceIcon: View {
     let kind: WorkspaceDeviceKind?
     var computer = false
     var owner = false
     @ScaledMetric(relativeTo: .body) var size: CGFloat = 22
 
     var body: some View {
-        Label {
-            Text(name)
-        } icon: {
-            icon
-                .foregroundStyle(Color.primary)
-                .frame(width: size, height: size)
-                .overlay(alignment: .bottomTrailing) {
-                    if owner {
-                        Image(systemName: "key.fill")
-                            .font(.system(size: size * 0.44, weight: .semibold))
-                            .foregroundStyle(Color.primary)
-                            .frame(width: size * 0.63, height: size * 0.63)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
-                            .offset(x: size * 0.16, y: size * 0.1)
-                    }
+        icon
+            .foregroundStyle(Color.primary)
+            .frame(width: size, height: size)
+            .overlay(alignment: .bottomTrailing) {
+                if owner {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: size * 0.44, weight: .semibold))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: size * 0.63, height: size * 0.63)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                        .offset(x: size * 0.16, y: size * 0.1)
                 }
-        }
-        .accessibilityLabel(name.localizedCaseInsensitiveContains(description) ? name : "\(name)，\(description)")
-    }
-
-    private var description: String {
-        switch kind {
-        case .mac: "Mac"
-        case .windows: "Windows"
-        case .linux: "Linux"
-        case .iphone: "iPhone"
-        case .ipad: "iPad"
-        case .android: "Android 手机"
-        case .androidTablet: "Android 平板"
-        case nil: computer ? "电脑" : "客户端"
-        }
+            }
     }
 
     @ViewBuilder private var icon: some View {
@@ -507,6 +487,40 @@ private struct WorkspaceDeviceLabel: View {
 
     private var androidMark: some View {
         Image("AndroidMark").renderingMode(.original).resizable().scaledToFit()
+    }
+}
+
+private struct WorkspaceDeviceLabel: View {
+    let name: String
+    let kind: WorkspaceDeviceKind?
+    var computer = false
+    var owner = false
+
+    var body: some View {
+        Label {
+            Text(name)
+        } icon: {
+            WorkspaceDeviceIcon(kind: kind, computer: computer, owner: owner)
+        }
+        .accessibilityLabel(name.localizedCaseInsensitiveContains(description) ? name : "\(name)，\(description)")
+    }
+
+    private var description: String {
+        kind?.displayName ?? (computer ? "电脑" : "客户端")
+    }
+}
+
+extension WorkspaceDeviceKind {
+    var displayName: String {
+        switch self {
+        case .mac: "Mac"
+        case .windows: "Windows"
+        case .linux: "Linux"
+        case .iphone: "iPhone"
+        case .ipad: "iPad"
+        case .android: "Android 手机"
+        case .androidTablet: "Android 平板"
+        }
     }
 }
 

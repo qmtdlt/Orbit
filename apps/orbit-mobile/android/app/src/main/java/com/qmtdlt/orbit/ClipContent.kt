@@ -21,13 +21,31 @@ internal const val ownCopy = "com.qmtdlt.orbit.sharedClipboard"
 internal const val clipboardTextBudget = 400 * 1024
 internal const val clipSensitive = "android.content.extra.IS_SENSITIVE"
 
+// On returning to Orbit a newly observed clipboard item may already be
+// older than another device's copy. Keep the source time for the merge.
+internal fun clipPublishTime(copiedAt: Long?, previous: Long?, now: Long): Long {
+    val base = copiedAt?.takeIf { it in 1L..now } ?: now
+    return maxOf(base, (previous ?: 0L) + 1).coerceAtMost(now + 300000L)
+}
+
 @Serializable internal data class ClipMessage(val op: String, val id: String? = null, val at: Long? = null,
     val kind: String? = null, val name: String? = null, val size: Long? = null,
     val request: String? = null, val offset: Long? = null, val data: String? = null, val message: String? = null)
 
 internal fun validClipID(id: String) = id.length == 36 && runCatching { UUID.fromString(id).toString() == id }.getOrDefault(false)
 private fun validName(name: String) = name.isNotBlank() && name !in listOf(".", "..") &&
-    name.encodeToByteArray().size <= 255 && name.none { it == '/' || it == '\\' || it.isISOControl() || it in '\u202a'..'\u202e' }
+    name.encodeToByteArray().size <= 255 && name.none {
+        it == '/' || it == '\\' || it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069'
+    }
+
+// Bad metadata (including excessive clock skew) invalidates this offer, not
+// the authenticated connection. Reconnecting would just replay the same item.
+internal fun ClipMessage.offerFrom(source: String): ClipOffer? {
+    if (op != "offer") return null
+    return try {
+        ClipOffer(source, id ?: return null, at ?: return null, kind ?: return null, name.orEmpty(), size ?: return null)
+    } catch (_: IllegalArgumentException) { null }
+}
 
 internal data class ClipOffer(val source: String, val id: String, val at: Long, val kind: String, val name: String, val size: Long) {
     init {
@@ -37,7 +55,7 @@ internal data class ClipOffer(val source: String, val id: String, val at: Long, 
         require(kind != "clear" || size == 0L)
     }
     val filename get() = name.ifEmpty { if (kind == "image") "图片.png" else "剪贴板.txt" }
-    fun newerThan(old: ClipOffer?) = old == null || at > old.at || (at == old.at && id > old.id)
+    fun newerThan(old: ClipOffer?) = old == null || (id != old.id && (at > old.at || (at == old.at && id > old.id)))
     fun packet() = ClipMessage("offer", id, at, kind, name, size)
 }
 

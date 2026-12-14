@@ -156,6 +156,9 @@ pub(super) fn handshake(
     expected: Option<&str>,
     lan: bool,
 ) -> Option<(String, Cipher, Cipher)> {
+    // Winsock accepts inherit the listener's nonblocking mode. Both the
+    // handshake and subsequent frames use blocking read_exact/write_all.
+    stream.set_nonblocking(false).ok()?;
     stream.set_nodelay(true).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(6))).ok()?;
     stream

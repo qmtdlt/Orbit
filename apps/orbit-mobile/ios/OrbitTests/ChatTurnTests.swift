@@ -3,6 +3,63 @@ import XCTest
 @testable import Orbit
 
 final class ChatTurnTests: XCTestCase {
+    @MainActor func testSpaceFillsSuggestionOnlyAfterAnEmptyDraft() throws {
+        let origin = try XCTUnwrap(URL(string: "https://mac.example"))
+        let record = PairedHost(credentials: Credentials(origin: origin, ticket: "test"))
+        let store = DeviceStore()
+        let chat = Chat(core: Connection(record: record, store: store), id: "suggestion")
+        chat.history = [Message(id: "answer", role: "assistant", text: "完成")]
+        chat.writer = Writer(suggestion: ReplySuggestion(replyId: "answer", text: "继续处理"),
+                             state: "ready", lease: "test")
+        chat.live = snapshot("idle")
+
+        for space in [" ", "\u{3000}", "\u{00a0}"] {
+            chat.draft = ""
+            XCTAssertEqual(chat.suggestionText, "继续处理")
+            chat.draft = space
+            chat.acceptSuggestionOnSpace(previous: "", input: space)
+            XCTAssertEqual(chat.draft, "继续处理")
+            XCTAssertNil(chat.suggestionText)
+        }
+        for input in ["我的内容", "  ", "\n", "\t"] {
+            chat.draft = input
+            chat.acceptSuggestionOnSpace(previous: "", input: input)
+            XCTAssertEqual(chat.draft, input)
+            XCTAssertNil(chat.suggestionText)
+        }
+        chat.draft = " "
+        chat.acceptSuggestionOnSpace(previous: "内容 ", input: " ")
+        XCTAssertEqual(chat.draft, " ")
+        chat.draft = ""
+        XCTAssertEqual(chat.suggestionText, "继续处理")
+        chat.history.append(Message(id: "next", role: "assistant", text: "新回复"))
+        chat.draft = " "
+        chat.acceptSuggestionOnSpace(previous: "", input: " ")
+        XCTAssertEqual(chat.draft, " ")
+    }
+
+    func testClipboardSelectionIgnoresStaleEditorOffsets() throws {
+        XCTAssertNil(ClipboardSelection(text: "", start: 1, end: 1))
+        XCTAssertNil(ClipboardSelection(text: "a", start: -1, end: 0))
+        XCTAssertNil(ClipboardSelection(text: "a", start: 1, end: 0))
+        XCTAssertNil(ClipboardSelection(text: "a", start: 0, end: Int.max))
+        let old = try XCTUnwrap(ClipboardSelection(text: "旧草稿", start: 1, end: 2))
+        XCTAssertNil(old.range(in: ""))
+        XCTAssertNil(old.range(in: "新草稿"))
+        let composed = try XCTUnwrap(ClipboardSelection(text: "é", start: 1, end: 1))
+        XCTAssertNil(composed.range(in: "e\u{301}"))
+    }
+
+    func testClipboardSelectionUsesUTF16Boundaries() throws {
+        let draft = "前😀后"
+        XCTAssertNil(ClipboardSelection(text: draft, start: 2, end: 2))
+        let selected = try XCTUnwrap(ClipboardSelection(text: draft, start: 1, end: 3))
+        let range = try XCTUnwrap(selected.range(in: draft))
+        XCTAssertEqual(draft.replacingCharacters(in: range, with: "中"), "前中后")
+        let caret = try XCTUnwrap(ClipboardSelection(text: draft, start: 4, end: 4))
+        XCTAssertEqual(caret.range(in: draft), draft.endIndex..<draft.endIndex)
+    }
+
     func testFirstSendCanRequestAccessButCannotOverrideAnotherDevice() {
         for supportsQueue in [false, true] {
             XCTAssertTrue(Writer(state: "available").allowsSubmission(chatDelivery: supportsQueue))
@@ -17,7 +74,7 @@ final class ChatTurnTests: XCTestCase {
         }
     }
 
-    func testOnlyExplicitSettingsPersistAndApprovalIsPairingSpecific() throws {
+    @MainActor func testOnlyExplicitSettingsPersistAndApprovalIsPairingSpecific() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -28,20 +85,65 @@ final class ChatTurnTests: XCTestCase {
         }
         defaults.set("previous", forKey: "orbit.last.model")
         let prefs = preferences(.codex)
-        XCTAssertEqual(prefs.selections, ["model": "previous"])
-        prefs.remember("model", value: "preferred")
-        prefs.remember("reasoning_effort", value: "high")
-        prefs.remember("mode", value: "agent-full-access")
-        prefs.remember("fast-mode", value: "on")
-        prefs.remember("collaboration_mode", value: "plan")
-        XCTAssertEqual(prefs.creationFields, ["model": "preferred", "reasoning_effort": "high"])
-        XCTAssertEqual(preferences(.codex).selections, ["model": "preferred", "reasoning_effort": "high", "mode": "agent-full-access"])
-        XCTAssertTrue(preferences(.antigravity).selections.isEmpty)
-        XCTAssertNil(preferences(.codex, ticket: "second").selections["mode"])
-        prefs.remember("mode", value: "workspace-write")
-        XCTAssertEqual(preferences(.codex).selections["mode"], "workspace-write")
+        XCTAssertEqual(prefs.creationFields, ["model": "previous"])
+        XCTAssertTrue(prefs.restoreFields().isEmpty)
+        let visible = [
+            Option(configId: "model", currentValue: "history-model", options: []),
+            Option(configId: "reasoning_effort", currentValue: "low", options: []),
+            Option(configId: "fast-mode", currentValue: "on", options: []),
+            Option(configId: "mode", currentValue: "read-only", options: [])
+        ]
+        let older = try XCTUnwrap(prefs.beginChoice("model", value: "other", options: visible))
+        let choice = try XCTUnwrap(preferences(.codex, ticket: "second").beginChoice("reasoning_effort", value: "high", options: visible))
+        XCTAssertEqual(prefs.creationFields, ["model": "previous"])
+        prefs.confirmChoice(choice)
+        prefs.confirmChoice(older)
+        prefs.rememberApproval("agent-full-access")
+        XCTAssertNil(prefs.beginChoice("collaboration_mode", value: "plan", options: visible))
+        let current = ["model": "history-model", "reasoning_effort": "high", "fast-mode": "on"]
+        XCTAssertEqual(prefs.creationFields, current)
+        XCTAssertEqual(preferences(.codex).restoreFields(), ["mode": "agent-full-access"])
+        XCTAssertTrue(preferences(.antigravity).creationFields.isEmpty)
+        XCTAssertEqual(preferences(.codex, ticket: "second").creationFields, current)
+        XCTAssertTrue(preferences(.codex, ticket: "second").restoreFields().isEmpty)
+        let next = try XCTUnwrap(prefs.beginChoice("model", value: "minimal", options: []))
+        prefs.confirmChoice(next)
+        XCTAssertEqual(prefs.creationFields, ["model": "minimal"])
+        prefs.rememberApproval("workspace-write")
+        XCTAssertEqual(prefs.restoreFields(creation: current), current.merging(["mode": "workspace-write"]) { _, new in new })
         prefs.discardApproval()
-        XCTAssertNil(preferences(.codex).selections["mode"])
+        XCTAssertTrue(preferences(.codex).restoreFields().isEmpty)
+    }
+
+    func testCreationFiltersUnsupportedDefaultsWithoutChangingLocalSnapshot() {
+        let fields = ["requestId": "one", "model": "A", "reasoning_effort": "low", "fast-mode": "on"]
+        XCTAssertEqual(SessionPreferences.requestFields(fields, capabilities: [:]), ["requestId": "one"])
+        XCTAssertEqual(SessionPreferences.requestFields(fields, capabilities: ["sessionDefaults": "1"]),
+                       ["requestId": "one", "model": "A", "reasoning_effort": "low"])
+        XCTAssertEqual(SessionPreferences.requestFields(fields, capabilities: ["sessionDefaults": "1", "sessionFastMode": "1"]), fields)
+    }
+
+    func testQuickPromptPullPreservesContentAndReversesReplacement() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = QuickPromptStore(defaults: defaults)
+        let original = store.items.map(\.id)
+        let items = [QuickPromptItem(title: "重复", text: " 甲\n乙 "), QuickPromptItem(title: "重复", text: "丙")]
+        XCTAssertThrowsError(try store.replace(with: []))
+        XCTAssertThrowsError(try store.replace(with: [.init(title: "空白", text: " \n")]))
+        XCTAssertThrowsError(try store.replace(with: Array(repeating: items[0], count: 1001)))
+        XCTAssertThrowsError(try store.replace(with: [.init(title: "甲", text: String(repeating: "a", count: 512 * 1024))]))
+        XCTAssertEqual(store.items.map(\.id), original)
+        XCTAssertNil(store.backup)
+        try store.replace(with: items)
+        XCTAssertEqual(store.items.map(\.text), items.map(\.text))
+        XCTAssertEqual(Set(store.items.map(\.id)).count, items.count)
+        let reopened = QuickPromptStore(defaults: defaults)
+        XCTAssertEqual(reopened.items.map(\.id), store.items.map(\.id))
+        try reopened.restoreBackup()
+        XCTAssertEqual(reopened.items.map(\.id), original)
+        XCTAssertEqual(reopened.backup?.map(\.text), items.map(\.text))
     }
 
     func testNextPromptSettingsLeaveActiveAndEarlierMessagesAlone() {

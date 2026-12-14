@@ -114,6 +114,8 @@ private struct OrbitHome: View {
     @State private var pairing = false
     @State private var sidebarCollapsed = false
     @State private var settingsPresented = false
+    @State private var showQuickPrompts = false
+    @State private var showSidebarQuickPrompts = false
     @State private var openWorkspace = false
     @AppStorage("orbit.pushDetails") private var pushDetails = false
     @Namespace private var tabHighlight
@@ -162,9 +164,6 @@ private struct OrbitHome: View {
         .tint(.primary)
         .onChange(of: phase == .background, initial: true) { _, background in
             store.workspace.clipboard.setForeground(!background)
-        }
-        .onChange(of: clipboardHosts, initial: true) { _, hosts in
-            store.workspace.clipboard.hosts = hosts
         }
         .onChange(of: phase) { _, state in
             if state == .background { store.setBackgrounded(true) }
@@ -231,7 +230,7 @@ private struct OrbitHome: View {
         }
         .sheet(isPresented: $settingsPresented) {
             NavigationStack {
-                SettingsView(store: store, pushDetails: $pushDetails)
+                SettingsView(store: store, pushDetails: $pushDetails, showQuickPrompts: $showSidebarQuickPrompts)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("完成") { settingsPresented = false }
@@ -240,7 +239,9 @@ private struct OrbitHome: View {
             }
             .modifier(WorkspaceURLPresentation(store: store))
             .presentationDragIndicator(.visible)
+            .modifier(QuickPromptApproval(devices: store, enabled: !showSidebarQuickPrompts))
         }
+        .modifier(QuickPromptApproval(devices: store, enabled: !settingsPresented && !showQuickPrompts && !pairing && !openWorkspace))
         .onChange(of: usesSidebar) { _, regular in
             if regular && tab == .settings {
                 tab = activeConversation == nil ? .devices : .conversations
@@ -292,13 +293,6 @@ private struct OrbitHome: View {
             for core in store.devices {
                 core.activity.viewing = id?.host == core.record.originKey ? id?.item : nil
             }
-        }
-    }
-
-    private var clipboardHosts: [ClipHost] {
-        store.devices.compactMap { device in
-            guard let id = device.record.workspaceHost ?? device.hostInfo["workspaceHost"] else { return nil }
-            return ClipHost(id: id, name: device.name, policy: device.policy)
         }
     }
 
@@ -436,7 +430,7 @@ private struct OrbitHome: View {
             .tag(HomeTab.conversations)
 
             NavigationStack {
-                SettingsView(store: store, pushDetails: $pushDetails)
+                SettingsView(store: store, pushDetails: $pushDetails, showQuickPrompts: $showQuickPrompts)
             }
             .environment(\.horizontalSizeClass, sizeClass)
             .toolbar(.hidden, for: .tabBar)
@@ -565,7 +559,7 @@ private struct OrbitHome: View {
 private struct SettingsView: View {
     let store: DeviceStore
     @Binding var pushDetails: Bool
-    @State private var showQuickPrompts = false
+    @Binding var showQuickPrompts: Bool
     @AppStorage(ChatSendMode.preferenceKey) private var sendMode = ChatSendMode.immediate
     @AppStorage("orbit.autoRead") private var autoRead = false
     @EnvironmentObject private var notifications: CompletionNotifications
@@ -630,6 +624,7 @@ private struct SettingsView: View {
             Section {
                 NavigationLink("设备与授权") { WorkspaceView(store: store) }
                 NavigationLink("通讯方式") { ConnectionSettingsView(store: store) }
+                NavigationLink("共享剪贴板") { ClipboardView(clipboard: store.workspace.clipboard) }
                 NavigationLink("用量与限额") { UsageSettingsView(store: store) }
             } header: {
                 sectionTitle("连接与用量", icon: "network")
@@ -644,7 +639,7 @@ private struct SettingsView: View {
         .listSectionSpacing(18)
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showQuickPrompts) { QuickPromptSettings() }
+        .sheet(isPresented: $showQuickPrompts) { QuickPromptSettings(devices: store) }
     }
 
     private func sectionTitle(_ title: String, icon: String) -> some View {

@@ -43,6 +43,7 @@ import kotlinx.serialization.Serializable
         when (home.settingsPage) {
             "通讯方式" -> ConnectionSettingsView(store, close)
             "设备与授权" -> WorkspaceView(store, close)
+            "共享剪贴板" -> ClipboardView(store, close, modal = false)
             "朗读方式与音色" -> SpeechSettingsView(store, close)
             "用量与限额" -> UsageSettingsView(store, close)
             else -> {
@@ -85,6 +86,8 @@ import kotlinx.serialization.Serializable
                         Separator()
                         NavRow("通讯方式") { home.settingsPage = "通讯方式" }
                         Separator()
+                        NavRow("共享剪贴板") { home.settingsPage = "共享剪贴板" }
+                        Separator()
                         NavRow("用量与限额") { home.settingsPage = "用量与限额" }
                     }
                     Text("Orbit " + BuildConfig.VERSION_NAME, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, color = Muted, fontSize = 13.sp)
@@ -92,7 +95,7 @@ import kotlinx.serialization.Serializable
             }
         }
     }
-    if (home.settingsPage == "快捷提示词") Sheet(close) { QuickPromptSettings(store.quickPrompts, close) }
+    if (home.settingsPage == "快捷提示词") Sheet(close) { QuickPromptSettings(store, close) }
 }
 @Composable private fun ConnectionSettingsView(store: DeviceStore, close: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }

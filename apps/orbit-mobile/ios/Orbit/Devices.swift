@@ -102,14 +102,6 @@ struct DevicesView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    ClipboardView(clipboard: store.workspace.clipboard)
-                } label: {
-                    Label("共享剪贴板", systemImage: "doc.on.clipboard")
-                }
-                .disabled(!store.loaded)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button(action: add) { Label("添加设备", systemImage: "plus") }
                     .disabled(!store.loaded).accessibilityIdentifier("add-device")
             }

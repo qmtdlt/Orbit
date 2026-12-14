@@ -27,23 +27,37 @@ private fun Chat.clipIssue(offer: ClipOffer, editor: TextFieldValue, bytes: Long
     }
 }
 
-internal class ClipboardActions(val ghost: String?, val insert: () -> Unit, val open: () -> Unit)
+private const val clipFreshWindowMs = 5 * 60 * 1000L
+// One automatic reconnect cycle is 5–6 seconds. Keep the existing row in
+// place during that cycle, but never allow a transfer over a missing link.
+private const val clipReconnectGraceMs = 8000L
 
 @Composable internal fun ChatClipboard(chat: Chat, editor: TextFieldValue, focused: Boolean,
-    update: (TextFieldValue) -> Unit, focus: () -> Unit): ClipboardActions {
+    update: (TextFieldValue) -> Unit, focus: () -> Unit): () -> Unit {
     val store = chat.core.store
     val board = store.clipboard
     var panel by remember(chat) { mutableStateOf(false) }
     var dismissed by remember(chat) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val offer = board.remote
-    val show = focused && !panel && !store.backgrounded && !chat.action && chat.pending == null &&
-        !chat.loadingAttachment && chat.editingQueueID == null && !board.loading && offer != null && offer.id != dismissed
-    val issue = offer?.let { it.unavailable(board) ?: chat.clipIssue(it, editor) }
-    val preview = clipPreview(board, offer, show && issue == null)
+    val draftIssue = offer?.let { chat.clipIssue(it, editor) }
+    val issue = offer?.unavailable(board) ?: draftIssue
+    val eligible = focused && !panel && !store.backgrounded && chat.pending == null &&
+        !chat.loadingAttachment && chat.editingQueueID == null && !board.loading &&
+        offer != null && offer.id != dismissed && draftIssue == null && offer.size <= clipLimit &&
+        System.currentTimeMillis() - offer.at <= clipFreshWindowMs
+    val ready = issue == null && !chat.action
+    var revealed by remember(chat, offer) { mutableStateOf(false) }
+    LaunchedEffect(chat, eligible, ready, offer) {
+        if (eligible && !ready && revealed) delay(clipReconnectGraceMs)
+        revealed = eligible && ready
+    }
+    val show = eligible && (ready || revealed)
+    val preview = clipPreview(board, offer, show)
     val current by rememberUpdatedState(editor)
     fun insert() {
-        if (issue != null || offer == null || board.loading || chat.loadingAttachment || chat.action) return
+        if (issue != null || offer == null || !board.available(offer) || board.loading || chat.loadingAttachment ||
+            chat.action || chat.pending != null || chat.editingQueueID != null || store.backgrounded) return
         panel = false
         chat.notice = null
         chat.loadingAttachment = true
@@ -84,14 +98,14 @@ internal class ClipboardActions(val ghost: String?, val insert: () -> Unit, val 
         }
     }
 
-    val ghost = if (show && issue == null && offer != null && offer.kind == "text" && editor.text.isEmpty() &&
-        chat.suggestionText == null && !chat.hasAttachments) preview.item?.text?.takeIf { it.isNotBlank() }
-        ?.let { if (it.encodeToByteArray().size < offer.size) "$it…" else it } else null
     if (show && offer != null) {
-        ClipLabel(offer, board.title(offer.source), preview, issue, compact = true, ghost = ghost != null,
-            click = if (issue == null) ::insert else null, dismiss = { dismissed = offer.id },
-            open = if (issue != null && offer.unavailable(board) == null) ({ panel = true }) else null)
+        ClipSuggestionPill(offer, board.title(offer.source), preview, enabled = ready, reconnecting = issue != null,
+            click = ::insert, dismiss = { dismissed = offer.id })
     }
-    if (panel) Sheet({ panel = false }) { ClipboardView(store, { panel = false }, issue, ::insert) }
-    return ClipboardActions(ghost, ::insert) { panel = true }
+    if (panel) Sheet({ panel = false }) {
+        val busy = chat.action || chat.loadingAttachment || chat.pending != null || chat.editingQueueID != null
+        val reason = issue ?: if (busy) "草稿暂时不可编辑。" else null
+        ClipboardView(store, { panel = false }, reason, ::insert)
+    }
+    return { panel = true }
 }

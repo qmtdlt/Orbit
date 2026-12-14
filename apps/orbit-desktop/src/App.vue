@@ -4,7 +4,6 @@ import {
   IconLayoutSidebar,
   IconLayoutSidebarRight,
   IconTerminal2,
-  IconClipboard,
   IconBrandWindowsFilled,
   IconBrandAppleFilled,
   IconDevices,
@@ -29,12 +28,12 @@ import { followClosed } from './activity'
 import { subscribe } from './preferences'
 import { flush } from './store'
 import { backgroundSync, reorderHosts } from './space'
-import { startClipboard, remoteItem, clipProblem } from './clipboard'
-import ClipboardPanel from './ClipboardPanel.vue'
+import { startClipboard } from './clipboard'
 import FolderPicker from './FolderPicker.vue'
 import Chat from './Chat.vue'
 import Inspector from './Inspector.vue'
 import Modal from './Modal.vue'
+import QuickPromptRequest from './QuickPromptRequest.vue'
 import DevicesDialog from './DevicesDialog.vue'
 import DeviceProjects from './DeviceProjects.vue'
 import ConversationRow from './ConversationRow.vue'
@@ -78,7 +77,6 @@ import {
 } from './workspace'
 
 const mac = document.documentElement.dataset.os === 'mac'
-const clipboardOpen = ref(false)
 const dark = ref(
   localStorage.theme ? localStorage.theme === 'dark' : matchMedia('(prefers-color-scheme:dark)').matches,
 )
@@ -538,7 +536,14 @@ onMounted(() => {
     })
     .then((f) => unlisten.push(f))
     .catch(notify)
-  timer = window.setInterval(sync, 60000)
+  // Check workspace requests every 30s while in use. Keep the full project
+  // and conversation refresh on its previous one-minute cadence.
+  let fullRefresh = false
+  timer = window.setInterval(() => {
+    if (fullRefresh) sync()
+    else if (!document.hidden && document.hasFocus()) backgroundSync()
+    fullRefresh = !fullRefresh
+  }, 30000)
   compact.addEventListener('change', fit)
   window.addEventListener('keydown', shortcut)
   window.addEventListener('blur', cancelDevicePress)
@@ -594,15 +599,6 @@ watch(
           <button class="icon" title="对话操作" @click="actions(active)"><IconDots /></button>
         </template>
         <div class="grow" data-tauri-drag-region></div>
-        <button
-          class="icon"
-          :class="{ active: remoteItem && !clipProblem }"
-          title="共享剪贴板"
-          aria-label="共享剪贴板"
-          @click="clipboardOpen = true"
-        >
-          <IconClipboard />
-        </button>
         <button class="icon term" title="打开本地终端" @click="shell()">
           <IconTerminal2 /><span>本地终端</span>
         </button>
@@ -618,7 +614,6 @@ watch(
         </button>
       </div>
     </header>
-    <ClipboardPanel v-if="clipboardOpen" @close="clipboardOpen = false" />
     <aside>
       <div class="sidebar-search row">
         <button
@@ -1015,6 +1010,7 @@ watch(
     <p v-if="busy && modal !== 'add'" role="status">{{ progress }}</p>
     <div v-if="issue && modal !== 'project'" class="alert" role="alert">{{ issue }}</div>
   </Modal>
+  <QuickPromptRequest />
   <Modal v-if="question" :title="question.title" @close="question?.answer(false)"
     ><p>{{ question.detail }}</p>
     <div class="row">

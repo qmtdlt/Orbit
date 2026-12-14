@@ -3,6 +3,9 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   IconArrowDown,
   IconClipboard,
+  IconFile,
+  IconPhoto,
+  IconTypography,
   IconX,
   IconMicrophone,
   IconArrowUp,
@@ -162,12 +165,14 @@ function rememberCursor() {
   const el = input.value
   if (el) cursor.value = { start: el.selectionStart, end: el.selectionEnd }
 }
+const CLIP_FRESH_MS = 5 * 60 * 1000
+const clipInlinePreview = computed(() => clipPreview.value.replace(/\s+/g, ' ').trim())
 const clipShown = computed(
   () =>
     props.visible &&
     remoteItem.value &&
-    revealed.value === remoteItem.value.id &&
-    dismissed.value !== remoteItem.value.id,
+    (clipBusy.value ||
+      (revealed.value === remoteItem.value.id && dismissed.value !== remoteItem.value.id)),
 )
 const clipLimit = computed(() => {
   const item = remoteItem.value
@@ -178,25 +183,6 @@ const clipLimit = computed(() => {
     attachmentProblem(item, host, files.value, draft.value.slice(0, start) + draft.value.slice(end))
   )
 })
-const clipPlaceholder = computed(() => {
-  if (
-    !clipShown.value ||
-    !focused.value ||
-    remoteItem.value?.kind !== 'text' ||
-    !clipPreview.value ||
-    draft.value ||
-    suggestion.value ||
-    files.value.length ||
-    clipLimit.value ||
-    clipBusy.value ||
-    draftLocked.value
-  )
-    return ''
-  const short = Array.from(clipPreview.value).slice(0, 58).join('')
-  return (
-    short + (new TextEncoder().encode(short).length < remoteItem.value.size ? '…' : '') + '  ·  按空格插入'
-  )
-})
 function revealClip() {
   const item = remoteItem.value
   if (
@@ -204,6 +190,8 @@ function revealClip() {
     !item ||
     dismissed.value === item.id ||
     draftLocked.value ||
+    clipLimit.value ||
+    Date.now() - item.at > CLIP_FRESH_MS ||
     document.hidden ||
     !document.hasFocus()
   )
@@ -224,7 +212,7 @@ function escapeClip(event: KeyboardEvent) {
   event.preventDefault()
   hideClip()
 }
-watch([() => remoteItem.value?.id, clipProblem, draftLocked], () => {
+watch([() => remoteItem.value?.id, () => remoteItem.value?.session, draftLocked], () => {
   if (focused.value) revealClip()
 })
 function openClipboard() {
@@ -286,11 +274,6 @@ onBeforeUnmount(() => {
 })
 function acceptSuggestion(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
-  if (clipPlaceholder.value) {
-    e.preventDefault()
-    if (!e.repeat) void insertClip()
-    return
-  }
   if (suggestion.value) {
     e.preventDefault()
     fillDraft(suggestion.value)
@@ -684,6 +667,66 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      <div v-if="clipShown && remoteItem" class="shared-paste-wrap">
+        <div class="row shared-paste" :class="{ busy: clipBusy }">
+          <button
+            type="button"
+            class="row shared-paste-main grow"
+            :disabled="!!clipLimit || draftLocked || clipBusy"
+            @mousedown.prevent
+            @click="insertClip"
+          >
+            <img
+              v-if="remoteItem.kind === 'image' && clipPreview"
+              :src="clipPreview"
+              class="shared-paste-thumb"
+              alt="图片预览"
+            />
+            <span v-else class="shared-paste-icon">
+              <IconPhoto v-if="remoteItem.kind === 'image'" />
+              <IconFile v-else-if="remoteItem.kind === 'file'" />
+              <IconTypography v-else />
+            </span>
+            <span class="shared-paste-copy grow">
+              <span class="shared-paste-title cut" :title="remoteItem.kind === 'text' ? clipInlinePreview : remoteItem.name">
+                {{
+                  remoteItem.kind === 'text'
+                    ? clipInlinePreview || (clipPreview || previewError ? '共享文字' : '正在获取预览…')
+                    : itemTitle(remoteItem)
+                }}
+              </span>
+              <small v-if="clipBusy" class="shared-paste-meta cut" role="status">
+                正在接收 {{ sizeText(clipProgress) }} / {{ sizeText(remoteItem.size) }}
+              </small>
+              <small v-else-if="clipLimit || previewError" class="shared-paste-meta is-error cut">
+                {{ clipLimit || previewError }}
+              </small>
+              <small v-else class="shared-paste-meta cut">
+                来自 {{ sourceName }} · {{ sizeText(remoteItem.size) }}
+              </small>
+            </span>
+            <span v-if="!clipBusy && !clipLimit" class="shared-paste-cta">
+              {{ remoteItem.kind === 'text' ? '插入' : '添加' }}
+            </span>
+          </button>
+          <button v-if="clipBusy" type="button" class="shared-paste-sub" @click="cancelClip">取消</button>
+          <template v-else>
+            <button v-if="clipLimit && !clipProblem" type="button" class="shared-paste-sub" @click="saveLatest()">
+              另存为…
+            </button>
+            <button
+              type="button"
+              class="icon shared-paste-close"
+              title="收起提示（Esc）"
+              aria-label="收起这次提示"
+              @mousedown.prevent
+              @click="hideClip"
+            >
+              <IconX />
+            </button>
+          </template>
+        </div>
+      </div>
       <ChatQueue
         v-if="visibleQueue.length"
         :host="host"
@@ -707,36 +750,6 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <input ref="picker" type="file" multiple hidden @change="choose" />
-        <div v-if="clipShown && remoteItem" class="row shared-paste">
-          <img v-if="remoteItem.kind === 'image' && clipPreview" :src="clipPreview" alt="图片预览" />
-          <IconClipboard v-else />
-          <div class="grow">
-            <div class="cut" :title="remoteItem.name">
-              {{ itemTitle(remoteItem) }} · {{ sourceName }} · {{ sizeText(remoteItem.size) }}
-            </div>
-            <small v-if="clipBusy" role="status">已接收 {{ sizeText(clipProgress) }}</small>
-            <small v-else-if="clipLimit || previewError">{{ clipLimit || previewError }}</small>
-            <small v-else-if="remoteItem.kind === 'text' && !clipPlaceholder" class="cut">{{
-              clipPreview || '正在获取预览…'
-            }}</small>
-          </div>
-          <button v-if="clipBusy" @click="cancelClip">取消</button>
-          <template v-else>
-            <button v-if="clipLimit && !clipProblem" @click="saveLatest()">另存为…</button>
-            <button :disabled="!!clipLimit || draftLocked" @mousedown.prevent @click="insertClip">
-              {{ remoteItem.kind === 'text' ? '插入' : '添加' }}
-            </button>
-            <button
-              class="icon"
-              title="收起这次提示"
-              aria-label="收起这次提示"
-              @mousedown.prevent
-              @click="hideClip"
-            >
-              <IconX />
-            </button>
-          </template>
-        </div>
         <div v-if="visible && files.length" ref="attachments" class="attach">
           <DraftAttachment
             v-for="(file, i) in files"
@@ -759,9 +772,7 @@ onBeforeUnmount(() => {
           @keyup="rememberCursor"
           @input="rememberCursor"
           @click="rememberCursor"
-          :placeholder="
-            suggestion ? suggestion + '  ·  按空格接受' : clipPlaceholder || '给 ' + name + ' 发送消息…'
-          "
+          :placeholder="suggestion ? suggestion + '  ·  按空格接受' : '给 ' + name + ' 发送消息…'"
           @keydown.enter="enter"
           @paste="paste"
         ></textarea>
@@ -785,6 +796,18 @@ onBeforeUnmount(() => {
             @prompts="showPrompts = true"
             @insert="insert"
           />
+          <button
+            v-if="remoteItem && !clipProblem && !clipShown && !draftLocked"
+            type="button"
+            class="icon clip-tool-btn"
+            :title="'共享剪贴板 · 来自 ' + sourceName"
+            aria-label="共享剪贴板"
+            @mousedown.prevent
+            @click="openClipboard"
+          >
+            <IconClipboard />
+            <i class="clip-dot" aria-hidden="true"></i>
+          </button>
           <ApprovalPicker
             v-if="visible && approvalMode"
             ref="approvalPicker"

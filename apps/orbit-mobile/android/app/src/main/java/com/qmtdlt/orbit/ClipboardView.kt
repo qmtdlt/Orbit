@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -15,7 +16,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import java.io.File
@@ -34,80 +43,117 @@ internal fun ClipOffer.unavailable(board: SharedClipboard) = when {
     else -> null
 }
 
-internal class ClipPreviewState {
-    var item by mutableStateOf<ClipPreview?>(null)
+internal class ClipPreviewState(initial: ClipPreview?) {
+    var item by mutableStateOf(initial)
     var error by mutableStateOf<String?>(null)
 }
 
 @Composable internal fun clipPreview(board: SharedClipboard, offer: ClipOffer?, enabled: Boolean): ClipPreviewState {
-    val connection = offer?.let { board.path(it.source) }
-    val state = remember(offer, enabled, connection) { ClipPreviewState() }
-    LaunchedEffect(state) {
-        if (offer != null && enabled && connection != null && offer.kind != "file" && offer.size <= clipLimit) {
+    val connection = offer?.let { board.connection(it) }
+    val state = remember(board, offer) { ClipPreviewState(board.previewFor(offer)) }
+    // A replacement link may still say "局域网". Retry an unfinished preview
+    // on the actual new link, keeping a successful one for the same offer.
+    LaunchedEffect(state, enabled, connection) {
+        if (offer != null && enabled && connection != null && offer.kind != "file" &&
+            offer.size <= clipLimit && state.item == null) {
+            state.error = null
             try { state.item = board.preview(offer) }
-            catch (e: Exception) { ensureActive(); state.error = (e as? OrbitFailure)?.message ?: "暂时无法读取预览。" }
+            catch (e: Exception) {
+                ensureActive()
+                if (board.connection(offer) === connection)
+                    state.error = (e as? OrbitFailure)?.message ?: "暂时无法读取预览。"
+            }
         }
     }
     return state
 }
 
-@Composable internal fun ClipLabel(offer: ClipOffer, source: String, preview: ClipPreviewState, problem: String?,
-    compact: Boolean = false, ghost: Boolean = false, click: (() -> Unit)? = null,
-    dismiss: (() -> Unit)? = null, open: (() -> Unit)? = null) {
-    val icon = when (offer.kind) {
-        "image" -> Icons.Rounded.Photo
-        "file" -> Icons.Rounded.Description
-        else -> Icons.Rounded.ContentPaste
-    }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (compact) Rail else Panel)
-        .then(if (click == null) Modifier else Modifier.clickable(onClick = click))
-        .heightIn(min = 48.dp).padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        val image = preview.item?.image
-        if (image != null) PrivateImage(image, "共享图片缩略图",
-            Modifier.size(if (compact) 40.dp else 72.dp).clip(RoundedCornerShape(9.dp)))
-        else Glyph(icon, size = 20, color = Muted)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val text = when (offer.kind) {
-                "text" -> if (ghost) "共享文字" else preview.item?.text ?: "文字"
-                "image" -> offer.name.ifEmpty { "图片" }
-                else -> offer.name
-            }
-            Text(text, fontSize = 15.sp, lineHeight = 19.sp, color = if (compact) Muted else Ink,
-                maxLines = if (compact) 1 else 4, overflow = TextOverflow.Ellipsis)
-            Text("$source · ${clipSize(offer.size)}", fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            (problem ?: preview.error)?.let { Hint(it, Danger) }
+@Composable private fun ClipThumb(offer: ClipOffer, image: ByteArray?, size: Dp, tint: Color = Accent) {
+    val radius = size * 0.24f
+    val shape = RoundedCornerShape(radius)
+    if (image != null) {
+        PrivateImage(image, "共享图片缩略图",
+            Modifier.size(size).clip(shape).border(.5.dp, Ink.copy(.1f), shape), crop = true)
+    } else {
+        val icon = when (offer.kind) {
+            "image" -> Icons.Rounded.Photo
+            "file" -> Icons.Rounded.Description
+            else -> Icons.Rounded.ContentPaste
         }
-        if (click != null) Text(if (offer.kind == "text") "插入" else "添加", color = Blue, fontSize = 14.sp)
-        if (open != null) LinkText("另存", Blue, click = open)
-        if (dismiss != null) ActionIcon(Icons.Rounded.Close, "收起共享剪贴板", true, click = dismiss)
+        Box(Modifier.size(size).clip(shape).background(tint.copy(.12f)), contentAlignment = Alignment.Center) {
+            Glyph(icon, size = (size.value * 0.48f).toInt(), color = tint)
+        }
     }
 }
 
-@Composable private fun ClipRouteView(store: DeviceStore, peer: ClipPeer, back: () -> Unit) {
-    val board = store.clipboard
+@Composable private fun ClipTileButton(title: String, icon: ImageVector, modifier: Modifier = Modifier,
+                                       enabled: Boolean = true, click: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    val contentColor = if (enabled) Ink else Muted.copy(.5f)
+    Row(modifier.clip(shape).background(Group.copy(.65f)).border(.8.dp, Ink.copy(.1f), shape)
+        .clickable(enabled = enabled, onClick = click).heightIn(min = 42.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) {
+        Glyph(icon, size = 18, color = if (enabled) Muted else Muted.copy(.4f))
+        Text(title, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable internal fun ClipSuggestionPill(offer: ClipOffer, source: String, preview: ClipPreviewState,
+                                            enabled: Boolean, reconnecting: Boolean,
+                                            click: () -> Unit, dismiss: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val title = when (offer.kind) {
+        "text" -> preview.item?.text?.replace(Regex("\\s+"), " ")?.trim()?.ifEmpty { null }
+            ?: if (preview.item != null || preview.error != null || reconnecting) "共享文字" else "正在加载预览…"
+        "image" -> offer.name.ifEmpty { "图片" }
+        else -> offer.name
+    }
+    val error = preview.error.takeUnless { reconnecting }
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp).shadow(4.dp, shape).clip(shape).background(Panel)
+        .border(.8.dp, Ink.copy(.13f), shape).padding(start = 6.dp, top = 5.dp, bottom = 5.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).clickable(enabled = enabled, onClick = click)
+            .padding(start = 2.dp, top = 2.dp, bottom = 2.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ClipThumb(offer, preview.item?.image, 36.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(title, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, color = Ink,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(error ?: "来自 $source · ${clipSize(offer.size)}", fontSize = 12.sp, lineHeight = 16.sp,
+                    color = if (error != null) Danger else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(Modifier.clip(CircleShape).background(Accent.copy(.14f)).padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center) {
+                Text(if (reconnecting) "重连中" else if (offer.kind == "text") "插入" else "添加",
+                    color = if (enabled) Accent else Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClick = dismiss), contentAlignment = Alignment.Center) {
+            Glyph(Icons.Rounded.Close, "收起共享剪贴板", size = 18, color = Muted)
+        }
+    }
+}
+
+@Composable private fun ClipRouteView(board: SharedClipboard, peer: ClipPeer, back: () -> Unit) {
     val active = board.routes[peer.key]
-    var route by remember(peer.key, active) { mutableStateOf(active ?: ClipRoute()) }
+    val paused = board.paused[peer.key]
+    var route by remember(peer.key, active, paused) { mutableStateOf(active ?: paused ?: ClipRoute()) }
     var issue by remember { mutableStateOf<String?>(null) }
-    val policy = board.effective(route)?.policy
-    val machines = store.devices
-    val choices = listOf<String?>(null) + machines.map { it.record.scopeKey }
+    val policy = route.policy
     fun save(value: ClipRoute?) {
         try { board.configure(peer.key, value); back() }
         catch (e: Exception) { issue = e.reason() }
     }
     TopBar(peer.name, back)
     Form {
-        Section("通讯方式", footer = "关联电脑后跟随这台电脑的通讯方式。剪贴板只连接对方客户端，不通过电脑服务中转。") {
-            PickerRow("关联电脑", route.computer, choices, { id ->
-                if (id == null) "不关联" else machines.find { it.record.scopeKey == id }?.name ?: "电脑已断开"
-            }) { route = route.copy(computer = it) }
-            Separator()
-            if (route.computer == null) PickerRow("通讯方式", route.policy, ConnectionPolicy.entries, { it.title }) {
+        if (paused != null) Hint("无法恢复原来的连接方式，共享已暂停。请确认后重新开启。", Orange)
+        Section("通讯方式", footer = "智能选择优先使用局域网。固定模式只用指定网络。") {
+            PickerRow("连接方式", policy, ConnectionPolicy.entries, { it.title }) {
                 route = route.copy(policy = it)
-            } else ValueRow("通讯方式", policy?.title ?: "请重新关联")
+            }
         }
-        if (policy != null) Section("对方地址", footer = "局域网自动发现，也可手填 IPv4。通过 Tailscale 连接时，任意一端填写对方的地址即可。") {
+        Section("对方地址", footer = "局域网自动发现，也可手填 IPv4。通过 Tailscale 连接时，任意一端填写对方的地址即可。") {
             if (policy != ConnectionPolicy.tailscaleOnly)
                 InputRow("局域网", route.lan, "自动发现") { route = route.copy(lan = it.trim()) }
             if (policy == ConnectionPolicy.automatic) Separator()
@@ -115,8 +161,9 @@ internal class ClipPreviewState {
                 InputRow("Tailscale", route.tail, "100.x.x.x") { route = route.copy(tail = it.trim()) }
         }
         Hint(issue, Danger)
-        ConnectionAction(if (active == null) "允许与此设备共享" else "保存", enabled = policy != null) { save(route) }
+        ConnectionAction(if (active == null) "允许与此设备共享" else "保存") { save(route) }
         if (active != null) LinkText("停止与此设备共享", Danger) { save(null) }
+        if (paused != null) LinkText("清除已保存的设置", Danger) { save(null) }
     }
 }
 
@@ -141,7 +188,7 @@ internal class ClipPreviewState {
                     }
                     board.notice = "文件已保存。"
                 }
-            } catch (_: Exception) { board.notice = "文件未保存，请检查所选位置。"}
+            } catch (_: Exception) { board.notice = "文件未保存，请检查所选位置。" }
             finally { File(path).delete() }
         }
     }
@@ -167,30 +214,76 @@ internal class ClipPreviewState {
             } finally { downloaded?.delete() }
         }
     }
+    val source = board.title(offer.source)
+    val title = when (offer.kind) {
+        "text" -> "来自 $source 的文字"
+        "image" -> offer.name.ifEmpty { "图片" }
+        else -> offer.name
+    }
     Section("最新内容") {
-        ClipLabel(offer, board.title(offer.source), preview, unavailable)
-        if (unavailable == null) {
-            Separator()
-            if (board.loading) FormRow("正在传输", "${clipSize(board.received)} / ${clipSize(offer.size)}") { Spinner() }
-            else {
-                if (add != null) {
-                    FormRow(if (offer.kind == "text") "插入输入框" else "添加到对话", reason, color = if (reason == null) Blue else Muted,
-                        click = add.takeIf { reason == null })
-                    Separator()
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ClipThumb(offer, preview.item?.image, 44.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("$source · ${clipSize(offer.size)}", fontSize = 13.sp, color = Muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                val textTooBig = offer.kind == "text" && offer.size > clipboardTextBudget
-                if (!textTooBig) {
-                    FormRow("复制到本机剪贴板", color = Blue, icon = Icons.Rounded.ContentCopy, click = { transfer(true) })
-                    Separator()
+                if (!board.loading) {
+                    ActionIcon(Icons.Rounded.DeleteOutline, "清空共享剪贴板", color = Muted, size = 20, click = board::clear)
                 }
-                FormRow("另存为文件", if (textTooBig) "文字较长，请保存为文本文件。" else null,
-                    color = Blue, icon = Icons.Rounded.Download, click = { transfer(false) })
+            }
+            if (offer.kind == "text") {
+                preview.item?.text?.takeIf { it.isNotEmpty() }?.let { snippet ->
+                    Text(snippet, Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Group.copy(.7f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        fontSize = 14.sp, lineHeight = 20.sp, color = Ink, maxLines = 5, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            when {
+                unavailable != null -> Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Glyph(Icons.Rounded.ErrorOutline, size = 16, color = Orange)
+                    Text(unavailable, fontSize = 13.sp, lineHeight = 18.sp, color = Orange)
+                }
+                board.loading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val fraction = if (offer.size > 0) (board.received.toFloat() / offer.size.toFloat()).coerceIn(0f, 1f) else 0f
+                    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Rail)) {
+                        Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(Accent, CircleShape))
+                    }
+                    Text("正在传输 · ${clipSize(board.received)} / ${clipSize(offer.size)}", fontSize = 12.sp, color = Muted)
+                }
+                else -> {
+                    preview.error?.let { Hint(it, Muted) }
+                    if (add != null && reason != null) Hint("${reason}仍可保存到本机。", Muted)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (add != null && reason == null) {
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
+                                .clickable(onClick = add).heightIn(min = 44.dp).padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (offer.kind == "text") "插入输入框" else "添加到对话",
+                                    color = Paper, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        val textTooBig = offer.kind == "text" && offer.size > clipboardTextBudget
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!textTooBig) {
+                                ClipTileButton("复制到本机", Icons.Rounded.ContentCopy, Modifier.weight(1f)) { transfer(true) }
+                            }
+                            ClipTileButton(if (textTooBig) "保存为文本文件" else "另存为文件", Icons.Rounded.Download,
+                                Modifier.weight(1f)) { transfer(false) }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-@Composable internal fun ClipboardView(store: DeviceStore, close: () -> Unit, reason: String? = null, add: (() -> Unit)? = null) {
+@Composable internal fun ClipboardView(store: DeviceStore, close: () -> Unit, reason: String? = null,
+                                       add: (() -> Unit)? = null, modal: Boolean = true) {
     val board = store.clipboard
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused, store.backgrounded) { if (focused && !store.backgrounded) board.focus() }
@@ -200,50 +293,109 @@ internal class ClipPreviewState {
         if (uri != null) { board.focus(); board.capture(true, uri) }
     }
     BackHandler(peer != null) { editing = null }
-    if (peer != null) { ClipRouteView(store, peer) { editing = null }; return }
-    TopBar("共享剪贴板", close, close = true)
+    if (peer != null) { ClipRouteView(board, peer) { editing = null }; return }
+    TopBar("共享剪贴板", close, close = modal)
     if (!board.ready) {
-        EmptyView("请先加入工作空间", "在「设置」的「设备与授权」中添加客户端，再分别允许双方共享。", Icons.Rounded.ContentPaste)
+        EmptyView("请先加入工作空间", "在「设置 → 设备与授权」中加入工作空间后，即可在可信设备间直连共享剪贴板。", Icons.Rounded.ContentPaste)
         return
     }
     Form {
         val remote = board.remote
         val latest = board.latest
-        if (remote != null) ClipActions(store, remote, add, reason)
-        else Section("最新内容") {
-            if (latest != null && latest.kind != "clear")
-                FormRow(latest.name.ifEmpty { if (latest.kind == "text") "本机文字" else "本机图片" },
-                    if (latest.size > clipLimit) "超过 1 GiB，无法取用。" else "来自本机 · ${clipSize(latest.size)}")
-            else FormRow("暂无内容", "只保留最新一条。打开来源设备上的 Orbit 后再试。")
-        }
-        Hint(board.notice)
-        if (board.routes.isNotEmpty()) Section("从本机共享", footer = "Orbit 在前台时检测剪贴板。复制只通知类型、名称和大小，取用时保持双方在线。") {
-            FormRow("共享本机剪贴板", icon = Icons.Rounded.ContentPaste, color = Blue, click = { board.capture(true) })
-            Separator()
-            FormRow("选择文件", icon = Icons.Rounded.AttachFile, color = Blue, click = {
-                runCatching { picker.launch(arrayOf("*/*")) }.onFailure { board.notice = "无法打开文件选择器。" }
-            })
-            if (latest != null && latest.kind != "clear") {
-                Separator()
-                FormRow("清空共享剪贴板", "不改变本机系统剪贴板。", color = Danger, click = board::clear)
+        val onlineCount = board.peers.count { board.path(it.key) != null && it.key in board.routes }
+        if (board.routes.isNotEmpty()) {
+            if (remote != null) ClipActions(store, remote, add, reason)
+            else Section("最新内容") {
+                if (latest != null && latest.kind != "clear") {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ClipThumb(latest, null, 42.dp)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(latest.name.ifEmpty { if (latest.kind == "text") "本机文字" else "本机图片" },
+                                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (latest.size > clipLimit) "超过 1 GiB，无法取用。" else "来自本机 · ${clipSize(latest.size)}",
+                                    fontSize = 13.sp, color = if (latest.size > clipLimit) Orange else Muted,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            ActionIcon(Icons.Rounded.DeleteOutline, "清空共享剪贴板", color = Muted, size = 20, click = board::clear)
+                        }
+                        if (latest.size <= clipLimit) {
+                            Text(if (onlineCount == 0) "等待共享设备连接，请确认双方已互选并打开 Orbit。" else "已连接的设备可以预览或取用。",
+                                fontSize = 12.sp, color = Muted)
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Glyph(Icons.Rounded.ContentPaste, size = 22, color = Muted)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("暂无共享内容", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Muted)
+                            Text("在已选设备上复制文字、图片或文件后会自动显示。", fontSize = 12.sp, color = Muted)
+                        }
+                    }
+                }
             }
+            Hint(board.notice)
+            Section("从本机共享", footer = "Orbit 在前台时检测新复制，取用时才传输内容。") {
+                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ClipTileButton("本机剪贴板", Icons.Rounded.ContentPaste, Modifier.weight(1f)) { board.capture(true) }
+                    ClipTileButton("选择文件", Icons.Rounded.AttachFile, Modifier.weight(1f)) {
+                        runCatching { picker.launch(arrayOf("*/*")) }.onFailure { board.notice = "无法打开文件选择器。" }
+                    }
+                }
+            }
+        } else {
+            Hint(board.notice)
         }
-        Section("允许共享的客户端", footer = "双方都需要允许。仅与可信设备共享，未标记的密码也可能被读取。点设备名称设置通讯方式。") {
+
+        val peersTitle = if (board.routes.isNotEmpty()) {
+            if (onlineCount > 0) "共享设备 · $onlineCount 台在线" else "共享设备 · 等待连接"
+        } else "共享设备"
+        Section(peersTitle, footer = "双方开启对方并打开 Orbit 后互通。点设备可设置通讯方式和地址。仅与可信设备共享，未标记的密码也可能被读取。") {
             if (board.peers.isEmpty()) FormRow("暂无其他客户端", "可在「设备与授权」中邀请新设备。")
             board.peers.forEachIndexed { index, member ->
                 val route = board.routes[member.key]
+                val paused = member.key in board.paused
+                val path = board.path(member.key)
+                val dotColor = when {
+                    paused -> Orange
+                    route == null -> null
+                    path != null -> Success
+                    else -> Muted.copy(.5f)
+                }
                 val detail = when {
+                    paused -> "已暂停 · 请确认连接方式"
                     route == null -> "未开启"
-                    board.effective(route) == null -> "关联电脑已断开"
-                    else -> board.path(member.key)?.let { "在线 · $it" } ?: "等待连接"
+                    path != null -> "在线 · $path · ${route.policy.title}"
+                    else -> "等待连接 · ${route.policy.title}"
                 }
                 if (index > 0) Separator()
-                FormRow(member.name, detail, leading = { WorkspaceDeviceIcon(member.device, member.owner) },
-                    click = { editing = member.key }) {
-                    Switch(checked = route != null, onCheckedChange = { enabled ->
-                        try { board.configure(member.key, if (enabled) ClipRoute() else null) }
+                Row(Modifier.fillMaxWidth().clickable { editing = member.key }
+                    .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WorkspaceDeviceIcon(member.device, member.owner)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(member.name, fontSize = 16.sp, lineHeight = 20.sp, color = Ink,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (dotColor != null) Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                            Text(detail, fontSize = 13.sp, lineHeight = 17.sp,
+                                color = if (paused) Orange else Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Glyph(Icons.Rounded.ChevronRight, size = 18, color = Muted.copy(.55f))
+                    Box(Modifier.clip(CircleShape).semantics {
+                        role = Role.Switch
+                        contentDescription = "与 ${member.name} 共享剪贴板"
+                    }.clickable {
+                        if (paused) editing = member.key
+                        else try { board.configure(member.key, if (route == null) ClipRoute() else null) }
                         catch (e: Exception) { board.notice = e.reason() }
-                    })
+                    }) {
+                        OrbitSwitchStyle.makeBody(route != null)
+                    }
                 }
             }
         }

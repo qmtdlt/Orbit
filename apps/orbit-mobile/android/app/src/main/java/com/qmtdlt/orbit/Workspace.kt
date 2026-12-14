@@ -87,10 +87,12 @@ internal val strictWire = Json(json) { coerceInputValues = false }
     val disconnected: Set<String> = emptySet(), val usedLinks: Map<String, Long> = emptyMap(),
     val names: Map<String, WorkspaceName> = emptyMap(), val order: WorkspaceOrder? = null)
 @Serializable private data class SpaceRevision(val root: String, val revision: Long,
-    val computerName: WorkspaceName? = null, val hostOrder: WorkspaceOrder? = null)
+    val computerName: WorkspaceName? = null, val hostOrder: WorkspaceOrder? = null,
+    val quickPromptRequest: QuickPromptRequest? = null)
 @Serializable private data class SpaceResponse(val pending: Boolean? = null, val envelope: SignedRoster? = null,
     val ticket: String? = null, val bound: Boolean? = null, val computerName: WorkspaceName? = null,
-    val hostOrder: WorkspaceOrder? = null, val renewedFrom: String? = null)
+    val hostOrder: WorkspaceOrder? = null, val renewedFrom: String? = null,
+    val quickPromptRequest: QuickPromptRequest? = null)
 @Serializable private data class Challenge(val nonce: String, val host: String, val renewal: String? = null)
 
 class Workspace(private val store: DeviceStore) {
@@ -173,6 +175,7 @@ class Workspace(private val store: DeviceStore) {
         }
         store.forgetSuspended { true }
         store.vault.delete(vaultKey)
+        store.quickPromptTransfer.clear()
         store.clipboard.forget()
         identity = null
         roster = null
@@ -419,6 +422,7 @@ class Workspace(private val store: DeviceStore) {
         if (r.revision > current.revision) {
             val member = r.clients.find { it.key == localKey }
             if (!owner && member == null) {
+                store.quickPromptTransfer.clear()
                 store.clipboard.forget(revokedLocally = true)
                 store.forgetSuspended { true }
                 store.devices.filter { it.record.workspaceHost != null }.forEach { store.remove(it, "此客户端已被移除。") }
@@ -485,6 +489,7 @@ class Workspace(private val store: DeviceStore) {
             val remote = device.request<SpaceRevision>("v1/workspace")
             val needsOrderPush = canOrder && (localOrder?.version ?: 0) > (remote.hostOrder?.version ?: 0)
             if (remote.root == before.root && remote.revision == before.revision && !needsOrderPush) {
+                store.quickPromptTransfer.observe(device, remote.root, remote.quickPromptRequest)
                 receiveName(remote.computerName, host, null)
                 receiveOrder(remote.hostOrder, null)
                 return
@@ -542,6 +547,7 @@ class Workspace(private val store: DeviceStore) {
             store.devices.none { it.record.originKey == current.record("").originKey })
             store.add(current.record(result.ticket), result.renewedFrom)
         confirmed[host.id] = remote.revision
+        if (device != null) store.quickPromptTransfer.observe(device, remote.root, result.quickPromptRequest)
         receiveName(result.computerName, current, sentName)
         receiveOrder(result.hostOrder, sentOrder)
         applyOrder()

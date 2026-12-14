@@ -511,7 +511,7 @@ fn allowed(path: &str, post: bool) -> bool {
             | (false, ["access", "policy"])
             | (false, ["usage", "codex" | "antigravity" | "openai"])
             | (true, ["usage", "codex", "reset"])
-            | (true, ["workspace", "invite"])
+            | (true, ["workspace", "invite" | "quick-prompts"])
             | (true, ["sessions", _, "outbox", "file"])
             | (true, ["folders" | "workspace" | "access"])
             | (
@@ -572,6 +572,13 @@ pub async fn request(
                     .decode(v.as_str().ok_or("录音无效")?)
                     .map_err(|_| "录音无效")?,
             ),
+        // These requests return immediately. A dead route must not consume
+        // the entire user confirmation window before another Core can reply.
+        Some(v) if path == "workspace/quick-prompts" => route
+            .client
+            .post(url)
+            .timeout(Duration::from_secs(10))
+            .json(&v),
         Some(v) => route.client.post(url).json(&v),
         None => route.client.get(url),
     };
@@ -827,6 +834,13 @@ mod tests {
     fn writer_status_is_read_only() {
         assert!(allowed("sessions/one/writer", false));
         assert!(!allowed("sessions/one/writer", true));
+    }
+
+    #[test]
+    fn quick_prompt_transfer_only_accepts_authenticated_post_path() {
+        assert!(allowed("workspace/quick-prompts", true));
+        assert!(!allowed("workspace/quick-prompts", false));
+        assert!(!allowed("workspace/quick-prompts/reply", true));
     }
 
     #[test]

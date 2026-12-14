@@ -742,35 +742,151 @@ strong {
 .composer.drag {
   border-color: var(--purple);
 }
+.shared-paste-wrap {
+  max-width: 790px;
+  margin: 0 auto 8px;
+  display: flex;
+  justify-content: flex-start;
+}
 .shared-paste {
-  margin: -5px -4px 8px;
-  padding: 7px 6px 7px 10px;
-  gap: 8px;
-  font-size: 13px;
+  max-width: min(430px, 100%);
+  padding: 5px 6px 5px 5px;
+  gap: 4px;
   border-radius: 14px;
+  background: var(--bg);
+  border: 1px solid var(--stroke);
+  box-shadow:
+    0 6px 20px var(--shadow),
+    0 1px 3px #17173108;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.shared-paste:has(.shared-paste-main:enabled:hover) {
+  border-color: color-mix(in srgb, var(--purple) 48%, var(--stroke));
+}
+.shared-paste-main {
+  min-width: 0;
+  padding: 2px 6px 2px 2px;
+  gap: 9px;
+  border-radius: 10px;
+  text-align: left;
+  justify-content: flex-start;
+}
+.shared-paste-main:disabled {
+  opacity: 0.78;
+}
+.shared-paste-main:enabled:hover {
+  background: transparent;
+}
+.shared-paste-thumb {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  object-fit: cover;
+  border-radius: 9px;
+  border: 1px solid var(--line);
   background: var(--side);
-  color: var(--second);
 }
-.shared-paste img {
-  width: 62px;
-  height: 46px;
-  object-fit: contain;
-  border-radius: 8px;
+.shared-paste-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--on);
+  color: var(--on-text);
 }
-.shared-paste small {
+.shared-paste-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.shared-paste-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.shared-paste-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.35;
+}
+.shared-paste-meta {
   display: block;
+  font-size: 11.5px;
+  color: var(--dim);
+  line-height: 1.35;
+}
+.shared-paste-meta.is-error {
+  color: var(--red);
+}
+.shared-paste-cta {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
   font-size: 12px;
+  font-weight: 600;
+  background: var(--on);
+  color: var(--on-text);
+  transition:
+    background 0.14s,
+    color 0.14s;
+}
+.shared-paste-main:enabled:hover .shared-paste-cta {
+  background: #6353d6;
+  color: #fff;
+}
+.dark .shared-paste-main:enabled:hover .shared-paste-cta {
+  background: #7364e4;
+  color: #fff;
+}
+.shared-paste-sub {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--second);
+  background: var(--side);
+  border: 1px solid var(--line);
+}
+.shared-paste-sub:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.shared-paste-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   color: var(--dim);
 }
-.shared-paste button:not(.icon) {
-  background: var(--bg);
-  color: var(--on-text);
-  padding: 6px 10px;
-  flex-shrink: 0;
-  border-radius: 18px;
+.shared-paste-close svg {
+  width: 15px;
+  height: 15px;
 }
-.shared-paste button:not(.icon):enabled:hover {
-  background: var(--on);
+.clip-tool-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.clip-tool-btn svg {
+  width: 17px;
+  height: 17px;
+}
+.clip-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--purple);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 .composer textarea {
   display: block;

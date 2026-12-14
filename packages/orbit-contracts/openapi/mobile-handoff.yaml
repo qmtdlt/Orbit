@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Orbit 手机会话接续
-  version: 1.6.0
+  version: 1.7.0
 security:
   - device: []
 paths:
@@ -36,6 +36,8 @@ paths:
                   removeProject: {const: '1', description: 支持从本机对应助手的项目列表移除项目}
                   archiveCodexSession: {const: '1', description: 支持通过 Codex 归档会话}
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
+                  sessionFastMode: {const: '1', description: 新会话还支持 fast-mode。Core 按会话保存已确认的模型、思考程度和速度。}
+                  quickPromptPull: {const: '1', description: 支持在同一工作空间内手动拉取一次快捷提示词}
                   completionPush: {enum: ['0', '1'], description: 是否已配置 APNs 提供方}
                   pushDetails: {const: '1', description: 支持按设备选择任务通知是否包含对话标题和回复节选}
                   transcription: {const: '1', description: 已配置 OpenAI 转写且当前设备允许提问}
@@ -53,6 +55,44 @@ paths:
                   writeScope: {type: string, description: 当前写授权的标识，只读时为 read。标识变化后不得复用旧待发记录。}
                   queuedSettings: {const: '1', description: 支持按条保存会话设置}
                   releaseWhenIdle: {const: '1', description: 支持关闭对话时请求空闲后自动释放写入权}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/workspace/quick-prompts:
+    post:
+      description: |
+        两端都须在当前 Core 有有效的工作空间身份。接收端用 request 发起，poll 等待，结束时 cancel。
+        来源端从 GET 或 POST /v1/workspace 响应里的可选 quickPromptRequest 对象取得 id 和 peer。
+        经用户授权后用 reply 发送一次副本，或用 reject 拒绝。请求和内容仅在内存中保留两分钟。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action, id, root]
+              properties:
+                action: {enum: [request, poll, cancel, reply, reject]}
+                id: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$', description: 接收端本次生成的随机请求编号}
+                root: {type: string, description: 工作空间管理端公钥}
+                peer: {type: string, description: request 指定来源端公钥，reply 和 reject 指定接收端公钥}
+                items: {$ref: '#/components/schemas/QuickPrompts'}
+              allOf:
+                - if: {properties: {action: {enum: [request, reply, reject]}}}
+                  then: {required: [peer]}
+                - if: {properties: {action: {const: reply}}}
+                  then: {required: [items]}
+                  else: {not: {required: [items]}}
+      responses:
+        '200':
+          description: 仅接收端用 request 或 poll 得到 ready 时返回 items
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: {enum: [pending, ready, rejected, cancelled]}
+                  items: {$ref: '#/components/schemas/QuickPrompts'}
         default: {$ref: '#/components/responses/Error'}
   /v1/usage/{provider}:
     parameters:
@@ -379,6 +419,7 @@ paths:
               properties:
                 model: {type: string}
                 reasoning_effort: {type: string}
+                fast-mode: {enum: ['on', 'off'], description: 仅在 sessionFastMode 为字符串 1 时发送}
                 requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$'}
       responses:
         '201':
@@ -828,6 +869,17 @@ components:
   parameters:
     session: {in: path, name: id, required: true, schema: {type: string}}
   schemas:
+    QuickPrompts:
+      type: array
+      maxItems: 1000
+      description: 保留来源顺序。标题和正文不能为空，UTF-8 合计最多 512 KiB。接收端为每条生成本机 ID。
+      items:
+        type: object
+        required: [title, text]
+        additionalProperties: false
+        properties:
+          title: {type: string, minLength: 1}
+          text: {type: string, minLength: 1}
     Project:
       type: object
       required: [id, name, path, count]
