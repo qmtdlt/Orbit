@@ -42,7 +42,7 @@ else:
         executable = bin_dir / "node"
         executable.write_bytes(tar.extractfile(f"{name}/bin/node").read())
         executable.chmod(0o755)
-        (resources / "node-LICENSE").write_bytes(tar.extractfile(f"{name}/LICENSE"))
+        (resources / "node-LICENSE").write_bytes(tar.extractfile(f"{name}/LICENSE").read())
 
 archive = download(f"https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-{ACP}.tgz",
                    base64.b64decode(ACP_DIGEST))
