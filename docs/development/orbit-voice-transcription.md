@@ -11,23 +11,25 @@ Key 只需要配置在电脑上。以下终端命令会提示你粘贴 Key，输
 
 ## 2. 用 Key 启动 Core
 
-Core 启动时读取 `OPENAI_API_KEY`。先等当前任务完成，再停止旧 Core。
+Core 启动时读取 `OPENAI_API_KEY`。请等当前任务完成再重启。
 
 ### Windows
 
-在 Orbit 解压目录打开 PowerShell，先运行下面这一行。出现提示时粘贴 Key 并按回车。
+打开 PowerShell，先运行下面这一行。出现提示时粘贴 Key 并按回车。
 
 ```powershell
 $env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'OpenAI API Key' -AsSecureString)).Password
 ```
 
-在**同一个 PowerShell 窗口**启动 Core。
+在**同一个 PowerShell 窗口**运行 `orbit`，或在仓库根目录运行 `.\services\orbit-core\Start-Orbit.ps1`，保留原有启动参数。后台 Core 会继承这个窗口的环境变量。关掉窗口后，正在运行的 Core 仍可转写，下次从新窗口启动时需要重新输入 Key。
+
+如果使用解压包，先停掉旧 Core，再在设置了 Key 的窗口进入解压目录，运行以下命令并保留窗口。
 
 ```powershell
 .\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe
 ```
 
-如果平时从仓库源码启动，继续使用仓库根目录的 `.\services\orbit-core\Start-Orbit.ps1`，保留你原有的启动参数。关闭窗口后，下次启动需要重新输入 Key。[Windows 启动说明](orbit-core-mobile-reader.md#启动与停止)
+详见 [Windows 启动说明](orbit-core-mobile-reader.md#启动与停止)。
 
 ### macOS
 

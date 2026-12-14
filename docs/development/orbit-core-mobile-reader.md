@@ -23,21 +23,33 @@
 
 ## 启动与停止
 
-本机 Windows 开发环境已安装 Go、Node.js 24、Codex 和 `@agentclientprotocol/codex-acp@2.13.0`。电脑重启后，在仓库根目录用 PowerShell 执行：
+在已配置命令的 Windows 或 Ubuntu 主机上，打开终端输入 `orbit`。Core 没运行时会启动，已运行时会重启。看到就绪提示后可以关掉终端。只想停止就运行 `orbit -Stop`。**重启可能中断正在进行的任务**，建议等任务完成再操作。
+
+### Windows
+
+本机的 `orbit.cmd` 用 PowerShell 7 调用仓库脚本。没有快捷命令时，可在仓库根目录运行同一个脚本。
 
 ```powershell
 .\services\orbit-core\Start-Orbit.ps1
 ```
 
-保留该窗口，按 Ctrl+C 停止。升级时先在原窗口按 Ctrl+C，等脚本退出后再替换文件、启动新版。单独结束 Core 可能触发自动重启。使用解压包时，在包目录运行 `.\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe`。
+脚本先构建本地源码，构建失败会保留原服务。构建成功后，脚本通知旧启动器停止 Core 和转发，等端口释放后在后台启动新版。对不支持停止通知的旧版，脚本会核对两个端口的进程、程序路径和所属用户。只有新 Core 接管两个端口、就绪接口返回 204 且 Tailscale 转发已注册，命令才会报告成功。日志在 `%LOCALAPPDATA%\Orbit\core\start-*.log`。
+
+手动使用解压包时，先用 `orbit -Stop` 停掉后台实例，再在包目录运行 `.\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe`。指定 `-CoreBinary` 会在前台运行，保留窗口，按 Ctrl+C 停止。
 
 手机默认通过 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) 的 HTTPS 端口 8443 访问 `127.0.0.1:47821`，电脑管理页独立使用 `127.0.0.1:47822`。请先在 tailnet 开启 HTTPS 与 MagicDNS，首次申请证书可能需要等待。脚本只管理本次启动的进程，前台 Serve 退出时对应的映射随之移除。
 
-Serve 进程退出时，脚本只重启转发，Core 和正在执行的会话继续运行。Core 异常退出时，脚本会先停止原转发，再重启 Core 和转发。两者分别按 1、2、4、8、16 秒的间隔最多重试 5 次，连续运行 60 秒后重置计数。转发重试耗尽时，脚本保留 Core 并显示警告。检查 Tailscale 后按 Ctrl+C 再启动。脚本仅监控进程退出，不能检测进程仍在运行时的 TLS 故障。
+Serve 进程退出时，脚本只重启转发，Core 和正在执行的会话继续运行。Core 异常退出时，脚本会先停止原转发，再重启 Core 和转发。两者分别按 1、2、4、8、16 秒的间隔最多重试 5 次，连续运行 60 秒后重置计数。转发重试耗尽时，脚本保留 Core 并记录警告。检查 Tailscale 后重新运行 `orbit`。启动检查不验证手机端的 TLS 连接。
 
-如果 IIS 等本机服务也监听 8443，脚本会提示风险并保留默认端口。仅凭端口相同无法判断手机拿到的证书。若要隔离排查，可停止旧脚本，用 `.\services\orbit-core\Start-Orbit.ps1 -HttpsPort 9443` 选择空闲端口。范围为 1 至 65535，排除本机后端的 47821 和 47822。脚本拒绝占用已有 Tailscale Serve 映射，也拒绝使用已被本机监听的非默认端口。**改端口会改变手机访问地址**，需要重新扫码配对，以后启动时也要传入相同端口。默认启动不改变现有配对。
+如果 IIS 等本机服务也监听 8443，脚本会提示风险并保留默认端口。仅凭端口相同无法判断手机拿到的证书。若要隔离排查，可用 `orbit -HttpsPort 9443` 选择空闲端口。范围为 1 至 65535，排除本机后端的 47821 和 47822。脚本拒绝占用其他 Tailscale Serve 映射，也拒绝使用已被本机监听的非默认端口。**改端口会改变手机访问地址**，需要重新扫码配对，以后启动时也要传入相同端口。默认启动不改变现有配对。
 
-其他 Windows 主机可用 `-Go`、`-Node`、`-Adapter` 指定可执行文件和适配器入口，使用 `CODEX_PATH` 指向已登录的 Codex。适配器安装方法见 [P0 记录](../validation/orbit-acp-compatibility.md)。开发时在 `services/orbit-core/` 运行 `go test ./...`。
+本机 Windows 开发环境已安装 Go、Node.js 24、Codex 和 `@agentclientprotocol/codex-acp@2.13.0`。其他 Windows 主机可用 `-Go`、`-Node`、`-Adapter` 指定可执行文件和适配器入口，使用 `CODEX_PATH` 指向已登录的 Codex。适配器安装方法见 [P0 记录](../validation/orbit-acp-compatibility.md)。开发时在 `services/orbit-core/` 运行 `go test ./...`。
+
+### Ubuntu
+
+已有 `orbit-core.service` 用户服务时，在仓库根目录运行一次 `bash services/orbit-core/orbit-linux.sh --install`，将命令安装到 `~/.local/bin/orbit`。确保该目录已加入 `PATH`。安装只复制命令，保留现有服务、启动参数和 Tailscale 映射。
+
+`orbit` 通过 `systemctl --user restart orbit-core.service` 启动已安装的版本，确认新进程运行且 `http://127.0.0.1:47821/orbit/ready` 返回 204。排查时运行 `journalctl --user -u orbit-core.service -n 30`。需要注销后继续运行时，确认 `loginctl show-user "$USER" -p Linger` 显示 `Linger=yes`。
 
 Linux 使用 systemd 用户服务时，可将 Core 程序放在 `%h/.local/share/orbit-core/current/orbit-core`，把适配器单独放在 `%h/.local/share/orbit-core/codex-acp-2.13.0/`。此时 `ExecStart` 的末尾为 `-- /usr/bin/node %h/.local/share/orbit-core/codex-acp-2.13.0/dist/index.js`。升级 Core 切换 `current` 时，适配器路径保持不变。若日志显示 `session_create: agent closed stdout before response`，先核对服务实际使用的入口文件是否存在、可读，再检查 Codex CLI 路径和登录状态。
 

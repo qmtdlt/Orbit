@@ -11,6 +11,12 @@ npm ci
 npm run tauri dev
 ```
 
+日常开发可以在本目录运行一次 `node install-command.mjs`。它把 `orbit-desktop` 安装到用户的 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）。确保该目录在 `PATH` 中，移动仓库后重新安装一次即可。
+
+之后在任意目录输入 `orbit-desktop`，就会在桌面端目录执行 `npm run tauri dev`。日志留在当前终端，按 Ctrl+C 停止，退出后终端仍在原目录。这个命令不操作 Core，启动或重启 Core 仍用 `orbit`。
+
+Ubuntu 也可以安装这个快捷命令。运行时需要图形桌面会话、项目源码、npm 依赖、Rust 和 Tauri 所需的 GTK、WebKitGTK 开发库。快捷命令不会安装这些依赖。
+
 单独运行 Vite 只能查看前端，凭据、网络和终端需要 Tauri。前端静态类型检查可用 `npm run typecheck`。要生成安装包，在各自系统上执行 `npm run tauri build`。
 
 ### macOS 开发版钥匙串授权
