@@ -76,10 +76,12 @@ export function loadDraft(t: Tab) {
   return load<Draft>(t.host.id, 'draft/' + t.session.id)
 }
 function packFiles(files: File[], reuse: boolean) {
-  return Promise.all(files.map(async (f) => {
-    const blob = reuse ? blobs.get(f) : undefined
-    return { name: f.name, type: f.type, blob, data: blob ? undefined : await base64(f) }
-  }))
+  return Promise.all(
+    files.map(async (f) => {
+      const blob = reuse ? blobs.get(f) : undefined
+      return { name: f.name, type: f.type, blob, data: blob ? undefined : await base64(f) }
+    }),
+  )
 }
 export function saveDraft(
   t: Tab,
@@ -92,22 +94,28 @@ export function saveDraft(
   const copy = files.slice(),
     options = { ...settings },
     pending = outgoing.map((item) => ({ ...item, files: item.files.slice() }))
-  return encodedSave(t.host.id, 'draft/' + t.session.id, async (reuse) => {
-    if (!text && !copy.length && !pending.length && !edit && !Object.keys(options).length) return
-    return {
-      text,
-      settings: options,
-      outgoing: await Promise.all(
-        pending.map(async (item) => ({ ...item, files: await packFiles(item.files, reuse) })),
-      ),
-      edit,
-      files: await packFiles(copy, reuse),
-    }
-  }, (ids) => {
-    // Native commit returns attachment IDs in draft order, followed by pending sends.
-    const all = copy.concat(pending.flatMap((item) => item.files))
-    if (ids.length === all.length) all.forEach((f, i) => blobs.set(f, ids[i]))
-  }, !pending.length && !edit)
+  return encodedSave(
+    t.host.id,
+    'draft/' + t.session.id,
+    async (reuse) => {
+      if (!text && !copy.length && !pending.length && !edit && !Object.keys(options).length) return
+      return {
+        text,
+        settings: options,
+        outgoing: await Promise.all(
+          pending.map(async (item) => ({ ...item, files: await packFiles(item.files, reuse) })),
+        ),
+        edit,
+        files: await packFiles(copy, reuse),
+      }
+    },
+    (ids) => {
+      // Native commit returns attachment IDs in draft order, followed by pending sends.
+      const all = copy.concat(pending.flatMap((item) => item.files))
+      if (ids.length === all.length) all.forEach((f, i) => blobs.set(f, ids[i]))
+    },
+    !pending.length && !edit,
+  )
 }
 export async function queueFiles(tab: Tab, path: string, item: QueueItem, lease: string) {
   const files: File[] = []

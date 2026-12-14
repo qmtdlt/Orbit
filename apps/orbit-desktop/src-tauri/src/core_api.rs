@@ -357,10 +357,9 @@ async fn choose(secret: &Credential, policy: Policy) -> Result<Route> {
         targets.extend(secret.addresses.iter().map(|ip| (*ip, secret.port)));
         // Twelve candidates fit into three 850ms waves. Bound the whole search
         // even if connection setup is slow or tasks are delayed.
-        if let Ok(Some((addr, port))) = tokio::time::timeout(
-            Duration::from_millis(2700),
-            probe_lan(&lan, targets),
-        ).await {
+        if let Ok(Some((addr, port))) =
+            tokio::time::timeout(Duration::from_millis(2700), probe_lan(&lan, targets)).await
+        {
             return Ok(Route {
                 client: lan,
                 base: format!("https://{addr}:{port}"),
@@ -403,10 +402,12 @@ impl Bridge {
             }
             slot.clone()
         };
-        let (_, result) = cell.get_or_init(|| async {
-            let result = choose(c, policy).await.map(Arc::new);
-            (Instant::now(), result)
-        }).await;
+        let (_, result) = cell
+            .get_or_init(|| async {
+                let result = choose(c, policy).await.map(Arc::new);
+                (Instant::now(), result)
+            })
+            .await;
         // A slow probe must not use an old pin or submit a request after removal.
         if self.credentials.lock().unwrap().get(id) != Some(c) {
             return Err("电脑配置已改变，请重试".into());

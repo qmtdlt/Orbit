@@ -46,7 +46,10 @@ export function encodedSave(
     for (const reuse of [true, false]) {
       const data = JSON.stringify(await encode(reuse))
       const result = await invoke<string | null>('vault', {
-        scope, name, action: data === undefined ? 'delete' : 'write', data,
+        scope,
+        name,
+        action: data === undefined ? 'delete' : 'write',
+        data,
       })
       if (result === 'missing-blob') continue
       if (result) committed(JSON.parse(result))
