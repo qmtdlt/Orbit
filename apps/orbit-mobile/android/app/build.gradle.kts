@@ -12,8 +12,8 @@ android {
         applicationId = "com.qmtdlt.orbit"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.5.1"
+        versionCode = providers.gradleProperty("orbitBuild").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("orbitVersion").orNull ?: "0.5.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

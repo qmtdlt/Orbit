@@ -1,0 +1,254 @@
+name: Orbit Release
+run-name: Orbit v${{ inputs.version }} · ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '正式版本号，例如 0.5.2（不带 v）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orbit-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  VERSION: ${{ inputs.version }}
+  TAG: v${{ inputs.version }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check branch and version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo 'Use main'; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || exit 1
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$tags"; then echo 'Tag exists'; exit 1; fi
+          releases=$(gh release list --limit 100 --json isLatest,tagName)
+          if jq -e 'any(.[]; .tagName == env.TAG)' <<< "$releases"; then echo 'Release exists'; exit 1; fi
+          latest=$(jq -r '.[] | select(.isLatest) | .tagName' <<< "$releases")
+          if [[ -n "$latest" ]]; then
+            printf '%s\n' "$latest" "$TAG" | sort -V -C -u || { echo "Must exceed $latest"; exit 1; }
+          fi
+      - name: Check Android signing configuration
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          [[ -n "$STORE" && -n "$PASSWORD" ]] || { echo 'See docs/development/release.md for signing setup'; exit 1; }
+
+  core:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/orbit-core/go.mod
+          cache-dependency-path: services/orbit-core/go.sum
+      - working-directory: services/orbit-core
+        run: |
+          mkdir dist mac-input
+          for pair in windows-amd64 linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            export GOOS=${pair%-*} GOARCH=${pair#*-} CGO_ENABLED=0
+            name=Orbit-Core-$pair
+            if [[ "$GOOS" == darwin ]]; then
+              go build -trimpath -o "mac-input/orbit-core-$GOARCH" ./cmd/orbit-core
+            elif [[ "$GOOS" == windows ]]; then
+              go build -trimpath -o orbit-core.exe ./cmd/orbit-core
+              zip "dist/$name.zip" orbit-core.exe
+            else
+              go build -trimpath -o orbit-core ./cmd/orbit-core
+              tar czf "dist/$name.tar.gz" orbit-core
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intermediate-mac-core
+          path: services/orbit-core/mac-input/*
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-core
+          path: services/orbit-core/dist/*
+          if-no-files-found: error
+
+  desktop:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+            file: Orbit-Windows-amd64.exe
+          - os: macos-26
+            target: x86_64-apple-darwin
+            bundle: app
+            file: Orbit.app.zip
+          - os: macos-26
+            target: aarch64-apple-darwin
+            bundle: app
+            file: Orbit.app.zip
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/orbit-desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          npm ci
+          printf '{"version":"%s"}' "$VERSION" > release.json
+          npm run tauri -- build --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --config release.json
+          mkdir dist-release
+          bundle=src-tauri/target/${{ matrix.target }}/release/bundle
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            ditto -c -k --keepParent "$bundle/macos/Orbit.app" dist-release/Orbit.app.zip
+          else
+            cp "$bundle"/nsis/*.exe "dist-release/${{ matrix.file }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os == 'macOS' && 'intermediate' || 'release' }}-${{ matrix.target }}
+          path: apps/orbit-desktop/dist-release/*
+          retention-days: ${{ runner.os == 'macOS' && 1 || 14 }}
+          if-no-files-found: error
+
+  sign-macos:
+    needs: [core, desktop]
+    runs-on: macos-26
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-apple-darwin
+          - arch: arm64
+            target: aarch64-apple-darwin
+    env:
+      ORBIT_APPLE_TEAM_ID: ${{ vars.ORBIT_APPLE_TEAM_ID }}
+      ORBIT_CODESIGN_IDENTITY: ${{ vars.ORBIT_CODESIGN_IDENTITY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-${{ matrix.target }}
+          path: incoming
+      - uses: actions/download-artifact@v4
+        with:
+          name: intermediate-mac-core
+          path: incoming
+      - name: Import Developer ID and validate notary credentials
+        env:
+          ORBIT_APPLE_CERTIFICATES_P12: ${{ secrets.ORBIT_APPLE_CERTIFICATES_P12 }}
+          ORBIT_APPLE_CERTIFICATES_PASSWORD: ${{ secrets.ORBIT_APPLE_CERTIFICATES_PASSWORD }}
+          ORBIT_APPLE_ID: ${{ secrets.ORBIT_APPLE_ID }}
+          ORBIT_APPLE_APP_PASSWORD: ${{ secrets.ORBIT_APPLE_APP_PASSWORD }}
+        run: python3 -I .github/scripts/macos-keychain.py
+      - name: Sign, notarize and verify Desktop and Core
+        run: python3 -I .github/scripts/sign-macos.py ${{ matrix.arch }}
+      - name: Remove signing keychain
+        if: always()
+        run: python3 -I .github/scripts/macos-keychain.py --cleanup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: release/*
+          if-no-files-found: error
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/orbit-mobile/android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          ./gradlew :app:assembleRelease -PorbitVersion="$VERSION" -PorbitBuild="$((1000 + GITHUB_RUN_NUMBER))"
+      - name: Sign and verify APK
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/orbit.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$STORE" | base64 -d > "$key"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-key-alias orbit --ks-pass env:PASSWORD --key-pass env:PASSWORD \
+            --out Orbit-Android.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose Orbit-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: apps/orbit-mobile/android/Orbit-Android.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [core, desktop, android, sign-macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: assets
+      - name: Publish complete release
+        working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(Orbit-Android.apk Orbit-Windows-amd64.exe Orbit-macOS-{amd64,arm64}.dmg
+                 Orbit-Core-windows-amd64.zip Orbit-Core-{linux,macos}-{amd64,arm64}.tar.gz)
+          for file in "${files[@]}"; do [[ -s "$file" ]]; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Orbit $TAG" \
+            --notes "Commit $GITHUB_SHA · $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          Windows 未签名。macOS 客户端及 Core 已签名并通过 Apple 公证。Mac 请按芯片选择 arm64（Apple 芯片）或 amd64（Intel）。iOS 请从源码自行构建。" \
+            "${files[@]}" SHA256SUMS.txt
+          api=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)
+          gh api "$api" --jq '.assets[] | [.digest, .name] | @tsv' > remote
+          sha256sum "${files[@]}" SHA256SUMS.txt | awk '{print "sha256:" $1 "\t" $2}' > local
+          diff <(sort local) <(sort remote)
+          gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
