@@ -47,9 +47,15 @@ Serve 进程退出时，脚本只重启转发，Core 和正在执行的会话继
 
 ### Ubuntu
 
-已有 `orbit-core.service` 用户服务时，在仓库根目录运行一次 `bash services/orbit-core/orbit-linux.sh --install`，将命令安装到 `~/.local/bin/orbit`。确保该目录已加入 `PATH`。安装只复制命令，保留现有服务、启动参数和 Tailscale 映射。
+日常在任意目录运行 `orbit` 即可。命令从 `origin` 拉取最新的 `main`，在 `~/Orbit/services/orbit-core` 编译，切换版本后重启 `orbit-core.service`。命令会核对新进程实际运行的文件，并等待 `http://127.0.0.1:47821/orbit/ready` 返回 204。成功后可直接关闭终端。
 
-`orbit` 通过 `systemctl --user restart orbit-core.service` 启动已安装的版本，确认新进程运行且 `http://127.0.0.1:47821/orbit/ready` 返回 204。排查时运行 `journalctl --user -u orbit-core.service -n 30`。需要注销后继续运行时，确认 `loginctl show-user "$USER" -p Linger` 显示 `Linger=yes`。
+命令只做快进更新。工作区有未提交的改动、分支分叉、拉取或编译失败时，保留正在运行的服务。切换后如果新版启动失败，命令会切回上一版本并尝试恢复服务。离线时用 `orbit restart` 重启已安装版本，用 `orbit stop` 停止。查看日志可运行 `journalctl --user -u orbit-core.service -n 30`。
+
+在其他 Ubuntu 主机上配置时，需要先准备以下环境。
+
+- 当前用户能在 `~/Orbit` 无交互读取 `origin/main`，并能调用 Git、Go、curl 和 flock。私有仓库可为每台电脑配置独立的只读部署密钥。Go 版本要求见 [go.mod](../../services/orbit-core/go.mod)。如需专用模块代理，在 `~/.local/share/orbit-core/goproxy` 写入一行代理地址。当前终端设置的 `GOPROXY` 优先。
+- 已配置 `orbit-core.service` 用户服务。`~/.local/share/orbit-core/current` 是指向版本目录的符号链接，`releases/` 存放新旧版本。适配器和凭据放在版本目录之外。需要注销后继续运行时，用 `loginctl show-user "$USER" -p Linger` 确认 `Linger=yes`。
+- 在仓库根目录运行 `bash services/orbit-core/orbit-linux.sh --install` 将命令安装到 `~/.local/bin/orbit`，确保该目录已加入 `PATH`。安装只复制命令。升级启动脚本时再执行一次安装命令。
 
 Linux 使用 systemd 用户服务时，可将 Core 程序放在 `%h/.local/share/orbit-core/current/orbit-core`，把适配器单独放在 `%h/.local/share/orbit-core/codex-acp-2.13.0/`。此时 `ExecStart` 的末尾为 `-- /usr/bin/node %h/.local/share/orbit-core/codex-acp-2.13.0/dist/index.js`。升级 Core 切换 `current` 时，适配器路径保持不变。若日志显示 `session_create: agent closed stdout before response`，先核对服务实际使用的入口文件是否存在、可读，再检查 Codex CLI 路径和登录状态。
 
