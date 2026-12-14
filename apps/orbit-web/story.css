@@ -44,9 +44,9 @@
 .shot [data-in] { opacity: var(--show,0); translate: 0 calc((1 - var(--show, 0))*1.2em) }
 .desk-copy { text-align: left; transform: translateY(calc((1 - var(--entrance))*2.2cqh)) }
 .desk-shot h2 { font-size: min(4.95cqw, 9.25cqh, 76px) }
-.app-pair, .app-pair div, .destinations div { display: flex; align-items: center }
+.app-pair, .app-pair div { display: flex; align-items: center }
 .app-pair { gap: 1.25em; margin-top: 1.45em; font-size: min(1.62cqw, 3.35cqh, 26px) }
-.app-pair div, .destinations div { gap: .42em; font-weight: 550; letter-spacing: -.02em }
+.app-pair div { gap: .42em; font-weight: 550; letter-spacing: -.02em }
 .app-pair img, .destinations img { width: 2em; height: 2em }
 .app-pair div:first-child { filter: brightness(calc(1 - .32*var(--switch))) }
 .story-desktop {
@@ -66,7 +66,7 @@
 .intro-mark img { width: 1.16em; height: 1.16em; border-radius: 26% }
 .intro-mark { transform: scale(calc(.8 + .2*var(--entrance) + .04*var(--p))) }
 .intro-mark b { font-weight: inherit }
-.handoff-shot, .link-shot, .closing-shot { flex-direction: column; gap: 3.8cqh }
+.handoff-shot, .closing-shot { flex-direction: column; gap: 3.8cqh }
 .handoff-shot { gap: 3cqh }
 .handoff-shot h2 { font-size: min(4.25cqw, 8.55cqh, 74px) }
 .handoff-shot::before {
@@ -76,7 +76,7 @@
   inset: -14% -6% -8%;
   background: url('assets/horizon.webp') center / 100% 100% no-repeat;
   mask-image: linear-gradient(transparent, black 27% 66%, transparent 91%);
-  opacity: calc(.16 + .84*var(--trio));
+  opacity: calc((.16 + .84*var(--trio)) * (1 - var(--pack)));
   transform: translateY(calc((1 - var(--trio))*7%));
 }
 /* Move from a single phone to the same desktop, tablet and phone group as the hero. */
@@ -117,34 +117,11 @@
   transform: translateX(calc(var(--tablet-pair)*(1 - var(--trio)))) scale(calc(1 + var(--tablet-zoom)*(1 - var(--trio))));
 }
 .handoff-devices .device { width: 100% }
-.handoff-platforms .platforms { font-size: min(1.5cqw, 2.7cqh); color: #bdc8dc; gap: 2em; line-height: 1.5 }
+.handoff-platforms .platforms { max-width: none; flex-wrap: nowrap; font-size: min(1.5cqw, 2.7cqh); color: #bdc8dc; gap: 2em; line-height: 1.5 }
 .handoff-platforms .platforms span { gap: .48em }
 .story-tablet .host { background: #272c38 }
-.handoff-shot .recent-chats .group + .shortcut { background: rgb(111 148 227 / var(--focus)); border-radius: .5em; box-shadow: 0 0 0 .3em rgb(111 148 227 / var(--focus)) }
 .handoff-shot .device .log { opacity: var(--log) }
 .handoff-shot .device .log + p { opacity: var(--result) }
-
-/* Diagram of an Orbit client, the paired host and its two ACP adapters. */
-.link-shot { gap: 0 }
-.link-shot h2 { transform: translateY(calc((1 - var(--unfold))*19cqh)) }
-.host-platforms { display: flex; align-items: center; gap: 2em; margin-top: 3.1cqh; font-size: min(1.65cqw, 3.45cqh, 25px); font-weight: 500; color: #d7deef }
-.host-platforms span { display: flex; align-items: center; gap: .45em }
-.host-platforms svg { width: 1.52em; height: 1.52em }
-.route-diagram { display: flex; align-items: center; justify-content: center; width: min(83cqw, 166cqh, 1360px); height: 37cqh; font-size: min(1.75cqw, 3.7cqh, 29px); opacity: var(--unfold); transform: scale(calc(.9 + .1*var(--unfold))) }
-.route-icons, .core-node > div { display: flex; align-items: center; justify-content: center; gap: .25em; height: 4.8em }
-.route-icons svg { height: 1.85em; width: 1.8em; color: #cee4ff; stroke-width: 1.45 }
-.route-client, .core-node { position: relative; flex-shrink: 0 }
-.route-diagram b { font-size: .93em; font-weight: 540; position: absolute; top: 104%; left: 50%; white-space: nowrap; transform: translateX(-50%) }
-.core-node img { width: 4.8em; height: 4.8em; border-radius: 26%; box-shadow: 0 0 4em #3877dc5c }
-.core-node::before, .core-node::after { content: ""; position: absolute; inset: -1.5em; border-radius: 50%; border: 1px solid #9dbbff24; z-index: -1; transform: scale(calc(.85 + .25*var(--p))) }
-.core-node::after { inset: -2.8em; border-color: #93abfc12 }
-.wire { flex: 1; margin-inline: 1.2em; position: relative; height: 2px; background: linear-gradient(90deg,#8daee233,#97cdffb3,#8daee233) }
-.wire small { white-space: nowrap; color: #b3c6e2; position: absolute; bottom: .84em; left: 50%; transform: translateX(-50%); font-size: .68em }
-.wire i { position: absolute; top: -1px; left: 0; width: 28%; height: 4px; border-radius: 50%; background: linear-gradient(90deg,transparent,#eaf9ff); box-shadow: 0 0 .65em #65b8ff; transform: translateX(calc(255%*var(--pulse))); opacity: var(--power) }
-.egress { opacity: var(--next) }
-.destinations { display: grid; gap: 1.05em }
-.synced { display: flex; align-items: center; gap: .55em; font-size: min(1.5cqw,3cqh,23px); color: #c1d6ec }
-.synced svg { color: #9bc4ff }
 
 /* Close-ups are HTML controls on the same dark surface as the mobile app. */
 .details-shot { gap: 9cqw; text-align: left }
@@ -190,7 +167,7 @@
   .desk-shot, .details-shot { flex-direction: column; gap: 6cqh; text-align: center }
   .desk-copy { text-align: center }
   .desk-copy br { display: none }
-  .desk-shot h2, .details-shot h2, .handoff-shot h2, .link-shot h2 { font-size: min(8.35cqw,7.3cqh) }
+  .desk-shot h2, .details-shot h2, .handoff-shot h2 { font-size: min(8.35cqw,7.3cqh) }
   .details-shot h3 { font-size: min(7.2cqw, 6.9cqh) }
   .app-pair { margin-top: .78em; justify-content: center; font-size: 4.35cqw }
   .story-desktop { width: min(94cqw,85cqh) }
@@ -209,12 +186,7 @@
   .story-pc { width: 89%; left: 6% }
   .story-tablet { width: 53% }
   .story-phone { width: 25% }
-  .handoff-platforms .platforms { max-width: none; font-size: 2.85cqw; gap: 1.18em }
-  .host-platforms { font-size: min(3.75cqw, 3.45cqh); gap: 1.35em }
-  .route-diagram { width: 98cqw; font-size: 2.86cqw; height: 28cqh }
-  .wire { margin-inline: .55em }
-  .wire small { font-size: .89em; bottom: 2.35em }
-  .synced { font-size: 4cqw }
+  .handoff-platforms .platforms { font-size: 2.85cqw; gap: 1.18em }
   .detail-glass { width: min(86cqw,65cqh); padding: 1.5cqw }
 }
 @media (max-width: 767px) {

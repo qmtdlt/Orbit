@@ -1,0 +1,346 @@
+/* Keep the three clients and the destination in one coordinate system.
+   All progress values come from the narration clock in story.js. */
+.handoff-shot {
+  --wide: calc(max(0, 1 - 2.4 * var(--inspect)) * max(0, 1 - 4 * var(--finish)));
+  --pack: 0;
+  --inspect: 0;
+  --finish: 0;
+}
+.handoff-heading, .handoff-devices::before { opacity: calc(1 - 2 * var(--pack)) }
+.handoff-heading { transform: translateY(calc(-2cqh * var(--pack))) }
+.handoff-shot .handoff-platforms { opacity: calc(var(--show, 0) * (1 - var(--pack))) }
+.client-group {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  transform: translate(calc(-33% * var(--pack) - 32% * var(--inspect) - 11% * var(--finish)), calc(-27.4% * var(--finish)))
+    scale(calc(1 - .60 * var(--pack) + 1.32 * var(--finish)));
+  opacity: clamp(0, 1.55 - 2 * var(--inspect), 1);
+}
+.client-group .story-pc, .client-group .story-tablet {
+  opacity: calc(var(--show, 0) * (1 - min(1, var(--finish)*2.8)));
+}
+.client-caption, .host-platforms {
+  position: absolute;
+  font-size: min(1.7cqw, 3.18cqh, 30px);
+  font-weight: 520;
+  color: #dae6f8;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.client-caption { left: 17%; top: 76%; opacity: calc(var(--pack) * var(--wide)) }
+.route-heading {
+  position: absolute;
+  top: 1.7cqh;
+  opacity: calc(var(--host) * var(--wide) * (1 - var(--reply)));
+  transform: translateY(calc((1 - var(--host)) * 2cqh));
+}
+.direct-link {
+  position: absolute;
+  left: 37%;
+  width: 20.3%;
+  height: 2px;
+  top: calc(50% - 1px);
+  opacity: calc(var(--host) * var(--wide));
+  background: #8ebcff29;
+}
+.direct-link span {
+  position: absolute;
+  left: 50%;
+  bottom: 1em;
+  transform: translateX(-50%);
+  color: #a2bfe7;
+  font-size: min(1.17cqw, 2.35cqh, 23px);
+  white-space: nowrap;
+  opacity: calc(1 - var(--reply));
+}
+.direct-link i, .core-inlet {
+  position: absolute;
+  left: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #537bdf, #7fceff 78%, #f3fdff);
+  box-shadow: 0 0 8px #4692ff, 0 0 25px #2c67ff;
+}
+.direct-link i { width: calc(100% * var(--ray)) }
+.direct-link i::after, .core-inlet::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translate(50%, -50%);
+  width: min(.6cqw, 1.2cqh);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 6px 2px #96e5ff, 0 0 20px 6px #3677ff;
+  opacity: min(1, var(--inlet)*9, (1 - var(--inlet))*5);
+}
+.direct-link i::after { opacity: min(1, var(--ray)*9, (1 - var(--ray))*6) }
+.direct-link b {
+  position: absolute;
+  right: 0;
+  width: calc(100% * var(--return));
+  height: 2px;
+  background: #c4fff2;
+  box-shadow: 0 0 9px #50dfed;
+}
+/* The bezel stays on screen as we move closer to the host. */
+.home-host {
+  position: absolute;
+  left: 57%;
+  width: 46%;
+  top: 50%;
+  opacity: calc(var(--host) * (1 - var(--finish)));
+  transform-origin: 50% 44.5%;
+  transform: translate(calc(14% * (1 - var(--host)) - 65.217% * var(--inspect) + 25% * var(--finish)), -44.5%)
+    scale(calc(.89 + .11 * var(--host) + .92 * var(--inspect)));
+}
+.home-host .stand, .host-platforms { opacity: max(0, 1 - 2 * var(--inspect)) }
+.host-platforms {
+  top: 105%;
+  left: 50%;
+  font-size: min(1.26cqw, 2.45cqh, 23px);
+  display: flex;
+  align-items: center;
+  gap: 1.6em;
+}
+.host-platforms span { display: flex; align-items: center; gap: .38em }
+.host-platforms svg { width: 1.46em; height: 1.46em }
+.host-interior {
+  position: relative;
+  overflow: hidden;
+  height: 100%;
+  border-radius: .56cqw;
+  font-size: 3.05cqw;
+  line-height: 1.2;
+  letter-spacing: -.02em;
+  color: #f2f7ff;
+  background: radial-gradient(ellipse at 50% 90%, #102348, transparent 78%), #080c1a;
+  box-shadow: inset 0 0 0 .12cqw #9ecfff38;
+}
+.host-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(#8baff954 .08cqw, transparent .13cqw);
+  background-size: 1.8cqw 1.8cqw;
+  mask-image: linear-gradient(transparent, black 40% 60%, transparent);
+}
+.host-caption {
+  position: absolute;
+  width: 100%;
+  top: 8%;
+  text-align: center;
+  font-size: .72em;
+  font-weight: 480;
+  color: #b2c5e1;
+  opacity: var(--inspect);
+}
+.core-inlet {
+  top: calc(50% - 1px);
+  width: calc((50% - 28.7% * var(--inspect)) * var(--inlet));
+  opacity: calc(1 - var(--inspect));
+}
+.core-logo {
+  position: absolute;
+  left: calc(50% - 28.7% * var(--inspect));
+  top: calc(50% - 1.8% * var(--inspect));
+  width: 16%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) scale(calc(.84 + .16*var(--lit) - .26*var(--inspect)));
+}
+.core-logo i {
+  position: absolute;
+  inset: -28%;
+  border-radius: 50%;
+  border: .13cqw solid #9dc4ff60;
+  opacity: calc(.18 + .7*var(--lit));
+  transform: scale(calc(.75 + .25*var(--lit) + .12*var(--reply)));
+}
+.core-logo i:nth-child(2) { inset: -63%; border-color: #9dc4ff3d }
+.core-logo i:nth-child(3) { inset: -102%; border-color: #9dc4ff1c }
+.core-logo img {
+  position: relative;
+  width: 100%;
+  border-radius: 26%;
+  filter: brightness(calc(.48 + .65 * var(--lit)));
+  box-shadow: 0 0 4cqw #8eb9fc42, 0 0 15cqw 4cqw rgb(39 110 246 / calc(.56 * var(--lit)));
+}
+.core-logo b {
+  position: absolute;
+  left: 50%;
+  top: 118%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 1.13em;
+  font-weight: 580;
+  text-shadow: 0 0 .4em #030812;
+}
+.home-host .acp-traces {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: var(--inspect);
+  overflow: visible;
+  color: #7fbcff;
+  filter: drop-shadow(0 0 .55cqw #2774ff);
+}
+.acp-line { --travel: var(--trunk) }
+.acp-codex { --travel: var(--codex-line) }
+.acp-antigravity { --travel: var(--agy-line) }
+.acp-trace use { stroke: #7bb9ff; stroke-width: 2.2; stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--travel)) }
+.acp-trace use + use, .acp-return {
+  stroke: #effbff;
+  stroke-width: 4;
+  stroke-dasharray: .09 1;
+  stroke-dashoffset: calc(.09 - 1.09 * var(--travel));
+  opacity: min(1, 12 * var(--travel), 12 * (1 - var(--travel)));
+}
+.acp-return { --travel: var(--reply); stroke: #acffed }
+.acp-traces circle { fill: #e1f5ff; opacity: max(0, var(--trunk)*5 - 4) }
+.acp-name {
+  position: absolute;
+  left: 35%;
+  top: 43%;
+  transform: translate(-50%, -50%);
+  color: #b7d5ff;
+  font-size: .86em;
+  font-weight: 560;
+  letter-spacing: .07em;
+  opacity: calc(var(--inspect)*var(--trunk));
+}
+.host-agent {
+  position: absolute;
+  left: 68%;
+  display: flex;
+  gap: .68em;
+  align-items: center;
+  opacity: calc(var(--inspect) * (.28 + .72*var(--light)));
+  transform: translate(-4.2cqw, -50%);
+  color: #eef5ff;
+}
+.host-codex { top: 29.1%; --light: var(--codex-lit) }
+.host-antigravity { top: 67.32%; --light: var(--agy-lit) }
+.host-agent b { font-weight: 560 }
+.host-agent img {
+  width: 8.4cqw;
+  border-radius: 25%;
+  transform: scale(calc(.86 + .14 * var(--light)));
+  box-shadow: 0 0 3.4cqw rgb(87 149 255 / calc(.52*var(--light)));
+}
+/* The project and conversation arrive on the phone's home screen. */
+.return-thread {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: .48em;
+  top: 50%;
+  left: calc(79% - 45% * var(--return));
+  font-size: min(1.42cqw, 2.9cqh, 26px);
+  color: #f5ffff;
+  padding: .72em 1.1em;
+  white-space: nowrap;
+  background: #102340;
+  border-radius: 1em;
+  border: 1px solid #85e2ff94;
+  box-shadow: 0 0 2em #2681ed80;
+  opacity: min(1, 6*var(--return), 5*(1 - var(--return)));
+  transform: translate(-50%, -50%) scale(calc(1 - .4*var(--finish)));
+}
+.return-thread img { width: 1.42em }
+.return-thread svg { color: #9ad9ff }
+.story-phone { container-type: inline-size }
+.story-phone .recent-chats .group + .shortcut {
+  --glow: max(var(--focus), calc(var(--arrived)*.28));
+  background: rgb(111 148 227 / var(--glow));
+  border-radius: .5em;
+  box-shadow: 0 0 0 .3em rgb(111 148 227 / var(--glow));
+  opacity: calc(1 - var(--pack) + var(--arrived));
+}
+.lifted-chat {
+  position: absolute;
+  width: 84%;
+  left: 8%;
+  top: 55%;
+  font-size: 4.8cqw;
+  font-weight: 530;
+  padding: .85em .95em;
+  gap: .74em;
+  border-radius: 1em;
+  text-align: left;
+  background: linear-gradient(115deg, #203653, #141f34);
+  box-shadow: inset 0 0 0 .08em #93cdfb88, 0 1.1em 2.5em #010712b0, 0 0 2em #3373d764;
+  opacity: var(--arrived);
+  transform: translateY(-50%) scale(calc(1 + .74 * var(--finish) * var(--arrived)));
+}
+.lifted-chat img { width: 2em }
+.lifted-chat small { color: #b2cbee }
+.lifted-chat .new-message { flex: none; aspect-ratio: 1; height: auto }
+.handoff-shot .resume-heading {
+  position: absolute;
+  right: 48%;
+  top: 50%;
+  transform: translateY(calc(-45% - 5% * var(--tagline)));
+  text-align: left;
+  opacity: var(--tagline);
+  font-size: min(5.12cqw, 10.25cqh, 96px);
+  line-height: 1.35;
+}
+.resume-heading span { opacity: var(--continue) }
+
+@container (max-aspect-ratio: 1/1) {
+  .client-group {
+    transform: translate(0, calc(-34%*var(--pack) - 32%*var(--inspect) + 24%*var(--finish)))
+      scale(calc(1 - .56*var(--pack) + 1.00*var(--finish)));
+  }
+  .client-group .story-phone {
+    translate: calc(-150% * var(--finish)) 0;
+  }
+  .client-caption {
+    left: 32%;
+    top: 45.8%;
+    font-size: 3cqw;
+    transform: translate(-50%, -50%);
+    opacity: calc(var(--pack) * var(--wide) * (1 - var(--reply)));
+  }
+  .home-host {
+    width: 69%;
+    top: 79%;
+    left: 15.5%;
+    transform: translate(0, calc(-44.5% + 8% * (1 - var(--host)) - 51% * var(--inspect) + 16% * var(--finish)))
+      scale(calc(.9 + .1 * var(--host) + .46 * var(--inspect)));
+  }
+  .host-platforms { font-size: min(2.8cqw, 2.4cqh); top: 102% }
+  .host-interior { font-size: 3.42cqw }
+  .host-agent { gap: .45em }
+  .host-agent b { font-size: .96em }
+  .handoff-shot .route-heading { top: 0; font-size: min(6cqw,5.5cqh) }
+  .direct-link { top: 38%; left: calc(50% - 1px); height: 15.6%; width: 2px }
+  .direct-link i { width: 2px; height: calc(100% * var(--ray)) }
+  .direct-link i::after { width: 1.65cqw; top: 100% }
+  .direct-link b { bottom: 0; height: calc(100% * var(--return)); width: 2px }
+  .direct-link span { left: 2.1cqw; bottom: 50%; transform: translateY(50%); font-size: 2.72cqw }
+  .core-inlet { left: calc(50% - 1px); width: 2px; top: 0; height: calc(50% * var(--inlet)) }
+  .core-inlet::after { top: 100%; width: 1.65cqw }
+  .return-thread {
+    left: calc(50% + 16% * var(--return));
+    top: calc(79% - 57% * var(--return));
+    font-size: 3.35cqw;
+  }
+  .handoff-shot .resume-heading {
+    top: 14%;
+    right: 0;
+    left: 0;
+    text-align: center;
+    font-size: min(8.2cqw, 6.2cqh);
+    line-height: 1.2;
+  }
+}
+@container (max-aspect-ratio: 3/4) {
+  .client-group {
+    transform: translate(0, calc(-34%*var(--pack) - 32%*var(--inspect) + 21%*var(--finish)))
+      scale(calc(1 - .56*var(--pack) + 1.42*var(--finish)));
+  }
+  .handoff-shot .route-heading { top: 6cqh; font-size: 8cqw }
+}

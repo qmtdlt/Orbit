@@ -1,0 +1,45 @@
+name: Orbit Website
+run-name: Orbit Website · ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: apps/orbit-web
+      - name: Collect website files
+        working-directory: apps/orbit-web
+        run: |
+          mkdir -p "$RUNNER_TEMP/site/assets"
+          cp index.html *.css *.js "$RUNNER_TEMP/site/"
+          cp assets/*.{png,webp,mp3} "$RUNNER_TEMP/site/assets/"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

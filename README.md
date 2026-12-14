@@ -21,3 +21,7 @@ Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可�
 云端 Linux 容器适合开发 Go 后台、渲染包及契约测试。带已有登录和会话的验证在对应主机执行。iOS 模拟器和签名构建需要 macOS 与 Xcode。
 
 提交后将改动推送到 GitHub。下次换设备时，从[我的 Codespaces](https://github.com/codespaces) 打开已有工作区，即可接着开发。
+
+## 开源许可
+
+Orbit 的原创代码采用 [0BSD（零条款 BSD）](LICENSE)。允许商用、修改和再分发，无需署名或公开修改后的源码。第三方依赖、图标和其他素材仍遵循各自的许可。

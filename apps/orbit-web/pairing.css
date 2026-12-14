@@ -1,0 +1,274 @@
+/* The phone and laptop show two alternate ways to request pairing.
+   The only clock is the narration. All example controls are inert. */
+.pairing-shot {
+  --scan: 0;
+  --url: 0;
+  --verify: 0;
+  --success: 0;
+}
+.pair-demo {
+  width: min(87cqw, 167cqh);
+  display: grid;
+  gap: 6cqh;
+  opacity: calc(1 - var(--success));
+  transform: scale(calc(.95 + .05*var(--entrance) - .1*var(--success)));
+}
+.pair-titles, .pair-other, .pair-copy, .pair-field { display: grid; place-items: center }
+.pair-titles h2, .pair-other .device, .pair-copy span, .pair-field span { grid-area: 1/1 }
+.pair-titles h2 { font-size: min(4.45cqw,8.45cqh,78px) }
+.pair-scan-title { opacity: max(0,1 - var(--url)*2); transform: translateY(calc(-.25em*var(--url))) }
+.pair-url-title {
+  opacity: max(0, 2*var(--url) - 1 - 2*var(--verify));
+  transform: translateY(calc(.25em*(1 - var(--url) - var(--verify))));
+}
+.pair-verify-title { opacity: max(0,2*var(--verify) - 1); transform: translateY(calc(.25em*(1 - var(--verify)))) }
+.pair-devices { display: grid; grid-template-columns: 46% 46%; gap: 8%; align-items: center; position: relative }
+.pair-devices::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 78% -4% -14%;
+  background: radial-gradient(ellipse, #3366bb4d, transparent 68%);
+  filter: blur(1.7cqh);
+}
+.pair-host { transform: translateX(calc(12%*(1 - var(--url)))) }
+.pair-host .pair-screen, .pair-laptop .pair-screen {
+  border-radius: .61cqw;
+  text-align: center;
+  font-size: 3.62cqw;
+  line-height: 1.32;
+  color: #edf2ff;
+  background: radial-gradient(ellipse at 50% 102%, #1a2e4e, transparent 80%), #0e1421;
+}
+.pair-bar {
+  display: flex;
+  align-items: center;
+  gap: .48em;
+  padding: .59em .84em;
+  font-size: .98em;
+  font-weight: 580;
+  border-bottom: 1px solid #bddaff21;
+}
+.pair-bar img { width: 1.55em; border-radius: 26% }
+.pair-bar small { margin-left: auto; color: #b6c0d4; font-weight: 480; font-size: .9em }
+.pair-body {
+  position: absolute;
+  inset: 10cqw 0 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: .62em;
+  color: #c6d1e6;
+}
+.pair-offer, .pair-paste {
+  opacity: max(0,1 - 1.9*var(--verify));
+  transform: scale(calc(1 - .08*var(--verify)));
+}
+.device .pair-qr {
+  width: 29cqw;
+  height: 29cqw;
+  background: white;
+  border-radius: 1.7cqw;
+  overflow: hidden;
+  stroke: none;
+  stroke-width: 1;
+  stroke-linecap: butt;
+  box-shadow: 0 0 4cqw #5593ff45;
+}
+.pair-copy {
+  font-size: .88em;
+  color: #aed0ff;
+  background: #649dff1f;
+  padding: .35em .8em;
+  border-radius: .65em;
+  position: relative;
+  --click: var(--copy);
+}
+.pair-copy span { display: flex; align-items: center; gap: .45em }
+.pair-copy span:first-child { opacity: calc(1 - var(--copy)) }
+.pair-copy span:last-child { opacity: var(--copy); color: #76edbe }
+.pair-other { width: 100% }
+.pair-scanner {
+  width: 38%;
+  opacity: max(0, 1 - 1.8*var(--url));
+  transform: translateX(calc(-30% - 22% * var(--url))) rotateY(calc(-14deg * (1 - var(--entrance)))) scale(calc(1 - .09*var(--url)));
+}
+.pair-scanner .screen {
+  text-align: center;
+  background: radial-gradient(ellipse at 50% 57%, #223958, #0a101d 76%);
+}
+.pair-scanner .status-bar { font-size: 1em }
+.pair-scanner b { margin-top: 8cqw; font-size: 1.46em; font-weight: 530 }
+.pair-viewfinder {
+  position: absolute;
+  width: 76cqw;
+  height: 76cqw;
+  top: 52%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+}
+.pair-viewfinder .pair-qr {
+  width: 63cqw;
+  height: 63cqw;
+  border-radius: 3cqw;
+  transform: scale(calc(.85 + .15 * var(--entrance)));
+}
+.pair-scanner .pair-guides {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  color: #95d8ff;
+  stroke-width: 2.4;
+  filter: drop-shadow(0 0 2.7cqw #58a7ff);
+}
+.pair-viewfinder i {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  top: calc(3% + var(--scan)*94%);
+  height: 1.5cqw;
+  border-radius: 2em;
+  background: #e4fbff;
+  box-shadow: 0 0 2cqw .8cqw #249aff, 0 0 8cqw 2cqw #098bff;
+  opacity: min(1, 10*var(--scan), 12*(1 - var(--scan)));
+}
+.pair-viewfinder i::before {
+  content: "";
+  position: absolute;
+  inset: -11cqw 0 0;
+  background: linear-gradient(transparent, #248dff96);
+}
+/* A paste fills the masked field in one step. */
+.pair-laptop {
+  width: 97%;
+  aspect-ratio: 1.6;
+  opacity: max(0,1.8*var(--url) - .8);
+  transform: translateX(calc(8% * (1 - var(--url)))) scale(calc(.92 + .08*var(--url)));
+}
+.pair-lid {
+  position: absolute;
+  inset: 0 0 4%;
+  padding: 1.4cqw;
+  border: .32cqw solid #919caf;
+  border-radius: 2.45cqw 2.45cqw .7cqw .7cqw;
+  background: #090c12;
+  box-shadow: 0 .9em 2em #03040988;
+}
+.pair-laptop::after {
+  content: "";
+  position: absolute;
+  inset: 95% -6% 0;
+  border-radius: .25cqw .25cqw 5cqw 5cqw;
+  background: linear-gradient(90deg,transparent 41%, #070e1c55 42% 58%, transparent 59%) top / 100% 52% no-repeat,
+              linear-gradient(#d6e0ee,#8290a6 41%,#3a4351 76%,#1f2834);
+}
+.pair-paste { align-items: start; padding-inline: 9%; gap: .75em; font-weight: 510 }
+.pair-field {
+  width: 100%;
+  height: 2.84em;
+  justify-items: start;
+  padding-inline: .86em;
+  color: #9099af;
+  font-size: .94em;
+  border-radius: .69em;
+  background: #0a101ad6;
+  border: .09em solid #8fbdff;
+  box-shadow: 0 0 0 .18em #60a5ff1c;
+}
+.pair-field span:first-child { opacity: calc(1 - var(--paste)) }
+.pair-field span:last-child { opacity: var(--paste); color: #f6f8ff; letter-spacing: .17em }
+.pair-action {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: white;
+  padding: .54em 1.32em;
+  background: linear-gradient(#478dfd,#2665db);
+  border-radius: 2em;
+  font-size: .96em;
+  font-weight: 550;
+  box-shadow: inset 0 0 0 .05em #bedbff55;
+}
+.pair-request { --click: var(--request); margin-top: .45em; opacity: calc(.4 + .6 * var(--paste)); align-self: end }
+.pair-allow { --click: var(--approve) }
+.pair-action, .pair-copy { transform: scale(calc(1 - .08 * 4 * var(--click) * (1 - var(--click)))) }
+.pair-action::after, .pair-copy::after {
+  content: "";
+  position: absolute;
+  right: 13%;
+  top: 20%;
+  width: 1.68em;
+  height: 1.68em;
+  border-radius: 50%;
+  border: .1em solid white;
+  background: #c1eaff55;
+  transform: scale(calc(.5 + 1.35*var(--click)));
+  opacity: calc(4 * var(--click) * (1 - var(--click)));
+}
+/* The two codes match before approval and before showing the host card. */
+.pair-approval, .pair-pending {
+  opacity: max(0, 1.8*var(--verify) - .8);
+  transform: translateY(calc(1em * (1 - var(--verify))));
+  gap: .42em;
+}
+.pair-digits {
+  font: 550 2.06em/1.13 var(--mono);
+  letter-spacing: .12em;
+  padding-left: .12em;
+  color: color-mix(in srgb,#72edc5 calc(100% * var(--match)),white);
+  text-shadow: 0 0 .8em rgb(82 233 187 / calc(.35*var(--match)));
+}
+.pair-permission { display: flex; align-items: center; font-size: .82em; margin: .31em 0 .3em; gap: .48em }
+.pair-permission i {
+  display: grid;
+  place-items: center;
+  width: 1.16em;
+  height: 1.16em;
+  border-radius: .3em;
+  border: .08em solid #9dc5fd99;
+  background: rgb(57 133 246 / var(--grant));
+}
+.pair-permission i svg { width: 94%; height: 94%; stroke-width: 3; opacity: var(--grant); color: white }
+.pair-success {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3.8cqh;
+  opacity: var(--success);
+  transform: translateY(calc(4cqh*(1 - var(--success)))) scale(calc(.88 + .12*var(--success)));
+}
+.pair-success > svg {
+  width: min(7cqw,14cqh);
+  height: min(7cqw,14cqh);
+  color: #67e7b7;
+  filter: drop-shadow(0 0 .8em #18d59475);
+  stroke-width: 2.5;
+}
+.pair-success > svg path { stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--success)); stroke-width: 3.5 }
+.pair-success h2 { font-size: min(4.2cqw, 8.3cqh, 72px) }
+.pair-host-card {
+  width: min(40cqw,83cqh,620px);
+  border-radius: 1.05em;
+  box-shadow: 0 1em 4em #03122dbf, inset 0 0 0 .06em #b6deff33;
+  background: linear-gradient(110deg, #222e44, #141e2f);
+  font-size: min(1.8cqw, 3.95cqh, 28px);
+}
+.pair-host-card .host { text-align: left; gap: .92em; padding: .88em 1.1em }
+@container (max-aspect-ratio: 1/1) {
+  .pair-demo { width: min(93cqw, 58cqh); gap: 3.4cqh }
+  .pair-titles h2 { font-size: min(7.7cqw, 5.2cqh) }
+  .pair-devices { grid-template-columns: 100%; gap: 3.2cqh }
+  .pair-host { transform: none }
+  .pair-scanner { width: 34%; transform: scale(calc(1 - .09*var(--url))) }
+  .pair-laptop { width: 92% }
+  .pair-success > svg { width: 15cqw; height: 15cqw }
+  .pair-success h2 { font-size: 8.3cqw }
+  .pair-host-card { width: 85cqw; font-size: 4cqw }
+}

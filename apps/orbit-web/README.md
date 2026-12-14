@@ -5,8 +5,30 @@
 - [index.html](index.html) 包含页面文案、PC、平板、手机三种布局和内联 Tabler 图标。图标遵循文件内的 MIT 许可。
 - [site.css](site.css) 控制页面布局，[devices.css](devices.css) 控制三端外观和应用界面。
 - [site.js](site.js) 负责设备和助手切换、放大和配对指南。
-- [story.js](story.js) 和 [story.css](story.css) 控制带配音的四幕演示。[desktop-apps.css](desktop-apps.css) 负责开场的 Codex 和 Antigravity 桌面界面。[mobile-details.css](mobile-details.css) 负责快捷提示词轮盘和最近截图特写。
+- [story.js](story.js) 和 [story.css](story.css) 控制带配音的四幕演示。[desktop-apps.css](desktop-apps.css) 负责开场的 Codex 和 Antigravity 桌面界面。[pairing.css](pairing.css) 负责首次配对。[connection.css](connection.css) 控制第三幕的镜头移动和连接路径。[mobile-details.css](mobile-details.css) 负责快捷提示词轮盘和最近截图特写。
 - [assets](assets/) 存放来自 [Orbit Desktop](../orbit-desktop/src/assets/) 的三个图标、首屏背景和 [中文旁白](assets/orbit-zh.mp3)。
+
+## 发布官网
+
+官网由当前仓库的 GitHub Pages 托管，默认地址为 https://qmtdlt.github.io/Orbit/ 。[部署工作流](../../.github/workflows/pages.yml) 只接受手动触发，推送和客户端 Release 都不会更新官网。页面使用相对路径，保留地址末尾的斜杠。部署内容仅包含 index.html、根目录的 CSS、JS 和 assets 下的 PNG、WebP、MP3。新增资源类型或子目录时同步修改工作流。
+
+首次启用前，先将工作流和官网文件合入 main。当前免费套餐只支持公开仓库使用 Pages。不得自动变更仓库可见性或购买套餐。在 [Pages 设置](https://github.com/qmtdlt/Orbit/settings/pages) 中选择 GitHub Actions。管理员也可先查询配置，仅在尚未启用且套餐支持时执行下面的 POST。
+
+```bash
+gh api repos/qmtdlt/Orbit/pages
+gh api --method POST repos/qmtdlt/Orbit/pages -f build_type=workflow
+```
+
+后续告诉 Agent「发布官网」即可。先核对远端 main 的提交及本地未推送的官网改动，确认要发布的页面已在远端。通过 [Actions](https://github.com/qmtdlt/Orbit/actions/workflows/pages.yml) 选择 main 和 Run workflow，或执行一次以下命令。
+
+```bash
+export GH_REPO=qmtdlt/Orbit
+gh api repos/qmtdlt/Orbit/commits/main --jq .sha
+gh workflow run pages.yml --ref main
+gh run list --workflow pages.yml --branch main --event workflow_dispatch --limit 5 --json databaseId,headSha,status,url
+```
+
+匹配本次提交与触发时间，将运行编号代入 `gh run watch <运行编号> --exit-status`。成功后打开部署任务返回的 page_url，核对页面内容、样式、配对指南和带旁白的演示，确认资源请求没有 404。回报提交、运行链接及线上网址。只改官网无需填写客户端版本号。
 
 ## 内容维护
 
@@ -18,7 +40,11 @@ Mac、Windows、Linux 三台示例主机的名称、系统图标和 Codex、Anti
 
 “观看演示”打开带有 AI 语音解说的 HTML 动画。浏览器按 MP3 的播放位置控制镜头、字幕和操作特写，支持暂停、拖动和跳转章节。更换音轨时同步调整 index.html 中的 data-start、data-in、data-chapter、时长，以及 story.js 中的字幕时间和动作时间。播放只读取本地音频，不需要 API 密钥。
 
-演示全长 46 秒。第一幕在主力电脑上依次展示 Codex 的「优化对话搜索」和 Antigravity 的「调整终端配色」。两个桌面窗口由 HTML、CSS 和 SVG 绘制。第二幕用手机、平板和另一台 PC 上的 Orbit 展示同一段 Codex 对话，第三幕说明 Orbit Core 如何访问主力电脑上的助手。原声和补录使用 OpenAI 的 gpt-4o-mini-tts-2025-12-15 与 cedar 音色。
+演示全长 58 秒。第一幕在主力电脑上依次展示 Codex 的「优化对话搜索」和 Antigravity 的「调整终端配色」。两个桌面窗口由 HTML、CSS 和 SVG 绘制。原声和补录使用 OpenAI 的 gpt-4o-mini-tts-2025-12-15 与 cedar 音色。
+
+第二幕的首次配对镜头从第 9.22 秒开始。先展示手机扫码，再展示另一台 PC 粘贴链接，两种方式任选其一。两端核对相同的六位确认码，主力电脑授权后显示设备卡片。镜头中的二维码只编码了「Orbit · 配对演示」这段文字，链接和确认码都是示例。动作由 story.js 中的 `drawPairing` 控制。第 15.53 秒开始，手机、平板和另一台 PC 依次展示同一段 Codex 对话。
+
+第三幕从第 26.43 秒开始，与第二幕共用一组设备。镜头从 Orbit 客户端移向主力电脑上的 Orbit Core，再沿标有 ACP 的连线依次点亮 Codex 和 Antigravity，最后回到手机首页的「优化对话搜索」。在 story.js 的 `drawConnection` 中调整各动作的时间。第 43.12 秒进入移动细节。
 
 末幕的轮盘展示四条自定义提示词，分别用于部署到 iPhone、部署到 iPad、提交推送代码和发布安卓版本。轮盘滑到「帮我提交推送代码」后，输入框和最近截图镜头都显示这条草稿。更改示例文字时，修改 index.html 中的 `#dial-shot` 即可。
 
