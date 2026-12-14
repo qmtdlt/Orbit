@@ -1045,31 +1045,6 @@ button.send:disabled {
   padding: 6px 9px;
   font-size: 13px;
 }
-#panelBody {
-  overflow: auto;
-  padding: 18px;
-  flex: 1;
-}
-#panelBody pre {
-  font:
-    12px/2 Menlo,
-    Consolas,
-    monospace;
-  padding: 14px 10px;
-  border-radius: 10px;
-  overflow: auto;
-  background: var(--side);
-}
-#panelBody pre span {
-  display: block;
-  min-width: fit-content;
-}
-pre .add {
-  background: #27b68114;
-}
-pre .del {
-  background: #da645914;
-}
 .shell-tabs {
   display: flex;
   overflow: auto;

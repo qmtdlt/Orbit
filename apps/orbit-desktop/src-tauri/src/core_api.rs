@@ -521,7 +521,11 @@ fn allowed(path: &str, post: bool) -> bool {
             | (true, ["projects" | "transcriptions"])
             | (
                 true,
-                ["projects", _, "sessions" | "html-preview" | "remove"]
+                [
+                    "projects",
+                    _,
+                    "sessions" | "html-preview" | "git-changes" | "remove"
+                ]
             )
             | (
                 true,
@@ -823,6 +827,14 @@ mod tests {
     fn writer_status_is_read_only() {
         assert!(allowed("sessions/one/writer", false));
         assert!(!allowed("sessions/one/writer", true));
+    }
+
+    #[test]
+    fn git_changes_only_accepts_post_for_one_project() {
+        assert!(allowed("projects/agy-one/git-changes", true));
+        assert!(!allowed("projects/one/git-changes", false));
+        assert!(!allowed("projects/../git-changes", true));
+        assert!(!allowed("projects/one/git-changes/path", true));
     }
 
     #[test]

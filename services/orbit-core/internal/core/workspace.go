@@ -21,10 +21,11 @@ type signedRoster struct {
 	Signature []byte `json:"signature"`
 }
 type workspaceMember struct {
-	Key    string            `json:"key"`
-	Name   string            `json:"name"`
-	Prompt bool              `json:"prompt"`
-	Access map[string]string `json:"access,omitempty"`
+	Key        string            `json:"key"`
+	Name       string            `json:"name"`
+	DeviceKind string            `json:"deviceKind,omitempty"`
+	Prompt     bool              `json:"prompt"`
+	Access     map[string]string `json:"access,omitempty"`
 }
 
 func (m workspaceMember) permission(host string) string {
@@ -42,10 +43,11 @@ func (m workspaceMember) permission(host string) string {
 }
 
 type workspaceRoster struct {
-	Root     string            `json:"root"`
-	Revision int64             `json:"revision"`
-	Clients  []workspaceMember `json:"clients"`
-	Hosts    []struct {
+	Root            string            `json:"root"`
+	OwnerDeviceKind string            `json:"ownerDeviceKind,omitempty"`
+	Revision        int64             `json:"revision"`
+	Clients         []workspaceMember `json:"clients"`
+	Hosts           []struct {
 		ID       string `json:"id"`
 		Nickname string `json:"nickname"`
 		Removed  bool   `json:"removed"`

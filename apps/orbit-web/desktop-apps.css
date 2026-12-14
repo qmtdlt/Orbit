@@ -1,0 +1,144 @@
+/* Only the opening display shows the native apps. The rest of the tour uses Orbit. */
+.native-screen {
+  container-type: inline-size;
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background: #10141b;
+  border-radius: .52cqw;
+}
+.native-app {
+  position: absolute;
+  inset: 0;
+  font-size: 1.7cqw;
+  line-height: 1.45;
+  text-align: left;
+  overflow: hidden;
+}
+.native-screen .codex-app { transform: translateX(calc(var(--switch)*-101%)) }
+.native-screen .agy-app { transform: translateX(calc((1 - var(--switch))*101%)) }
+.window-lights { width: .85em; height: .85em; border-radius: 50%; background: #ff6059; box-shadow: 1.23em 0 #ffbc2f, 2.46em 0 #28c940; margin-right: 2.9em }
+
+/* Codex keeps its own project list, narrow conversation column and edit summary. */
+.codex-app { display: grid; grid-template-columns: 21.5% 1fr; background: #10141b; color: #e3e3e5 }
+.cx-row { display: flex; align-items: center; gap: .62em; white-space: nowrap }
+.codex-app .cx-row svg { width: 1.1em; height: 1.1em; stroke-width: 1.65 }
+.cx-sidebar { display: flex; flex-direction: column; background: #191c22; padding: 0 .6em; color: #babcc1; font-size: .88em }
+.cx-sidebar .cx-row { min-height: 2.02em; padding: 0 .61em }
+.cx-sidebar .cx-window { height: 2.83em; padding-inline: .26em; color: #8b8f98 }
+.cx-back { transform: rotate(180deg) }
+.cx-sidebar .cx-title { height: 3.16em; gap: .33em; color: #93969b }
+.cx-title b { color: #e5e5e6; font-size: 1.42em; font-weight: 610; letter-spacing: -.045em }
+.cx-title svg:last-child { margin-left: .55em }
+.cx-section { margin-top: 1.1em; color: #8e939b }
+.cx-sidebar .cx-chat { padding-left: 2.34em }
+.cx-chat i { width: .48em; height: .48em; border-radius: 50%; margin-left: auto; background: #efbe57 }
+.cx-active { border-radius: .58em; background: #2a2d32; color: #efefef }
+.cx-profile { margin-top: auto; height: 3em; color: #999faa }
+.cx-profile i:first-child { text-align: center; font: 500 .8em/1.95 system-ui; background: #38495c; border-radius: 50%; width: 1.95em; color: #f0f1fe }
+.cx-main { display: grid; grid-template-rows: 2.5em minmax(0,1fr); background: #10141b; border-left: .06em solid #ffffff08 }
+.cx-bar { padding: 0 1.1em; font-size: .88em; color: #a8abb3; gap: .94em }
+.cx-bar b { color: #e0e1e3; font-weight: 540; margin-right: -.6em }
+.cx-thread { display: flex; flex-direction: column; align-items: start; width: 71%; margin: 0 auto; padding: 1.05em 0 .94em; line-height: 1.65 }
+.cx-question { margin-bottom: 1.1em; padding: .55em 1em; border-radius: 1.32em; background: #1e222a; align-self: end }
+.cx-response { width: 100% }
+.cx-duration { margin: 1.36em 0 .8em; color: #90939a; font-size: .88em; gap: .2em }
+.cx-changes { overflow: hidden; margin-top: 1.15em; font-size: .89em; color: #c8cacf; border-radius: .78em; box-shadow: inset 0 0 0 .08em #ffffff1a; background: #14181e }
+.cx-changes .cx-row { padding: .48em .93em; gap: .35em }
+.cx-changes .cx-row:first-child { padding-block: .7em; gap: .63em; line-height: 1.34; background: #ffffff08; border-bottom: .07em solid #ffffff0d }
+.cx-changes .cx-row:first-child svg:first-child { background: #10141b; padding: .5em; width: 2.6em; height: 2.6em; border-radius: .55em }
+.cx-changes ins, .cx-changes del { text-decoration: none; font-variant-numeric: tabular-nums; color: #72d877 }
+.cx-changes del { color: #fa6a74 }
+.cx-changes span { border: .07em solid #ffffff18; border-radius: .55em; padding: .22em .58em; background: #ffffff08 }
+.cx-tools { margin-top: .9em; color: #8f949e; font-size: .89em; gap: .86em }
+.cx-compose { margin-top: auto; width: 100%; border-radius: 1.32em; padding: .86em .84em .62em; color: #cbcdd2; background: #262a30 }
+.cx-compose span { color: #9498a0 }
+.cx-compose .cx-row { font-size: .89em; margin-top: 1.15em; gap: .53em }
+.cx-compose em { font-style: normal; margin-left: -.24em; color: #cc95e9 }
+.cx-compose .cx-row .cx-send { width: 2.12em; height: 2.12em; padding: .39em; color: #26292e; background: #e2e4e7; border-radius: 50% }
+
+/* Light Antigravity desktop. All spacing scales with the monitor. */
+.agy-app {
+  color-scheme: light;
+  color: #14151a;
+  background: #f9f9fa;
+  display: grid;
+  grid-template-columns: 21.5% 1fr;
+  grid-template-rows: 2.52em minmax(0, 1fr);
+  padding: 0 .44em .44em;
+  letter-spacing: -.012em;
+}
+.agy-row { display: flex; align-items: center; gap: .58em; white-space: nowrap }
+.agy-app .agy-row svg { width: 1.08em; height: 1.08em }
+.agy-bar { grid-column: 1/-1; display: grid; grid-template-columns: 21.5% 1fr; color: #404149; font-size: .92em }
+.agy-controls { padding-inline: .36em; gap: .78em }
+.agy-back { transform: rotate(-90deg) }
+.agy-forward { transform: rotate(90deg); opacity: .48 }
+.agy-path { padding: 0 .4em 0 .8em; gap: .77em }
+.agy-more { margin-left: auto; transform: rotate(90deg) }
+.agy-sidebar { display: flex; flex-direction: column; padding-right: .67em; font-size: .89em; overflow: hidden }
+.agy-sidebar > div { padding-inline: .62em; height: 2.36em; flex-shrink: 0 }
+.agy-current { background: #ebebed; border-radius: .61em; box-shadow: inset 0 0 0 .07em #0000000d }
+.agy-sidebar > .agy-label { margin-top: 1.24em; font-size: .91em; font-weight: 510; color: #797a82; justify-content: space-between }
+.agy-dir { color: #686a75 }
+.agy-sidebar .agy-topic { margin-left: 1.04em; height: 2.17em; color: #34353d; justify-content: space-between }
+.agy-topic span { color: #74747d; font-size: .85em }
+.agy-topic i { width: .48em; height: .48em; background: #3577d7; box-shadow: 0 0 0 .22em #3577d719; border-radius: 50% }
+.agy-sidebar .agy-muted { color: #8e9099 }
+.agy-settings { margin-top: auto }
+.agy-chat { position: relative; border-radius: .83em; background: #fff; box-shadow: inset 0 0 0 .074em #e2e2e5; overflow: hidden }
+.agy-answer { width: 72%; margin: 2.65% auto 0; line-height: 1.5 }
+.agy-answer b { font-size: 1.12em; font-weight: 650; display: block }
+.agy-colors {
+  width: 120%;
+  margin: .9em -10% 1.06em;
+  font-size: .94em;
+  border-spacing: 0;
+  border-radius: .76em;
+  overflow: hidden;
+  box-shadow: 0 0 0 .075em #e8e8eb;
+  white-space: nowrap;
+}
+.agy-colors th, .agy-colors td { padding: .45em .8em; text-align: left; box-shadow: inset -.075em -.075em #ebebed }
+.agy-colors th { background: #f1f1f2; font-weight: 630 }
+.agy-colors td:first-child { font-weight: 560 }
+.agy-colors td:nth-child(2), .agy-colors td:nth-child(3) { font: .91em var(--mono); color: #3d414e }
+.agy-colors i { display: inline-block; width: 1.13em; height: 1.13em; margin-right: .56em; vertical-align: -.16em; border-radius: .3em; box-shadow: inset 0 0 0 .08em #0002 }
+.agy-colors + b { border-top: .07em solid #e8e8eb; padding-top: .72em }
+.agy-answer p { margin-top: .5em; line-height: 1.76 }
+.agy-answer code { font: .9em var(--mono); background: #f4f5f7; color: #395474; border-radius: .28em; padding: .1em .32em }
+.agy-feedback { font-size: .8em; color: #656773; margin-top: .64em }
+.agy-compose {
+  position: absolute;
+  inset: auto 13% 4%;
+  padding: .92em .94em .68em;
+  font-size: .93em;
+  color: #69696e;
+  background: radial-gradient(ellipse 24% 125% at 99% 3%, #d7eaff98, transparent), white;
+  border-radius: 1.49em;
+  box-shadow: 0 -.12em .06em #9ac4f1, 0 0 0 .23em #eff1f44d, 0 0 0 .31em #e2e4e77d, inset 0 0 0 .09em #dddee1, 0 .24em .75em #28385813;
+}
+.agy-compose::before {
+  content: "";
+  position: absolute;
+  inset: -.7em -1.9em -.17em;
+  background: radial-gradient(#4e98ef99 8%, transparent 10%) .1em .3em / 1.1em .75em,
+    radial-gradient(#72affc99 10%, transparent 14%) .6em .16em / .57em .54em;
+  mask-image: radial-gradient(ellipse 17% 77% at 83% 4%, #000, transparent), radial-gradient(ellipse 10% 55% at 4% 93%, #0009, transparent);
+}
+.agy-compose::after {
+  content: "";
+  position: absolute;
+  right: 8%;
+  top: -1em;
+  width: .13em;
+  height: .13em;
+  border-radius: 50%;
+  background: #64a8ff;
+  box-shadow: -2.1em -.88em #8abaff, -3.8em .18em #7aacf1, -7.1em -.27em #7db0fa, -9.4em -1.68em #bedbff, -18em -.44em #bfdaff, -27em -.21em #a8cfff, .8em -2.5em #9cc4fc, 2.1em -.08em #619af1, 4.68em 1.54em #76affb;
+}
+.agy-tools { position: relative; margin-top: 1.28em; font-size: .89em; font-weight: 510; color: #42444e }
+.agy-tools span { color: #80818b; margin-left: -.28em }
+.agy-spark { width: 1.15em; height: 1.15em; background: conic-gradient(#f85d48,#f4b942,#4882f7,#4484ff,#31b274,#f85d48); clip-path: polygon(50% 0,60% 26%,74% 40%,100% 50%,74% 60%,60% 74%,50% 100%,40% 74%,26% 60%,0 50%,26% 40%,40% 26%) }
+.agy-turbo { margin-left: auto }
+.agy-app .agy-tools .agy-send { width: 1.92em; height: 1.92em; padding: .32em; border-radius: 50%; background: #eceef1; color: #71747b; transform: rotate(90deg) }

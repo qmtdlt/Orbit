@@ -209,14 +209,29 @@ func (p *pairs) claim(invite, name string) (string, *request, bool) {
 	p.invite = ""
 	return token, r, true
 }
-func (p *pairs) state() ([]Device, *request) {
+
+// The icon follows the latest signed roster, without changing stored pairings.
+type adminDevice struct {
+	Device
+	DeviceKind string `json:"deviceKind,omitempty"`
+}
+
+func (p *pairs) state() ([]adminDevice, *request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	list := []Device{}
+	list := []adminDevice{}
+	trust := &p.space.trust
 	for _, d := range p.live() {
 		d.PushToken = ""
 		d.RenewedFrom = ""
-		list = append(list, d)
+		row := adminDevice{Device: d}
+		if d.WorkspaceKey != "" {
+			member, _ := trust.roster.member(d.WorkspaceKey)
+			row.DeviceKind = member.DeviceKind
+		} else if trust.Owner != "" && d.ID == trust.Owner {
+			row.DeviceKind = trust.roster.OwnerDeviceKind
+		}
+		list = append(list, row)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Until.Before(list[j].Until) })
 	if p.pending != nil && time.Now().Before(p.pending.Until) {

@@ -38,44 +38,66 @@ function setServiceState(ok, count) {
   }
 }
 
+const deviceLabels = {
+  mac: "Mac",
+  windows: "Windows",
+  linux: "Linux",
+  iphone: "iPhone",
+  ipad: "iPad",
+  android: "Android 手机",
+  androidTablet: "Android 平板",
+  phone: "手机",
+  tablet: "平板",
+  computer: "电脑",
+  client: "客户端",
+};
+
+// The web page is running on the host. Only the paired device's own hint
+// or its legacy display name can describe the client.
+function deviceKind({ deviceKind: kind, name = "" }) {
+  if (typeof kind === "string" && Object.hasOwn(deviceLabels, kind)) return kind;
+  if (/iphone/i.test(name)) return "iphone";
+  if (/ipad/i.test(name)) return "ipad";
+  if (/android|安卓/i.test(name)) return /tablet|平板/i.test(name) ? "androidTablet" : "android";
+  if (/^DT190[12]A$/i.test(name.trim())) return "android";
+  if (/(?:^|[^a-z])i?mac(?:os|book(?:air|pro)?|mini|pro|studio)?(?![a-z])/i.test(name)) return "mac";
+  if (/(?:^|[^a-z])win(?:dows)?(?![a-z])/i.test(name)) return "windows";
+  if (/linux|ubuntu/i.test(name)) return "linux";
+  if (/tablet|平板/i.test(name)) return "tablet";
+  if (/phone|pixel|huawei|xiaomi|oppo|vivo|手机/i.test(name)) return "phone";
+  if (/desktop|laptop|\bpc\b|电脑/i.test(name)) return "computer";
+  return "client";
+}
+
 function createIcon(kind) {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-
-  const add = (tag, attrs) => {
-    const node = document.createElementNS(SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-    svg.append(node);
-  };
-
-  if (kind === "phone") {
-    add("rect", { x: "7", y: "2.5", width: "10", height: "19", rx: "2.2" });
-    add("line", { x1: "12", y1: "18", x2: "12.01", y2: "18" });
-  } else if (kind === "tablet") {
-    add("rect", { x: "4.5", y: "3", width: "15", height: "18", rx: "2.2" });
-    add("line", { x1: "12", y1: "17.5", x2: "12.01", y2: "17.5" });
-  } else if (kind === "laptop") {
-    add("rect", { x: "3.5", y: "4.5", width: "17", height: "11.5", rx: "2" });
-    add("line", { x1: "2", y1: "19.5", x2: "22", y2: "19.5" });
-  } else {
-    add("rect", { x: "3", y: "4", width: "18", height: "12.5", rx: "2" });
-    add("line", { x1: "8.5", y1: "20", x2: "15.5", y2: "20" });
-    add("line", { x1: "12", y1: "16.5", x2: "12", y2: "20" });
-  }
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(SVG_NS, "use");
+  use.setAttribute("href", "#device-" + kind);
+  use.setAttribute("width", "24");
+  use.setAttribute("height", "24");
+  svg.append(use);
   return svg;
 }
 
-function deviceKind(name) {
-  const value = (name || "").toLowerCase();
-  if (/ipad|tablet|平板/.test(value)) return "tablet";
-  if (/iphone|phone|android|pixel|huawei|xiaomi|oppo|vivo|手机/.test(value)) return "phone";
-  if (/mac|book|win|windows|pc|linux|ubuntu|desktop|laptop|imac|电脑/.test(value)) return "laptop";
-  return "device";
+function deviceIcon(device, manager) {
+  const kind = deviceKind(device);
+  const icon = document.createElement("div");
+  icon.className = "device-icon";
+  icon.dataset.kind = kind;
+  icon.setAttribute("role", "img");
+  icon.setAttribute("aria-label", deviceLabels[kind]);
+  icon.title = (manager ? "管理端 · " : "") + deviceLabels[kind];
+  // Keep a phone or tablet outline for legacy names that don't establish the OS.
+  const symbol = kind === "phone" ? "iphone" : kind === "tablet" ? "ipad" : kind;
+  icon.append(createIcon(symbol));
+  if (manager) {
+    const key = createIcon("key");
+    key.classList.add("manager-key");
+    icon.append(key);
+  }
+  return icon;
 }
 
 function createToggle(label, ariaLabel, checked, onToggle) {
@@ -112,7 +134,7 @@ function renderEmptyDevices(container) {
   const icon = document.createElement("div");
   icon.className = "devices-empty-icon";
   icon.setAttribute("aria-hidden", "true");
-  icon.append(createIcon("phone"));
+  icon.append(createIcon("client"));
 
   const title = document.createElement("strong");
   title.textContent = "暂无已配对设备";
@@ -245,11 +267,6 @@ async function refresh() {
       const meta = document.createElement("div");
       meta.className = "device-meta";
 
-      const iconWrap = document.createElement("div");
-      iconWrap.className = "device-icon";
-      iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.append(createIcon(deviceKind(d.name)));
-
       const info = document.createElement("div");
       info.className = "device-info";
 
@@ -275,7 +292,7 @@ async function refresh() {
       summary.textContent = summarizePermissions(d);
 
       info.append(titleLine, summary);
-      meta.append(iconWrap, info);
+      meta.append(deviceIcon(d, isManager), info);
 
       const controls = document.createElement("div");
       controls.className = "device-controls";

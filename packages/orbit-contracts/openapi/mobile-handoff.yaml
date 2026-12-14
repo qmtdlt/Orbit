@@ -32,6 +32,7 @@ paths:
                   accountUsage: {const: '1', description: 支持只读查询电脑登录账户的订阅额度}
                   apiUsage: {const: '1', description: 支持 OpenAI 组织报表接口，密钥未配置时接口返回 503}
                   addProject: {const: '1', description: 支持浏览电脑文件夹及保存项目}
+                  gitChanges: {const: '1', description: 支持按项目读取 Git 更改，需要提问权限}
                   removeProject: {const: '1', description: 支持从本机对应助手的项目列表移除项目}
                   archiveCodexSession: {const: '1', description: 支持通过 Codex 归档会话}
                   sessionDefaults: {const: '1', description: 新会话支持 model 和 reasoning_effort}
@@ -300,6 +301,62 @@ paths:
           description: 最多 8 MiB，由 iOS 在隔离的网页视图中打开。
           content:
             application/octet-stream: {}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/projects/{id}/git-changes:
+    parameters:
+      - {in: path, name: id, required: true, schema: {type: string}}
+    post:
+      description: >
+        需要提问权限，无需会话写入权。空对象获取项目目录内的 Git 更改，
+        同时传入列表中的 section 和 path 读取单文件差异。
+        已暂存与 HEAD 比较，未暂存与暂存区比较，未跟踪文件按新增处理。
+        重命名按删除与新增展示，忽略被 Git 排除的未跟踪文件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {type: object, additionalProperties: false}
+                - type: object
+                  required: [section, path]
+                  additionalProperties: false
+                  properties:
+                    section: {enum: [staged, unstaged, untracked]}
+                    path: {type: string, minLength: 1, description: 相对项目目录的精确路径，使用正斜线}
+      responses:
+        '200':
+          description: 最多 1000 条分组记录，或指定文件的差异。未跟踪文件或 Git 补丁超过 512 KiB 时仅返回提示。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [branch, files]
+                    properties:
+                      branch: {type: string}
+                      partial: {type: boolean, description: 达到条目上限或有无法表示的文件名}
+                      files:
+                        type: array
+                        maxItems: 1000
+                        items:
+                          type: object
+                          required: [section, path, status, added, removed]
+                          properties:
+                            section: {enum: [staged, unstaged, untracked]}
+                            path: {type: string}
+                            status: {type: string, description: Git 单字符状态，冲突统一为 U}
+                            added: {type: integer, minimum: 0}
+                            removed: {type: integer, minimum: 0}
+                            note: {type: string, description: 存在时增删行数不可用，客户端应提示统计不完整}
+                  - type: object
+                    required: [diff]
+                    properties:
+                      diff: {type: string, description: 纯文本补丁，未跟踪文本逐行添加加号}
+                      note: {type: string, description: 空文件、过大或无法预览的原因}
+        '409': {description: 文件已不在指定分组，请刷新列表}
+        '413': {description: Git 列表输出超过 4 MiB}
+        '422': {description: 不在可访问的 Git 工作区中}
         default: {$ref: '#/components/responses/Error'}
   /v1/projects/{id}/sessions:
     parameters:

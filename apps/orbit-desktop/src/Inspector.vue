@@ -4,12 +4,18 @@ import DOMPurify from 'dompurify'
 import { IconX, IconLink, IconTerminal2 } from '@tabler/icons-vue'
 import Modal from './Modal.vue'
 import TerminalPane from './TerminalPane.vue'
+import GitChanges from './GitChanges.vue'
+import DiffPreview from './DiffPreview.vue'
 import { active, api, artifacts, panel, shellTabs, shellId, openShell, closeShell, notify } from './workspace'
 
 const path = ref(''),
   file = ref(''),
   loading = ref(false)
 const content = computed(() => artifacts.get(active.value?.key || ''))
+const showingChanges = computed(() => panel.value === 'diff' || panel.value === 'replyDiff')
+watch([active, () => !!content.value?.diff], ([tab, hasDiff], [last]) => {
+  if (panel.value === 'replyDiff' && (tab !== last || !hasDiff)) panel.value = 'diff'
+})
 const html = computed(() => {
   const raw = file.value || content.value?.html
   if (!raw || panel.value !== 'preview') return ''
@@ -92,7 +98,7 @@ function confirmClose() {
       </div>
     </Modal>
     <div class="row" id="panelNav">
-      <button :class="{ active: panel === 'diff' }" @click="panel = 'diff'">更改</button>
+      <button :class="{ active: showingChanges }" @click="panel = 'diff'">更改</button>
       <button :class="{ active: panel === 'preview' }" @click="panel = 'preview'">预览</button>
       <button :class="{ active: panel === 'shell' }" @click="showTerminal">终端</button>
       <div class="grow"></div>
@@ -113,13 +119,19 @@ function confirmClose() {
       :cwd="s.cwd"
       :visible="panel === 'shell' && shellId === s.id"
     />
-    <div id="panelBody" v-if="panel === 'diff'">
-      <strong>回复中的代码更改</strong>
-      <pre
-        v-if="content?.diff"
-      ><span v-for="(line,index) in content.diff.split('\n')" :key="index" :class="{add:line.startsWith('+'),del:line.startsWith('-')}">{{line||' '}}</span></pre>
-      <p v-else>最近一条回复中没有 Diff 代码块。</p>
-    </div>
+    <template v-if="showingChanges">
+      <div v-if="content?.diff" class="row sources">
+        <button :aria-pressed="panel === 'diff'" @click="panel = 'diff'">Git 工作区</button>
+        <button :aria-pressed="panel === 'replyDiff'" @click="panel = 'replyDiff'">助手回复</button>
+      </div>
+      <DiffPreview v-if="panel === 'replyDiff' && content?.diff" :text="content.diff" />
+      <GitChanges
+        v-else-if="active"
+        :key="[active.key, active.host.policy, active.host.writeScope, active.host.revoked].join('/')"
+        :tab="active"
+      />
+      <p v-else class="hint">打开项目中的对话后，可在这里查看 Git 更改。</p>
+    </template>
     <div v-if="panel === 'preview'" class="preview">
       <form v-if="active" @submit.prevent="load" class="row">
         <input class="grow" placeholder="项目内的 HTML 路径" v-model="path" />
@@ -138,6 +150,27 @@ function confirmClose() {
   </section>
 </template>
 <style scoped>
+.sources {
+  gap: 14px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.sources button {
+  padding: 9px 0;
+  color: var(--second);
+  font-size: 12px;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.sources button[aria-pressed='true'] {
+  color: var(--on-text);
+  border-color: var(--purple);
+}
+.hint {
+  padding: 0 14px;
+  font-size: 13px;
+  color: var(--second);
+}
 .preview {
   display: flex;
   flex: 1;

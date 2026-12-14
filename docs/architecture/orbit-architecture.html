@@ -105,6 +105,7 @@
 <tr><th>方法 / 路径（建议）</th><th>用途</th></tr></thead><tbody>
 <tr><td>GET /v1/host</td><td>主机 ID、版本、能力、连接状态</td></tr>
 <tr><td>GET /v1/projects</td><td>项目分页、最近会话、更新时间</td></tr>
+<tr><td>POST /v1/projects/{id}/git-changes</td><td>需要提问权限。Core 在项目所在电脑只读查询 Git 工作区，按项目目录限制范围。桌面端先取分组与行数，选中文件后再取差异。无需接管会话。</td></tr>
 <tr><td>GET /v1/projects/{id}/sessions</td><td>按项目和 Agent 分页查询</td></tr>
 <tr><td>POST /v1/sessions</td><td>创建或显式恢复已知会话</td></tr>
 <tr><td>GET /v1/sessions/{id}/events</td><td>按 cursor 获取历史事件 / 快照</td></tr>

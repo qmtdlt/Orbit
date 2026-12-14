@@ -464,8 +464,8 @@ onBeforeUnmount(() => {
           </div>
         </article>
         <div class="row">
-          <button class="changes" v-if="preview.diff" @click="panel = 'diff'">
-            <IconFileDiff />查看代码更改
+          <button class="changes" v-if="preview.diff" @click="panel = 'replyDiff'">
+            <IconFileDiff />查看回复中的更改
           </button>
           <button class="changes" v-if="preview.html" @click="panel = 'preview'">
             <IconFileCode />预览 HTML

@@ -39,6 +39,7 @@ type Archive interface {
 	OpenWriter(context.Context, string) (history.Writer, error)
 }
 type Server struct {
+	gitSlots     chan struct{}
 	usageSlots   chan struct{}
 	usageKey     string
 	resetMu      sync.Mutex
@@ -94,7 +95,7 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), archiveSlots: make(chan struct{}, 2), createSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
+	return &Server{gitSlots: make(chan struct{}, 2), usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), archiveSlots: make(chan struct{}, 2), createSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
 }
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -274,6 +275,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		}
 		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "queuedSettings": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
 		info["apiUsage"] = "1"
+		info["gitChanges"] = "1"
 		info["releaseWhenIdle"] = "1"
 		info["writerStatus"] = "1"
 		info["writeScope"] = "read"
@@ -315,6 +317,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 	api.HandleFunc("GET /v1/projects", s.library)
 	api.HandleFunc("POST /v1/projects/{id}/remove", s.removeProject)
 	api.HandleFunc("POST /v1/projects/{id}/html-preview", s.htmlPreview)
+	api.HandleFunc("POST /v1/projects/{id}/git-changes", s.gitChanges)
 	api.HandleFunc("GET /v1/projects/{id}/sessions", s.library)
 	api.HandleFunc("POST /v1/projects/{id}/sessions", s.createSession)
 	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)

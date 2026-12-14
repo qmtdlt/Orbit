@@ -1,0 +1,237 @@
+/*
+ * Each device is a size container. Case dimensions and type are relative to
+ * its width so the hero, guided tour and zoom view share the same markup.
+ */
+.device {
+  display: block;
+  position: relative;
+  container-type: inline-size;
+  color: #eeeef4;
+  text-align: left;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --edge: #ffffff1b;
+  --faint: #a5a8b7;
+  --violet: #b7abff;
+  --green: #63d7a5;
+  --surface: #1c1d23;
+  --side: #16171c;
+  --stroke: .075em solid var(--edge);
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+}
+.device > * { pointer-events: none }
+.device .screen {
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  background: var(--surface);
+  line-height: 1.45;
+  box-shadow: 0 0 0 .04em #fff2;
+}
+.device .screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, #c4dcff09, transparent 34%, #c8daff03 67%, transparent 67%);
+  pointer-events: none;
+}
+.device .line { gap: .56em; white-space: nowrap }
+.device svg { stroke-width: 1.75; width: 1.24em; height: 1.24em }
+.device img { display: block }
+.device .host { gap: .38em }
+.device .host small { color: var(--faint) }
+.device .host img { width: 1.85em }
+.device .host .host-icon { width: 1.65em; height: 1.65em }
+.device .group { color: var(--faint); font-weight: 550 }
+.device .selected { background: #34304c; color: #d4ccff; border-radius: .55em }
+.device .settings { margin-top: auto; border-top: var(--stroke) }
+
+/* Neutral PC display. The app fills the screen without operating system chrome. */
+.pc { aspect-ratio: 1.54 }
+.stand {
+  position: absolute;
+  inset: 78% 43.5% 0;
+  background: linear-gradient(#08090d 35%, #555c69 60%, #a2aaba 90%, #606975);
+  box-shadow: inset .24cqw 0 #ffffff33, inset -.2cqw 0 #0005;
+}
+.stand::after {
+  content: "";
+  position: absolute;
+  inset: auto -85% 0;
+  height: 13%;
+  border-radius: 1.2cqw 1.2cqw .35cqw .35cqw;
+  background: linear-gradient(#d6dfef, #99a2b2 36%, #6b7482 44%, #353c48);
+  box-shadow: 0 .5cqw 1.1cqw #01040c;
+}
+.monitor {
+  position: absolute;
+  inset: 0 0 11%;
+  padding: 1.18cqw 1.18cqw 1.58cqw;
+  background:
+    linear-gradient(#08090c, #08090c 97%, #16181e 97%, #10131a) padding-box,
+    linear-gradient(125deg, #d9e4f3, #636d7c 22%, #a8adbb, #40454d 82%, #797f8c) border-box;
+  border: .25cqw solid transparent;
+  border-radius: 1.6cqw;
+  box-shadow: 0 .6cqw 2.4cqw #01030cd9;
+}
+.pc .screen { font-size: 1.51cqw; border-radius: .42cqw }
+.desktop-ui { display: grid; grid-template-columns: 23% 49% 28%; grid-template-rows: 4.65cqw 1fr; height: 100% }
+.desktop-sidebar, .inspector, .tablet-side { display: flex; flex-direction: column; background: var(--side); min-width: 0 }
+.desktop-sidebar { grid-row: 1 / 3; border-right: var(--stroke); padding: 0 .78em; font-size: .92em }
+.desktop-sidebar .titlebar { height: 4.65cqw; padding-inline: .4em; color: var(--faint) }
+.desktop-sidebar .titlebar img { width: 1.75em; border-radius: .4em }
+.desktop-sidebar .titlebar b { color: #f2f5fb; font-size: 1.2em }
+.desktop-sidebar .search { font-size: .9em; background: #ffffff09; color: var(--faint); border: var(--stroke); border-radius: .7em; padding: .69em .74em }
+.desktop-sidebar .group { padding: .93em .32em .62em }
+.desktop-sidebar .host { background: #ffffff08; border: var(--stroke); border-radius: .74em; padding: .52em .48em; font-size: .9em; margin-bottom: .52em; gap: .39em }
+.desktop-sidebar .host img { width: 1.9em }
+.desktop-hosts .host { border-color: #9d91ff50; background: #29263a }
+.desktop-sidebar .project { font-weight: 560; padding: .48em .35em }
+.desktop-sidebar .project svg:nth-child(2) { color: #98baff; fill: #98baff20 }
+.desktop-sidebar .chat-link { padding: .42em .65em .42em 1.85em; color: #c6c8d2 }
+.desktop-sidebar .chat-link.selected { color: #dad4ff }
+.desktop-sidebar .project + .host { margin-top: .56em }
+.desktop-sidebar .settings { padding: 1em .4em }
+.breadcrumb { grid-column: span 2; border-bottom: var(--stroke); padding-inline: 1.45em; font-size: .94em; color: #c5c7d2 }
+.breadcrumb span { color: #787b86 }
+.breadcrumb strong { color: #eeeef5; font-weight: 570 }
+.breadcrumb svg:last-child { margin-left: 1em; color: var(--violet) }
+
+/* Shared conversation */
+.thread { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden }
+.thread p { text-wrap: pretty; line-height: 1.6 }
+.thread .bubble { align-self: flex-end; max-width: 94%; padding: .65em 1em; background: #483429; color: #fff3e9; border-radius: 1.22em; line-height: 1.42 }
+.composer {
+  margin-top: auto;
+  border: .085em solid #494b55;
+  border-radius: 1.24em;
+  background: #24252c;
+  box-shadow: 0 .15em 1em #08090e1a;
+  color: #adafbd;
+  font-size: .94em;
+  padding: .85em 1em .72em;
+}
+.composer .line { margin-top: 1.2em; font-size: .89em; color: #d7d8e3; gap: .68em }
+.composer .line > svg { width: 1.5em; height: 1.5em }
+.composer .line > svg:first-child { margin-right: .3em; width: 1.8em; height: 1.8em }
+.composer .line svg:has(use[href="#chevron-down"]) { width: 1em; margin-left: -.25em }
+.send { display: grid; place-items: center; border-radius: 50%; width: 2.23em; height: 2.23em; background: #f18b48; color: #1b120b }
+.send svg { stroke-width: 2.5; width: 1.53em; height: 1.53em }
+.desktop-ui .thread { padding: 1.45em 1.72em 1.2em; gap: .94em }
+.snippet { border-radius: .85em; border: var(--stroke); overflow: hidden; background: #131419 }
+.snippet .line { padding: .52em 1.1em; font-size: .86em; background: #ffffff0c; color: #c3c8d4 }
+.device pre { font: .88em/1.54 var(--mono); text-align: left; color: #ced4e1 }
+.snippet pre { padding: .9em 1.2em }
+.snippet pre em { font-style: normal; color: #98caff }
+.snippet pre strong { color: #c6a6ff; font-weight: 510 }
+.snippet pre mark { color: #f8bc8d; background: none }
+.status { color: var(--faint); font-size: .92em }
+.status svg:first-child, .log svg { color: var(--green) }
+
+/* Git view */
+.inspector { border-left: var(--stroke); font-size: .88em; color: #c4c6d3; overflow: hidden }
+.inspector .panel-tabs { padding: .7em 1em; gap: 1.25em; border-bottom: var(--stroke) }
+.panel-tabs b { background: #34304c; color: #cbc3ff; padding: .3em .78em; border-radius: .6em }
+.inspector .branch { padding: 1em; gap: .62em; border-bottom: var(--stroke) }
+.inspector ins, .inspector del { text-decoration: none }
+.inspector ins { color: var(--green) }
+.inspector del { color: #fe8785 }
+.inspector .file-group { padding: 1em .9em .55em; color: var(--faint); font-size: .95em }
+.inspector .file { margin-inline: .44em; padding: .55em .64em }
+.inspector .file b { font-weight: 500; color: var(--violet) }
+.inspector .file small { color: var(--faint) }
+.patch-name { margin-top: 1.5em; padding: .85em 1em; border-block: var(--stroke) }
+.inspector pre { line-height: 1.9; font-size: .96em; padding: .8em; color: #c2c7d5 }
+.inspector pre > * { display: inline-block; width: calc(100% + 1.6em); margin-inline: -.8em; padding-inline: .8em }
+.inspector pre span { color: #8cb6fc; background: #29375269 }
+.inspector pre ins { background: #19443185 }
+.inspector pre del { background: #5e2d3070 }
+
+/* Tablet and phone frames */
+.tablet { aspect-ratio: 1.373 }
+.phone { aspect-ratio: .49 }
+.case {
+  position: absolute;
+  inset: 0;
+  border-radius: 5.55cqw;
+  padding: 3.95cqw;
+  border: .41cqw solid transparent;
+  background:
+    linear-gradient(115deg, #0b0b0e, #030406 40%, #060609) padding-box,
+    linear-gradient(124deg, #d9e0ef, #616a7a 12%, #d2d9e8 37%, #505664 57%, #c7d0de 85%, #5e626b) border-box;
+  box-shadow: inset 0 0 0 .2cqw #313239, 0 0 0 .24cqw #11141b,
+    0 0 0 .35cqw #8791a277, 0 1.2cqw 2.5cqw #04060ae5, .5cqw 2cqw 9cqw #01040c99;
+}
+.case .screen { background-color: #101114 }
+.case .screen::before { content: ""; position: absolute; bottom: .52em; left: 36%; width: 28%; height: .29em; border-radius: 1em; background: #eeeff4; z-index: 1 }
+.case .status-bar { color: #f6f6f9; font-weight: 600; letter-spacing: .01em; gap: .4em }
+.case .status-bar svg { stroke-width: 2.3; width: 1.5em; height: 1.5em }
+.case .status-bar svg:last-child { width: 1.8em; height: 1.8em }
+.case .thread { padding: 0 1.25em 1.5em; gap: .7em }
+.chat-title { text-align: center; justify-content: space-between; padding: .22em 0 .74em; font-weight: 620 }
+.chat-title small { display: block; color: var(--faint); font-weight: 420; font-size: .79em; margin-top: .1em }
+.chat-title > svg { width: 1.6em; height: 1.6em }
+.case .bubble { background: #422f1b }
+.record { color: var(--faint); font-size: .91em }
+.case .composer { border-radius: 1.4em; background: #202125; border-color: #ffffff20; font-size: .91em; padding: .82em .92em .68em }
+.case .composer .line { margin-top: .7em; gap: .9em }
+.case .composer .send { background: #4a4c52; color: #b3b5be }
+.tablet .screen { border-radius: 2.25cqw; font-size: 2.235cqw; display: grid; grid-template-columns: 31% 69%; grid-template-rows: 4.2cqw 1fr }
+.tablet .status-bar { grid-column: 1/-1; padding-inline: 1.36em; background: linear-gradient(to right, var(--side) 31%, transparent 31%); font-size: .79em }
+.tablet-side { padding: 0 .68em; border-right: var(--stroke); font-size: .86em; overflow: hidden }
+.tablet-side .side-heading { padding: .42em .25em .68em; font-size: 1.18em; font-weight: 620 }
+.tablet-hosts { display: grid; gap: .38em }
+.tablet-hosts .host { background: #24252c; border-radius: .88em; padding: .56em .58em; font-size: .92em; gap: .35em }
+.tablet-hosts .host .host-icon { width: 1.26em; height: 1.26em }
+.tablet-hosts .host img { width: 1.84em }
+.tablet-hosts .host small::before, .phone-hosts .host small::before { display: none }
+.tablet-side .group { padding: .73em .44em .32em; font-size: .92em }
+.tablet-side .shortcut { padding: .25em .5em; font-size: .94em }
+.tablet-side > .line.settings { padding: .5em .52em .65em }
+.tablet .thread { padding-inline: 1.52em; gap: .82em }
+.tablet .chat-title { padding-bottom: .45em }
+.tablet .bubble { padding-block: .52em }
+.tablet .composer { padding-block: .65em .55em }
+.log { font: .89em/1.88 var(--mono); color: #c5c9d4; border-left: .12em solid #434751; padding-left: .84em }
+.phone .case {
+  padding: 3.2cqw;
+  border-radius: 12cqw;
+  border-width: 1.24cqw;
+  box-shadow: inset 0 0 0 .45cqw #383a41, 0 0 0 .38cqw #191c22, 0 0 0 .62cqw #bbc2cb77,
+    0 2.8cqw 3.8cqw #010308, -3.1cqw 1.3cqw 10cqw #01040cb8;
+}
+.phone .case::before, .phone .case::after { content: ""; position: absolute; background: linear-gradient(#a6acb6,#49505b 8%,#777e89 92%,#252936); border-radius: 1cqw; width: 1cqw }
+.phone .case::before { right: -2.12cqw; height: 21cqw; top: 31% }
+.phone .case::after { left: -2.14cqw; height: 15cqw; top: 25%; box-shadow: 0 18cqw #636973 }
+.phone .screen { border-radius: 7.7cqw; font-size: 4.72cqw; display: flex; flex-direction: column }
+.phone .status-bar { height: 12cqw; font-size: .82em; padding-inline: 2em 1.4em; gap: .16em }
+.phone .status-bar::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 3.14cqw;
+  width: 4.2cqw;
+  height: 4.2cqw;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  box-shadow: 0 0 0 .3cqw #24272e;
+  background: radial-gradient(circle at 43% 48%, #222b3e, #020306 42%);
+}
+.phone-home { padding: .52em .94em 0; flex: 1 }
+.phone-home .home-title { font-size: 1.18em; font-weight: 570; gap: .42em; padding-bottom: .84em }
+.home-title img { width: 1.65em; border-radius: .42em }
+.home-title svg { background: #25262c; border-radius: 50%; width: 1.8em; height: 1.8em; padding: .29em }
+.phone-hosts { display: grid; gap: .52em }
+.phone-home .host { background: #212229; border-radius: .88em; border: var(--stroke); padding: .59em .66em; gap: .62em }
+.phone-home .host .host-icon { width: 1.44em; height: 1.44em }
+.phone-home .host img { width: 1.93em }
+.phone-home .group { font-size: .86em; margin: 1.08em 0 .17em }
+.phone-home .shortcut { padding-block: .44em; gap: .73em; font-size: .95em; font-weight: 500 }
+.shortcut small { display: flex; gap: .31em; align-items: center; margin-top: .12em; color: var(--faint); font-size: .77em; font-weight: 420 }
+.shortcut small svg { width: 1.02em; height: 1.02em; filter: grayscale(1); opacity: .9 }
+.shortcut img { width: 1.57em }
+.shortcut > svg { width: 1.56em; height: 1.4em }
+.new-message { width: .45em; height: .45em; border-radius: 50%; background: #5397ff }
+.tabbar { justify-content: space-evenly; padding: .52em .42em 1.54em }
+.tabbar svg { width: 1.61em; height: 1.61em }
+.tabbar i { background: #333339; border-radius: 2em; padding: .41em 1.62em }

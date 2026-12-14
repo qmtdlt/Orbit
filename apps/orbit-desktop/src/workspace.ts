@@ -467,7 +467,7 @@ export function relative(date: string) {
   if (minutes < 1440) return Math.floor(minutes / 60) + ' 小时'
   return new Date(date).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
-export const panel = ref<'diff' | 'preview' | 'shell' | ''>('')
+export const panel = ref<'diff' | 'replyDiff' | 'preview' | 'shell' | ''>('')
 export const shellTabs = ref<{ id: string; name: string; remote?: Device; cwd?: string }[]>([])
 export const shellId = ref('')
 export function openShell(host?: Host) {

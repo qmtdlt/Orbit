@@ -1,0 +1,704 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Orbit · 连接主力电脑的跨平台 ACP 客户端</title>
+  <meta name="description" content="Orbit 是跨平台 ACP 客户端。用 PC、平板或手机连回主力电脑，接着使用电脑上的 Codex 和 Antigravity。项目列表和对话记录自动同步。">
+  <meta name="theme-color" content="#040609">
+  <link rel="icon" href="assets/orbit.png">
+  <link rel="preload" as="image" href="assets/horizon.webp">
+  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="devices.css">
+  <link rel="stylesheet" href="mobile-details.css">
+  <link rel="stylesheet" href="story.css">
+  <link rel="stylesheet" href="desktop-apps.css">
+  <script src="site.js" defer></script>
+  <script src="story.js" defer></script>
+</head>
+<body>
+  <!-- Tabler Icons v3.58.0
+MIT License
+
+Copyright (c) 2020-2026 Paweł Kuna
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="adjustments-horizontal" viewBox="0 0 24 24"><path d="M12 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M4 6l8 0"/><path d="M16 6l4 0"/><path d="M6 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M4 12l2 0"/><path d="M10 12l10 0"/><path d="M15 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M4 18l11 0"/><path d="M19 18l1 0"/></symbol>
+    <symbol id="antenna-bars-5" viewBox="0 0 24 24"><path d="M6 18l0 -3"/><path d="M10 18l0 -6"/><path d="M14 18l0 -9"/><path d="M18 18l0 -12"/></symbol>
+    <symbol id="arrow-down" viewBox="0 0 24 24"><path d="M12 5l0 14"/><path d="M18 13l-6 6"/><path d="M6 13l6 6"/></symbol>
+    <symbol id="arrow-up" viewBox="0 0 24 24"><path d="M12 5l0 14"/><path d="M18 11l-6 -6"/><path d="M6 11l6 -6"/></symbol>
+    <symbol id="arrow-up-right" viewBox="0 0 24 24"><path d="M17 7l-10 10"/><path d="M8 7l9 0l0 9"/></symbol>
+    <symbol id="arrows-maximize" viewBox="0 0 24 24"><path d="M16 4l4 0l0 4"/><path d="M14 10l6 -6"/><path d="M8 20l-4 0l0 -4"/><path d="M4 20l6 -6"/><path d="M16 20l4 0l0 -4"/><path d="M14 14l6 6"/><path d="M8 4l-4 0l0 4"/><path d="M4 4l6 6"/></symbol>
+    <symbol id="battery-4" viewBox="0 0 24 24"><path d="M6 7h11a2 2 0 0 1 2 2v.5a.5 .5 0 0 0 .5 .5a.5 .5 0 0 1 .5 .5v3a.5 .5 0 0 1 -.5 .5a.5 .5 0 0 0 -.5 .5v.5a2 2 0 0 1 -2 2h-11a2 2 0 0 1 -2 -2v-6a2 2 0 0 1 2 -2"/><path d="M7 10l0 4"/><path d="M10 10l0 4"/><path d="M13 10l0 4"/><path d="M16 10l0 4"/></symbol>
+    <symbol id="bolt" viewBox="0 0 24 24"><path d="M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"/></symbol>
+    <symbol id="brand-apple-filled" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M15.079 5.999l.239 .012c1.43 .097 3.434 1.013 4.508 2.586a1 1 0 0 1 -.344 1.44c-.05 .028 -.372 .158 -.497 .217a4.15 4.15 0 0 0 -.722 .431c-.614 .461 -.948 1.009 -.942 1.694c.01 .885 .339 1.454 .907 1.846c.208 .143 .436 .253 .666 .33c.126 .043 .426 .116 .444 .122a1 1 0 0 1 .662 .942c0 2.621 -3.04 6.381 -5.286 6.381c-.79 0 -1.272 -.091 -1.983 -.315l-.098 -.031c-.463 -.146 -.702 -.192 -1.133 -.192c-.52 0 -.863 .06 -1.518 .237l-.197 .053c-.575 .153 -.964 .226 -1.5 .248c-2.749 0 -5.285 -5.093 -5.285 -9.072c0 -3.87 1.786 -6.92 5.286 -6.92c.297 0 .598 .045 .909 .128c.403 .107 .774 .26 1.296 .508c.787 .374 .948 .44 1.009 .44h.016c.03 -.003 .128 -.047 1.056 -.457c1.061 -.467 1.864 -.685 2.746 -.616l-.24 -.012z"/><path d="M14 1a1 1 0 0 1 1 1a3 3 0 0 1 -3 3a1 1 0 0 1 -1 -1a3 3 0 0 1 3 -3z"/></symbol>
+    <symbol id="chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></symbol>
+    <symbol id="chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6l-6 6"/></symbol>
+    <symbol id="circle-check" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"/><path d="M9 12l2 2l4 -4"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0"/><path d="M12 7v5l3 3"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666"/><path d="M4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/></symbol>
+    <symbol id="device-tablet" viewBox="0 0 24 24"><path d="M5 4a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v16a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1v-16"/><path d="M11 17a1 1 0 1 0 2 0a1 1 0 0 0 -2 0"/></symbol>
+    <symbol id="device-desktop" viewBox="0 0 24 24"><path d="M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10"/><path d="M7 20h10"/><path d="M9 16v4"/><path d="M15 16v4"/></symbol>
+    <symbol id="device-mobile" viewBox="0 0 24 24"><path d="M6 5a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-14"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
+    <symbol id="devices-2" viewBox="0 0 24 24"><path d="M10 15h-6a1 1 0 0 1 -1 -1v-8a1 1 0 0 1 1 -1h6"/><path d="M13 5a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1l0 -14"/><path d="M7 19l3 0"/><path d="M17 8l0 .01"/><path d="M16 16a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M9 15l0 4"/></symbol>
+    <symbol id="dots" viewBox="0 0 24 24"><path d="M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1"/><path d="M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415"/><path d="M16 5l3 3"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></symbol>
+    <symbol id="git-branch" viewBox="0 0 24 24"><path d="M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M7 8l0 8"/><path d="M9 18h6a2 2 0 0 0 2 -2v-5"/><path d="M14 14l3 -3l3 3"/></symbol>
+    <symbol id="layout-sidebar" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M9 4l0 16"/></symbol>
+    <symbol id="layout-sidebar-right" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2l0 -12"/><path d="M15 4l0 16"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M4 8l16 0"/><path d="M4 16l16 0"/></symbol>
+    <symbol id="message" viewBox="0 0 24 24"><path d="M8 9h8"/><path d="M8 13h6"/><path d="M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12"/></symbol>
+    <symbol id="microphone" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 3 -3a3 3 0 0 1 3 3v5a3 3 0 0 1 -3 3a3 3 0 0 1 -3 -3l0 -5"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M8 21l8 0"/><path d="M12 17l0 4"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008"/></symbol>
+    <symbol id="player-pause-filled" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M9 4h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h2a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2z"/><path d="M17 4h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h2a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2z"/></symbol>
+    <symbol id="player-play-filled" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6 4v16a1 1 0 0 0 1.524 .852l13 -8a1 1 0 0 0 0 -1.704l-13 -8a1 1 0 0 0 -1.524 .852z"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5l0 14"/><path d="M5 12l14 0"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"/><path d="M21 21l-6 -6"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065"/><path d="M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></symbol>
+    <symbol id="share-2" viewBox="0 0 24 24"><path d="M8 9h-1a2 2 0 0 0 -2 2v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-8a2 2 0 0 0 -2 -2h-1"/><path d="M12 14v-11"/><path d="M9 6l3 -3l3 3"/></symbol>
+    <symbol id="shield-check" viewBox="0 0 24 24"><path d="M11.46 20.846a12 12 0 0 1 -7.96 -14.846a12 12 0 0 0 8.5 -3a12 12 0 0 0 8.5 3a12 12 0 0 1 -.09 7.06"/><path d="M15 19l2 2l4 -4"/></symbol>
+    <symbol id="terminal-2" viewBox="0 0 24 24"><path d="M8 9l3 3l-3 3"/><path d="M13 15l3 0"/><path d="M3 6a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2l0 -12"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M17.7 5a9 9 0 0 1 0 14"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
+    <symbol id="wifi" viewBox="0 0 24 24"><path d="M12 18l.01 0"/><path d="M9.172 15.172a4 4 0 0 1 5.656 0"/><path d="M6.343 12.343a8 8 0 0 1 11.314 0"/><path d="M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0"/></symbol>
+    <symbol id="x" viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
+    <symbol id="brand-android" viewBox="0 0 24 24"><path d="M4 10l0 6"/><path d="M20 10l0 6"/><path d="M7 9h10v8a1 1 0 0 1 -1 1h-8a1 1 0 0 1 -1 -1v-8a5 5 0 0 1 10 0"/><path d="M8 3l1 2"/><path d="M16 3l-1 2"/><path d="M9 18l0 3"/><path d="M15 18l0 3"/></symbol>
+    <symbol id="brand-windows-filled" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M2.2 2.2h9v9h-9zM12.8 2.2h9v9h-9zM2.2 12.8h9v9h-9zM12.8 12.8h9v9h-9z" /></symbol>
+    <symbol id="brand-linux" viewBox="0 0 32 32" stroke="none">
+      <path fill="#17191F" stroke="#FFFFFF" stroke-width=".8" d="M16 .5c-5 0-7.5 3.5-7.5 9 0 4-6 8-6 13.5 0 5 6 7 13.5 7s13.5-2 13.5-7c0-5.5-6-9.5-6-13.5C23.5 4 21 .5 16 .5Z"/>
+  <path fill="#FFFFFF" d="M16 10c-4 0-8.5 7-8.5 12 0 4 3.5 5.5 8.5 5.5s8.5-1.5 8.5-5.5c0-5-4.5-12-8.5-12Z"/>
+  <ellipse fill="#FFFFFF" cx="13" cy="8.5" rx="2.5" ry="3.5"/>
+  <ellipse fill="#FFFFFF" cx="19" cy="8.5" rx="2.5" ry="3.5"/>
+  <ellipse fill="#17191F" cx="13.5" cy="9" rx="1.2" ry="1.8"/>
+  <ellipse fill="#17191F" cx="18.5" cy="9" rx="1.2" ry="1.8"/>
+  <path fill="#FFAD00" d="M10.5 12c0-1 3.5-2.5 5.5-2.5s5.5 1.5 5.5 2.5-4 4-5.5 4-5.5-3-5.5-4Z"/>
+  <path fill="#FFB600" d="M1 27c2-1 0-4 3-4 2 0 2-3 4-2 2 1 6 7 5 9-1 3-7 0-11-.5Q-1 29 1 27ZM31 27c-2-1 0-4-3-4-2 0-2-3-4-2-2 1-6 7-5 9 1 3 7 0 11-.5Q33 29 31 27Z"/>
+    </symbol>
+  </svg>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="topbar">
+    <div class="wrap nav">
+      <a class="brand" href="#overview" aria-label="Orbit 首页"><span class="orbit-mark"><i></i></span>Orbit</a>
+      <nav aria-label="主导航" id="navigation">
+        <a href="#overview" aria-current="location">概览</a>
+        <a href="#features">核心功能</a>
+        <a href="#devices">多端体验</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <div class="nav-actions">
+        <button class="start pill" data-guide>开始使用 <svg><use href="#arrow-up-right"/></svg></button>
+        <button class="menu icon-button" aria-controls="navigation" aria-expanded="false" aria-label="展开导航">
+          <svg><use href="#menu"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="overview" class="hero" aria-labelledby="headline">
+      <div class="hero-text">
+        <h1 id="headline">跨平台 <span>ACP 客户端</span></h1>
+        <div class="calls">
+          <button class="primary pill" id="watch" data-play-story aria-haspopup="dialog" aria-label="观看 46 秒演示，含 AI 语音解说"><svg><use href="#player-play-filled"/></svg>观看演示 <span class="runtime">0:46</span></button>
+          <a class="secondary pill" href="#features">探索功能 <svg><use href="#arrow-down"/></svg></a>
+        </div>
+      </div>
+      <div class="scene">
+        <div class="space"></div>
+        <div class="stage" aria-label="选择设备查看跨端演示" role="group">
+          <!-- Desktop, tablet and phone share the same host and conversation. Device units scale with their own containers. -->
+          <a class="device pc" data-device="pc" href="#devices" aria-label="查看 PC 上的对话与 Git 更改演示">
+            <div class="stand"></div>
+            <div class="monitor" aria-hidden="true">
+              <div class="screen">
+                <div class="desktop-ui">
+                  <div class="desktop-sidebar">
+                    <div class="line titlebar"><img src="assets/orbit.png" alt=""><b>Orbit</b><i class="spacer"></i><svg><use href="#layout-sidebar"/></svg></div>
+                    <div class="search line"><svg><use href="#search"/></svg>搜索项目和对话…</div>
+                    <div class="line group">我的设备<i class="spacer"></i><svg><use href="#plus"/></svg></div>
+                    <div class="desktop-hosts" data-hosts="lan"></div>
+                    <div class="line project"><svg><use href="#chevron-down"/></svg><svg><use href="#folder"/></svg>Orbit<i class="spacer"></i><svg><use href="#edit"/></svg></div>
+                    <div class="line chat-link selected"><svg><use href="#message"/></svg><span data-topic>优化对话搜索</span></div>
+                    <div class="line chat-link"><svg><use href="#message"/></svg><span data-recent>调整终端布局</span></div>
+                    <div class="line chat-link"><svg><use href="#message"/></svg><span data-older>检查语音转写</span></div>
+                    <div class="line project"><svg><use href="#chevron-right"/></svg><svg><use href="#folder"/></svg>orbit-core</div>
+                    <div class="line settings"><svg><use href="#settings"/></svg>设置<i class="spacer"></i><svg><use href="#moon"/></svg></div>
+                  </div>
+                  <div class="line titlebar breadcrumb">
+                    <svg><use href="#folder"/></svg>Orbit <span>/</span><strong><span data-topic>优化对话搜索</span></strong>
+                    <svg><use href="#dots"/></svg><i class="spacer"></i>
+                    <svg><use href="#terminal-2"/></svg>本地终端 <svg><use href="#layout-sidebar-right"/></svg>
+                  </div>
+                  <div class="thread">
+                    <p class="bubble"><span data-task>给对话搜索加上防抖，减少重复筛选。</span></p>
+                    <p><span data-plan>我会保留输入框的即时响应，等你停止输入 300 毫秒后再筛选对话。</span></p>
+                    <div class="snippet">
+                      <div class="line">TypeScript<i class="spacer"></i><svg><use href="#copy"/></svg></div>
+                      <pre><em>watch</em>(query, (value, _, onCleanup) <strong>=&gt;</strong> {
+  <strong>const</strong> id = <em>setTimeout</em>(() <strong>=&gt;</strong> {
+    keyword.value = value.<em>trim</em>()
+  }, <mark>delay</mark>)
+  <em>onCleanup</em>(() <strong>=&gt;</strong> <em>clearTimeout</em>(id))
+})</pre>
+                    </div>
+                    <div class="line status"><svg><use href="#circle-check"/></svg>已修改 <span data-file>App.vue</span> <svg><use href="#chevron-right"/></svg></div>
+                    <div class="composer">给 <span data-assistant>Codex</span> 发送消息…
+                      <div class="line"><svg><use href="#plus"/></svg><svg><use href="#shield-check"/></svg>操作批准<svg><use href="#chevron-down"/></svg><i class="spacer"></i>模型<svg><use href="#chevron-down"/></svg><svg><use href="#microphone"/></svg><i class="send"><svg><use href="#arrow-up"/></svg></i></div>
+                    </div>
+                  </div>
+                  <div class="inspector">
+                    <div class="line panel-tabs"><b>更改</b>预览<span>终端</span><i class="spacer"></i><svg><use href="#x"/></svg></div>
+                    <div class="line branch"><svg><use href="#git-branch"/></svg><b>main</b><i class="spacer"></i><span data-count>2</span> 个文件 <ins data-added>+12</ins> <del data-removed>−3</del><svg><use href="#refresh"/></svg></div>
+                    <div class="line file-group"><svg><use href="#chevron-down"/></svg>未暂存 <span data-count>2</span></div>
+                    <div class="line file selected"><b>M</b> <span data-file>App.vue</span> <small>src</small><i class="spacer"></i><ins>+10</ins> <del>−2</del></div>
+                    <div class="line file"><b>M</b> DeviceProjects.vue<i class="spacer"></i><ins>+2</ins> <del>−1</del></div>
+                    <div class="line patch-name">未暂存 <strong><span data-file>App.vue</span></strong><i class="spacer"></i><svg><use href="#x"/></svg></div>
+                    <pre><span>@@ -231,4 +231,5 @@</span>
+  const query = ref('')
+<del>- const term = query.value</del>
+<ins>+ const keyword = ref('')</ins>
+<ins>+ const delay = 300</ins>
+  const projects = computed(
+    () =&gt; current.projects
+  )</pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </a>
+
+          <a class="device tablet" data-device="tablet" href="#devices" aria-label="查看平板上的分栏和执行记录演示">
+            <div class="case" aria-hidden="true">
+              <div class="screen">
+                <div class="line status-bar">9:43<i class="spacer"></i><svg><use href="#wifi"/></svg>100% <svg><use href="#battery-4"/></svg></div>
+                <div class="tablet-side">
+                  <div class="line side-heading">设备管理<i class="spacer"></i><svg><use href="#plus"/></svg></div>
+                  <div class="tablet-hosts" data-hosts="lan"></div>
+                  <div class="group">最近对话</div>
+                  <div class="shortcut line selected">
+                    <img src="assets/codex.png" alt="" data-agent-icon>
+                    <div><span data-topic>优化对话搜索</span><small><svg><use href="#brand-apple-filled"/></svg>Mac · Orbit</small></div>
+                  </div>
+                  <div class="shortcut line">
+                    <img src="assets/antigravity.png" alt="">
+                    <div>拉取最新代码<small><svg><use href="#brand-windows-filled"/></svg>Windows · Orbit</small></div>
+                  </div>
+                  <div class="group">最近项目</div>
+                  <div class="shortcut line"><svg><use href="#folder"/></svg><div>Orbit<small><svg><use href="#brand-apple-filled"/></svg>Mac · <span data-assistant>Codex</span></small></div></div>
+                  <div class="line settings"><svg><use href="#settings"/></svg>设置</div>
+                </div>
+                <div class="thread">
+                  <div class="line chat-title"><svg><use href="#x"/></svg><div><span data-topic>优化对话搜索</span><small>Mac · Orbit</small></div><svg><use href="#dots"/></svg></div>
+                  <p class="bubble"><span data-task>给对话搜索加上防抖，减少重复筛选。</span></p>
+                  <div class="line record">执行记录 <svg><use href="#chevron-down"/></svg></div>
+                  <div class="log">
+                    <div class="line"><svg><use href="#circle-check"/></svg>读取 <span data-source>DeviceProjects.vue</span></div>
+                    <div class="line"><svg><use href="#circle-check"/></svg>修改 <span data-file>App.vue</span></div>
+                    <div class="line"><svg><use href="#circle-check"/></svg><span data-action>修改 DeviceProjects.vue</span></div>
+                  </div>
+                  <p><span data-result>已加入 300 毫秒防抖。连续输入时，只会按最后一次输入的内容筛选。</span></p>
+                  <div class="composer">在 Mac 上工作
+                    <div class="line"><svg><use href="#plus"/></svg>模型 <svg><use href="#chevron-down"/></svg><i class="spacer"></i><svg><use href="#microphone"/></svg><svg><use href="#bolt"/></svg><svg><use href="#shield-check"/></svg><i class="send"><svg><use href="#arrow-up"/></svg></i></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </a>
+
+          <a class="device phone" data-device="phone" href="#devices" aria-label="查看手机首页和最近对话">
+            <div class="case" aria-hidden="true">
+              <div class="screen">
+                <div class="line status-bar">9:45<i class="spacer"></i><svg><use href="#antenna-bars-5"/></svg>5G <svg><use href="#battery-4"/></svg></div>
+                <div class="phone-home">
+                  <div class="home-title line">
+                    <img src="assets/orbit.png" alt=""><b>Orbit</b><i class="spacer"></i><svg><use href="#plus"/></svg>
+                  </div>
+                  <div class="phone-hosts" data-hosts="remote"></div>
+                  <div class="recent-chats">
+                    <div class="group">最近对话</div>
+                    <div class="shortcut line">
+                      <img src="assets/codex.png" alt="" data-agent-icon>
+                      <div><span data-topic>优化对话搜索</span><small><svg><use href="#brand-apple-filled"/></svg>Mac · Orbit</small></div>
+                      <i class="spacer"></i><i class="new-message"></i>
+                    </div>
+                    <div class="shortcut line">
+                      <img src="assets/antigravity.png" alt="">
+                      <div>拉取最新代码<small><svg><use href="#brand-windows-filled"/></svg>Windows · Orbit</small></div>
+                    </div>
+                    <div class="shortcut line">
+                      <img src="assets/codex.png" alt="">
+                      <div>检查语音转写<small><svg><use href="#brand-linux"/></svg>Linux · orbit-core</small></div>
+                    </div>
+                  </div>
+                  <div class="recent-projects">
+                    <div class="group">最近项目</div>
+                    <div class="shortcut line">
+                      <svg><use href="#folder"/></svg>
+                      <div>Orbit<small><svg><use href="#brand-apple-filled"/></svg>Mac · <span data-assistant>Codex</span></small></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="line tabbar"><i><svg><use href="#devices-2"/></svg></i><svg><use href="#message"/></svg><svg><use href="#settings"/></svg></div>
+              </div>
+            </div>
+          </a>
+        </div>
+      </div>
+      <div class="platforms" aria-label="支持的客户端系统">
+        <span><svg><use href="#brand-apple-filled"/></svg>macOS</span>
+        <span><svg><use href="#brand-windows-filled"/></svg>Windows</span>
+        <span><svg><use href="#device-tablet"/></svg>iPadOS</span>
+        <span><svg><use href="#device-mobile"/></svg>iOS</span>
+        <span><svg><use href="#brand-android"/></svg>Android</span>
+      </div>
+    </section>
+    <section id="features" class="wrap block features" aria-labelledby="feature-title">
+      <h2 id="feature-title">离开电脑，<span>任务继续。</span></h2>
+      <article class="machines">
+        <div>
+          <h3>多台电脑，多个 AI 助手</h3>
+          <p>在同一个工作空间里连接 Mac、Windows 和 Linux。选一台电脑，打开它的 Codex、Antigravity 或 SSH 终端。</p>
+        </div>
+        <!-- The device layouts and narrated story share these three host rows. -->
+        <div class="machine-list" role="list" aria-label="工作空间中的三台主机">
+          <div class="host line" data-system="mac" role="listitem">
+            <svg class="host-icon" aria-hidden="true"><use href="#brand-apple-filled"/></svg>
+            <div class="spacer"><b>Mac</b><small>局域网</small></div>
+            <img src="assets/codex.png" alt="Codex"><img src="assets/antigravity.png" alt="Antigravity">
+            <svg role="img" aria-label="SSH 终端"><use href="#terminal-2"/></svg>
+          </div>
+          <div class="host line" data-system="windows" role="listitem">
+            <svg class="host-icon" aria-hidden="true"><use href="#brand-windows-filled"/></svg>
+            <div class="spacer"><b>Windows</b><small>局域网</small></div>
+            <img src="assets/codex.png" alt="Codex"><img src="assets/antigravity.png" alt="Antigravity">
+            <svg role="img" aria-label="SSH 终端"><use href="#terminal-2"/></svg>
+          </div>
+          <div class="host line" data-system="linux" role="listitem">
+            <svg class="host-icon" aria-hidden="true"><use href="#brand-linux"/></svg>
+            <div class="spacer"><b>Linux</b><small>Tailscale</small></div>
+            <img src="assets/codex.png" alt="Codex"><img src="assets/antigravity.png" alt="Antigravity">
+            <svg role="img" aria-label="SSH 终端"><use href="#terminal-2"/></svg>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Antigravity has a separate project history, even in the same directory. -->
+    <template id="terminal-code">
+      <pre><strong>const</strong> theme = {
+  background: <em>'#20212a'</em>,
+  foreground: <em>'#f5f7ff'</em>,
+  cursor: <em>'#c8bdff'</em>,
+}
+terminal.options.theme = theme</pre>
+    </template>
+    <template id="terminal-patch">
+      <pre><span>@@ -19,1 +19,5 @@</span>
+<del>- theme: defaults,</del>
+<ins>+ theme: {</ins>
+<ins>+   background: '#20212a',</ins>
+<ins>+   foreground: '#f5f7ff',</ins>
+<ins>+   cursor: '#c8bdff',</ins>
+<ins>+ },</ins></pre>
+    </template>
+    <section id="devices" class="wrap block tour" aria-labelledby="tour-title">
+      <div class="tour-heading">
+        <h2 id="tour-title">换个屏幕，<span>同一段对话。</span></h2>
+        <div class="tour-controls">
+          <div class="segmented" role="group" aria-label="选择演示设备">
+            <button data-view="pc" aria-pressed="true"><svg><use href="#device-desktop"/></svg>PC</button>
+            <button data-view="phone" aria-pressed="false"><svg><use href="#device-mobile"/></svg>手机</button>
+            <button data-view="tablet" aria-pressed="false"><svg><use href="#device-tablet"/></svg>平板</button>
+          </div>
+          <button class="icon-button playback" data-play-story aria-haspopup="dialog" aria-label="播放配音演示" title="播放配音演示"><svg><use href="#player-play-filled"/></svg></button>
+        </div>
+      </div>
+      <div class="tour-body">
+        <span class="sr-only" role="status" id="tour-status"></span>
+        <div class="tour-description">
+          <div class="agent-picker" role="group" aria-label="选择主力电脑上的助手">
+            <button data-agent="codex" aria-pressed="true"><img src="assets/codex.png" alt="">Codex</button>
+            <button data-agent="antigravity" aria-pressed="false"><img src="assets/antigravity.png" alt="">Antigravity</button>
+          </div>
+          <div data-story="pc">
+            <h3>在 PC 上发起任务</h3>
+            <p>在 PC 上选择 Mac 这台主机，打开 Orbit 项目，让 <span data-assistant>Codex</span> <span data-topic>优化对话搜索</span>。任务提交后，点「关闭对话」，主力电脑会继续执行。</p>
+          </div>
+          <div data-story="tablet" hidden>
+            <h3>在平板上查看进度</h3>
+            <p>在平板上选中同一台 Mac，打开 <span data-assistant>Codex</span>。项目和历史对话会自动同步。打开「<span data-topic>优化对话搜索</span>」，就能看到刚才的执行记录。</p>
+          </div>
+          <div data-story="phone" hidden>
+            <h3>出门，打开手机首页</h3>
+            <p>通过 Tailscale 连回 Mac、Windows 或 Linux。每台电脑都有自己的助手。刚才在 Mac 上的「<span data-topic>优化对话搜索</span>」也出现在「最近对话」里，点一下就能继续。</p>
+          </div>
+        </div>
+        <div class="viewer">
+          <div class="focus-device" aria-hidden="true"></div>
+          <button class="icon-button expand" aria-label="放大界面" title="放大界面"><svg><use href="#arrows-maximize"/></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="wrap block faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">常见问题</h2>
+      <div>
+        <details>
+          <summary>Orbit 作为 ACP 客户端，能做什么？<svg><use href="#plus"/></svg></summary>
+          <p>ACP 是客户端和编程助手之间的通信协议。Orbit Core 在主力电脑上通过 ACP 连接 Codex 和 Antigravity。你从其他设备选中一个助手，就能查看它的项目和历史对话，获得提问权限后还能接着发任务。两个助手各自保留对话记录。</p>
+        </details>
+        <details>
+          <summary>哪些设备可以使用 Orbit？<svg><use href="#plus"/></svg></summary>
+          <p>运行 Orbit Core 的主机可以是 Mac、Windows 或 Linux 电脑。Orbit 客户端支持 macOS、Windows、iPad、iPhone 和安卓手机及平板。每台主机可用的助手取决于本机配置。</p>
+        </details>
+        <details>
+          <summary>手机离开家里的 Wi-Fi，还能继续用吗？<svg><use href="#plus"/></svg></summary>
+          <p>可以。先让手机和电脑加入同一个 Tailscale 网络。外出用 5G 时打开 Tailscale，在「设置 → 通讯方式」为这台电脑选择「智能选择」或「仅 Tailscale」。回家后，「智能选择」会优先使用可用的局域网，切换网络无需重新配对。</p>
+        </details>
+        <details>
+          <summary>任务在哪台设备上运行？<svg><use href="#plus"/></svg></summary>
+          <p>运行 Orbit Core 的电脑负责读写项目和执行任务，需要保持开机、唤醒并联网。手机断网或锁屏后，电脑上已提交的任务仍会继续。遇到需要批准的操作，任务会等你确认。</p>
+        </details>
+        <details>
+          <summary>可以限制某台设备只能查看吗？<svg><use href="#plus"/></svg></summary>
+          <p>可以。首次配对时，保留默认的只读权限即可。加入工作空间后，管理端也能在「设置 → 设备与授权」里为每个客户端单独设置权限，或撤销访问。</p>
+        </details>
+        <details>
+          <summary>换设备后，哪些内容会自动同步？<svg><use href="#plus"/></svg></summary>
+          <p>连接同一台主力电脑后，各端会自动同步所选助手的项目列表和对话记录。代码文件仍在主力电脑上，未发送的草稿保存在当前设备。同一段对话一次由一台设备发送。换设备前，在原设备点「关闭对话」，等当前任务和队列处理完，另一台设备就能接着发送。</p>
+        </details>
+        <details>
+          <summary>使用 SSH 终端需要额外设置吗？<svg><use href="#plus"/></svg></summary>
+          <p>需要在电脑上开启 SSH 服务。首次从手机或平板连接时，填写电脑用户名、密码和端口，核对主机指纹。SSH 沿用这台电脑的通讯方式，登录凭据单独保存在当前设备上。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="#overview" class="brand"><span class="orbit-mark"><i></i></span>Orbit</a>
+    <span>One workspace. Every device.</span>
+    <button data-guide>开始使用 <svg><use href="#arrow-up-right"/></svg></button>
+    <a href="#overview" class="icon-button" aria-label="返回顶部"><svg><use href="#arrow-up"/></svg></a>
+  </footer>
+
+  <dialog id="guide" aria-labelledby="guide-title">
+    <form method="dialog"><button class="icon-button" aria-label="关闭指南"><svg><use href="#x"/></svg></button></form>
+    <img class="app-icon" src="assets/orbit.png" alt="">
+    <h2 id="guide-title">连接你的第一台电脑</h2>
+    <p>在主力电脑上运行 Orbit Core，在另一台 PC、平板或手机上安装 Orbit 客户端。</p>
+    <ol>
+      <li><h3>准备主力电脑</h3><p>在主力电脑上配置并登录 Codex 或 Antigravity。首次远程配对时，让两台设备加入同一个 Tailscale 网络。</p></li>
+      <li><h3>生成配对邀请</h3><p>在主力电脑的浏览器中打开管理页 <code>http://127.0.0.1:47822/</code>，点「生成配对链接和二维码」。</p></li>
+      <li><h3>连接并确认</h3><p>在手机或平板的「设备管理」点右上角的「＋」扫码。使用 PC 客户端时，在「添加电脑」中粘贴配对链接。核对两端的六位码，在主力电脑上按需勾选「允许提问和执行任务」，然后点「确认配对」。</p></li>
+    </ol>
+    <p class="guide-note">配对完成后，在设备卡片选择 Codex 或 Antigravity，展开项目即可打开对话。</p>
+  </dialog>
+  <dialog id="zoom" aria-label="放大的设备界面">
+    <form method="dialog"><button class="icon-button" aria-label="关闭大图"><svg><use href="#x"/></svg></button></form>
+    <div class="zoom-scroll"><div class="focus-device"></div></div>
+  </dialog>
+<template id="dial-shot">
+  <div class="dial-detail" role="img" aria-label="在部署到 iPhone、部署到 iPad、提交推送代码、发布安卓版本四条快捷提示词中，滑动选取「帮我提交推送代码」填入草稿">
+    <div class="md-handle"></div>
+    <div class="md-wheel">
+      <div class="md-scale"><i></i><b></b></div>
+      <div class="md-needle"></div>
+      <div class="md-prompt" style="--index:0"><span>帮我部署到 iPhone</span></div>
+      <div class="md-prompt" style="--index:1"><span>帮我部署到 iPad</span></div>
+      <div class="md-prompt" style="--index:2"><span data-pick>帮我提交推送代码</span></div>
+      <div class="md-prompt" style="--index:3"><span>发布安卓版本</span></div>
+    </div>
+    <div class="md-compose">
+      <div class="md-input">
+        <span class="md-empty">在 Mac 上工作</span>
+        <span class="md-draft"><span data-draft></span><i></i></span>
+      </div>
+      <div class="md-tools">
+        <span><svg><use href="#plus"/></svg></span><b>会话设置</b>
+        <span><svg><use href="#microphone"/></svg></span>
+        <span><svg viewBox="0 0 24 24"><path d="M12 2 3.5 5v6c0 5 3 8 8.5 11 5.5-3 8.5-6 8.5-11V5zM12 7v5m0 4v.01"/></svg></span>
+        <span><svg><use href="#arrow-up"/></svg></span>
+      </div>
+    </div>
+    <i class="md-touch"></i>
+  </div>
+</template>
+<template id="capture-shot">
+  <div class="capture-detail" role="img" aria-label="点加号打开附件菜单，选择右侧最近截图，将缩略图添加到草稿">
+    <div class="md-handle"></div>
+    <div class="md-compose">
+      <div class="md-input" data-draft></div>
+      <div class="md-tools">
+        <span><svg><use href="#plus"/></svg></span><b>会话设置</b>
+        <span><svg><use href="#microphone"/></svg></span>
+        <span><svg viewBox="0 0 24 24"><path d="M12 2 3.5 5v6c0 5 3 8 8.5 11 5.5-3 8.5-6 8.5-11V5zM12 7v5m0 4v.01"/></svg></span>
+        <span><svg><use href="#arrow-up"/></svg></span>
+      </div>
+    </div>
+    <div class="md-attachments">
+      <div><svg viewBox="0 0 24 24"><path d="M5 7h1a2 2 0 0 0 2 -2a1 1 0 0 1 1 -1h6a1 1 0 0 1 1 1a2 2 0 0 0 2 2h1a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2M9 13a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></svg>相机</div>
+      <div><svg viewBox="0 0 24 24"><path d="M15 8h.01M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"/></svg>照片</div>
+      <div><svg viewBox="0 0 24 24"><path d="M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3l6.5 -6.5a3 3 0 0 0 -6 -6l-6.5 6.5a4.5 4.5 0 0 0 9 9l6.5 -6.5"/></svg>文件</div>
+      <div><svg viewBox="0 0 24 24"><path d="M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2"/></svg>粘贴图片</div>
+      <div><svg viewBox="0 0 24 24"><path d="M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1"/></svg>插件</div>
+      <div><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M5 6v.01M5 12v.01M5 18v.01"/></svg>方案模式</div>
+      <div><svg viewBox="0 0 24 24"><path d="M11.5 12a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M12 3v2M3 12h2M12 19v2M19 12h2"/></svg>追求目标</div>
+    </div>
+    <!-- One CSS miniature moves from the picker to the cropped draft preview. -->
+    <div class="md-recent">
+      <div class="md-mini">
+        <div>Orbit <svg><use href="#menu"/></svg></div>
+        <strong>跨平台<span>ACP 客户端</span></strong>
+        <i></i>
+        <div class="md-laptop"></div>
+        <b>离开电脑，任务继续。</b>
+        <div class="md-panel"><svg><use href="#brand-apple-filled"/></svg>Mac</div>
+        <div class="md-panel"><svg><use href="#brand-windows-filled"/></svg>Windows</div>
+        <div class="md-panel"><svg><use href="#brand-linux"/></svg>Linux</div>
+      </div>
+      <svg class="md-remove"><use href="#x"/></svg>
+    </div>
+    <i class="md-touch"></i>
+  </div>
+</template>
+
+  <dialog id="story" aria-label="Orbit 产品演示">
+    <audio id="narration" preload="none" src="assets/orbit-zh.mp3"></audio>
+    <div class="story-top">
+      <div class="brand"><span class="orbit-mark"><i></i></span>Orbit</div>
+      <span>AI 语音解说</span>
+      <button type="button" class="icon-button" aria-label="关闭演示" data-dismiss><svg><use href="#x"/></svg></button>
+    </div>
+    <div class="cinema">
+      <section class="shot desk-shot" data-start="0">
+        <div class="desk-copy">
+          <h2>在 PC 上，<br><span>照常写代码。</span></h2>
+          <div class="app-pair">
+            <div data-in="2.85"><img src="assets/codex.png" alt="">Codex</div>
+            <div data-in="4.15"><img src="assets/antigravity.png" alt="">Antigravity</div>
+          </div>
+        </div>
+        <div class="story-desktop" aria-hidden="true">
+          <div class="device pc">
+            <div class="stand"></div>
+            <div class="monitor">
+              <div class="native-screen">
+                <div class="native-app codex-app">
+                  <div class="cx-sidebar">
+                    <div class="cx-row cx-window">
+                      <i class="window-lights"></i><svg><use href="#layout-sidebar"/></svg>
+                      <i class="spacer"></i><svg class="cx-back"><use href="#chevron-right"/></svg><svg><use href="#chevron-right"/></svg>
+                    </div>
+                    <div class="cx-row cx-title">
+                      <b>Codex</b><svg><use href="#chevron-down"/></svg><i class="spacer"></i>
+                      <svg viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M9 18h6"/></svg><svg><use href="#search"/></svg>
+                    </div>
+                    <div class="cx-row"><svg><use href="#edit"/></svg>新聊天</div>
+                    <div class="cx-row"><svg viewBox="0 0 24 24"><path d="M9 15l6-6M10 6l2-2a5.65 5.65 0 0 1 8 8l-2 2M14 18l-2 2a5.65 5.65 0 0 1-8-8l2-2"/></svg>Link</div>
+                    <div class="cx-row"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="15" height="15" rx="3"/><path d="M7 3h11a3 3 0 0 1 3 3v11"/></svg>资料空间</div>
+                    <div class="cx-row"><svg><use href="#git-branch"/></svg>代码审查</div>
+                    <div class="cx-row"><svg viewBox="0 0 24 24"><path d="M4 4h6a3 3 0 1 1 5 0h5v6a3 3 0 1 0 0 5v5h-6a3 3 0 1 0-5 0H4v-6a3 3 0 1 1 0-5z"/></svg>插件</div>
+                    <div class="cx-row"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="18" cy="18" r="3"/></svg>更多</div>
+                    <div class="cx-row cx-section">项目</div>
+                    <div class="cx-row"><svg><use href="#folder"/></svg>Orbit</div>
+                    <div class="cx-row cx-chat cx-active">优化对话搜索</div>
+                    <div class="cx-row cx-chat">调整终端布局<i></i></div>
+                    <div class="cx-row cx-chat">检查语音转写<i></i></div>
+                    <div class="cx-row"><svg><use href="#folder"/></svg>orbit-core</div>
+                    <div class="cx-row"><svg><use href="#folder"/></svg>orbit-mobile</div>
+                    <div class="cx-row cx-profile"><i>O</i>Orbit<i class="spacer"></i><svg><use href="#settings"/></svg></div>
+                  </div>
+                  <div class="cx-main">
+                    <div class="cx-row cx-bar">
+                      <b>优化对话搜索</b><svg><use href="#chevron-down"/></svg><i class="spacer"></i>
+                      <svg><use href="#share-2"/></svg><svg><use href="#adjustments-horizontal"/></svg><svg><use href="#layout-sidebar-right"/></svg>
+                    </div>
+                    <div class="cx-thread">
+                      <div class="cx-question">给对话搜索加上防抖，减少重复筛选。</div>
+                      <p>我会保留输入框的即时响应，等你停止输入 300 毫秒后再筛选对话。</p>
+                      <div class="cx-response" data-in="1.16">
+                        <div class="cx-row cx-duration">用时 32 秒<svg><use href="#chevron-right"/></svg></div>
+                        <p>已加入 <b>300 毫秒防抖</b>。连续输入时，只会按最后一次输入的内容筛选。</p>
+                        <div class="cx-changes" data-in="1.86">
+                          <div class="cx-row"><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M9 8h6m-3-3v6m-3 5h6"/></svg>
+                            <div>已编辑 2 个文件<br><ins>+12</ins> <del>−3</del></div>
+                            <i class="spacer"></i>撤销<svg viewBox="0 0 24 24"><path d="M3 8h12a6 6 0 0 1 0 12h-4M8 3L3 8l5 5"/></svg><span>查看变更</span>
+                          </div>
+                          <div class="cx-row">src/App.vue<i class="spacer"></i><ins>+10</ins><del>−2</del></div>
+                          <div class="cx-row">src/DeviceProjects.vue<i class="spacer"></i><ins>+2</ins><del>−1</del></div>
+                        </div>
+                        <div class="cx-row cx-tools"><svg><use href="#copy"/></svg><svg><use href="#volume"/></svg><svg><use href="#dots"/></svg></div>
+                      </div>
+                      <div class="cx-compose">
+                        <span>询问后续问题</span>
+                        <div class="cx-row"><svg><use href="#plus"/></svg><i class="spacer"></i><svg><use href="#bolt"/></svg>GPT-6.3 Astra <em>Ultra</em><svg><use href="#microphone"/></svg><svg class="cx-send"><use href="#arrow-up"/></svg></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="native-app agy-app">
+                  <div class="agy-bar">
+                    <div class="agy-row agy-controls">
+                      <i class="window-lights"></i>
+                      <svg><use href="#layout-sidebar"/></svg>
+                      <svg class="agy-back"><use href="#arrow-up"/></svg>
+                      <svg class="agy-forward"><use href="#arrow-up"/></svg>
+                      <svg><use href="#search"/></svg>
+                    </div>
+                    <div class="agy-row agy-path">
+                      Orbit <span>/</span> 调整终端配色
+                      <svg viewBox="0 0 24 24"><path d="M6.5 19a4.5 4.5 0 0 1-.7-8.95 6.4 6.4 0 0 1 12.65.95 4 4 0 0 1-.45 8Z"/></svg>
+                      <svg class="agy-more"><use href="#dots"/></svg>
+                      <svg viewBox="0 0 24 24"><path d="M3 3h18v18H3zM7 8h10M7 12h10M7 16h7"/></svg>
+                      <svg><use href="#layout-sidebar-right"/></svg>
+                    </div>
+                  </div>
+                  <div class="agy-sidebar">
+                    <div class="agy-row agy-current"><svg><use href="#plus"/></svg>New Conversation</div>
+                    <div class="agy-row"><svg><use href="#clock"/></svg>Automations</div>
+                    <div class="agy-row"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM4 14h6v6H4zM14 14h6v6h-6zM14 7h6m-3-3v6"/></svg>Plugins</div>
+                    <div class="agy-row agy-label">Projects<svg><use href="#adjustments-horizontal"/></svg></div>
+                    <div class="agy-row agy-dir"><svg><use href="#folder"/></svg>Orbit</div>
+                    <div class="agy-row agy-topic agy-current">调整终端配色<span>1m</span></div>
+                    <div class="agy-row agy-topic">优化分栏布局<span>2d</span></div>
+                    <div class="agy-row agy-topic">检查快捷键<i></i></div>
+                    <div class="agy-row agy-topic agy-muted">Show 5 More</div>
+                    <div class="agy-row agy-dir"><svg><use href="#folder"/></svg>orbit-core</div>
+                    <div class="agy-row agy-dir"><svg><use href="#folder"/></svg>orbit-mobile</div>
+                    <div class="agy-row agy-label">Conversations<svg><use href="#plus"/></svg></div>
+                    <div class="agy-row agy-topic">拉取最新代码<span>3d</span></div>
+                    <div class="agy-row agy-settings"><svg><use href="#settings"/></svg>Settings</div>
+                  </div>
+                  <div class="agy-chat">
+                    <div class="agy-answer">
+                      <b>一、终端配色调整</b>
+                      <table class="agy-colors">
+                        <thead><tr><th>元素</th><th>主题属性</th><th>颜色</th><th>调整说明</th></tr></thead>
+                        <tbody>
+                          <tr><td>背景</td><td>background</td><td><i style="background:#20212a"></i>#20212A</td><td>保留深色背景</td></tr>
+                          <tr><td>文字</td><td>foreground</td><td><i style="background:#f5f7ff"></i>#F5F7FF</td><td>提高文字亮度</td></tr>
+                          <tr><td>光标</td><td>cursor</td><td><i style="background:#c8bdff"></i>#C8BDFF</td><td>用浅紫色标出输入位置</td></tr>
+                        </tbody>
+                      </table>
+                      <b>二、应用到项目</b>
+                      <p>已更新 <code>TerminalPane.vue</code> 中的终端主题。<br>终端文字已调亮，原来的深色背景保持不变。</p>
+                      <div class="agy-row agy-feedback">
+                        <svg><use href="#copy"/></svg>
+                        <svg viewBox="0 0 24 24"><path d="M7 21H3V10h4l5-8c2 0 3 1 3 3l-1 4h5a2 2 0 0 1 2 2l-1.6 8a2 2 0 0 1-2 2H7V10"/></svg>
+                        <svg viewBox="0 0 24 24"><path transform="rotate(180 12 12)" d="M7 21H3V10h4l5-8c2 0 3 1 3 3l-1 4h5a2 2 0 0 1 2 2l-1.6 8a2 2 0 0 1-2 2H7V10"/></svg>
+                        1m ago
+                      </div>
+                    </div>
+                    <div class="agy-compose">
+                      Ask anything, @ to mention, / for actions
+                      <div class="agy-row agy-tools">
+                        <svg><use href="#plus"/></svg><i class="agy-spark"></i>
+                        Gemini 4 Neon <span>Extra High</span><svg><use href="#chevron-down"/></svg>
+                        <svg class="agy-turbo"><use href="#shield-check"/></svg>Turbo<svg><use href="#chevron-down"/></svg>
+                        <svg><use href="#microphone"/></svg><svg class="agy-send"><use href="#arrow-up"/></svg>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="shot open-shot" data-start="6.75" hidden>
+        <div class="intro-mark"><img src="assets/orbit.png" alt=""><b>Orbit</b></div>
+      </section>
+      <section class="shot handoff-shot" data-start="9.22" hidden>
+        <h2>换个设备，<span>接着聊。</span></h2>
+        <div class="handoff-devices" aria-hidden="true">
+          <div class="story-pc" data-in="11.75"></div>
+          <div class="story-tablet" data-in="10.44"></div>
+          <div class="story-phone"></div>
+        </div>
+        <div class="handoff-platforms" data-in="13.06"></div>
+      </section>
+      <section class="shot link-shot" data-start="20.43" hidden>
+        <h2>直连<span>你的主力电脑。</span></h2>
+        <div class="host-platforms" data-in="21.98">
+          <span data-system="mac"><svg class="host-icon"><use href="#brand-apple-filled"/></svg>Mac</span>
+          <span data-system="windows"><svg class="host-icon"><use href="#brand-windows-filled"/></svg>Windows</span>
+          <span data-system="linux"><svg class="host-icon"><use href="#brand-linux"/></svg>Linux</span>
+        </div>
+        <div class="route-diagram">
+          <div class="route-client">
+            <div class="route-icons"><svg><use href="#device-mobile"/></svg><svg><use href="#device-tablet"/></svg><svg><use href="#device-desktop"/></svg></div>
+            <b>Orbit</b>
+          </div>
+          <div class="wire ingress"><i></i><small>局域网 / Tailscale</small></div>
+          <div class="core-node" data-in="22.86">
+            <div><img src="assets/orbit.png" alt=""></div>
+            <b>Orbit Core</b>
+          </div>
+          <div class="wire egress"><i></i><small>ACP</small></div>
+          <div class="destinations">
+            <div data-in="25.94"><img src="assets/codex.png" alt="">Codex</div>
+            <div data-in="27.3"><img src="assets/antigravity.png" alt="">Antigravity</div>
+          </div>
+        </div>
+        <div class="synced" data-in="28.35"><svg><use href="#folder"/></svg>Orbit<svg><use href="#chevron-right"/></svg><svg><use href="#message"/></svg>优化对话搜索</div>
+      </section>
+      <section class="shot details-shot wheel-shot" data-start="31.12" hidden>
+        <div>
+          <h2>少打几个字。</h2>
+          <h3 data-in="34.03">快捷提示词轮盘</h3>
+        </div>
+        <div class="detail-glass" data-in="31.8"><div class="detail-square" data-detail="dial"></div></div>
+      </section>
+      <section class="shot details-shot screenshot-shot" data-start="38.99" hidden>
+        <div>
+          <h2>最近截图。</h2>
+          <h3 data-in="40.02">一点，就附上。</h3>
+        </div>
+        <div class="detail-glass"><div class="detail-square" data-detail="capture"></div></div>
+      </section>
+      <section class="shot closing-shot" data-start="42.16" hidden>
+        <div class="brand"><span class="orbit-mark"><i></i></span>Orbit</div>
+        <h2>更多细节，<span>等你体验。</span></h2>
+        <button type="button" class="pill secondary" data-replay><svg><use href="#refresh"/></svg>再看一遍</button>
+      </section>
+    </div>
+    <div class="subtitle"><span id="caption"></span></div>
+    <div class="story-bottom">
+      <div class="chapters" role="group" aria-label="选择章节">
+        <button data-chapter="0">PC 工作台</button>
+        <button data-chapter="6.75">跨端接力</button>
+        <button data-chapter="20.43">直连主力电脑</button>
+        <button data-chapter="31.12">移动细节</button>
+      </div>
+      <div class="player">
+        <button class="icon-button" data-toggle aria-label="播放"><svg><use href="#player-play-filled"/></svg></button>
+        <span class="elapsed">0:00</span>
+        <input type="range" aria-label="演示进度" min="0" max="46" step=".01" value="0">
+        <span>0:46</span>
+        <button class="icon-button" data-captions aria-pressed="true" aria-label="字幕">CC</button>
+        <button class="icon-button" data-sound aria-label="静音"><svg><use href="#volume"/></svg></button>
+      </div>
+      <div class="play-notice" role="status" hidden></div>
+    </div>
+  </dialog>
+</body>
+</html>

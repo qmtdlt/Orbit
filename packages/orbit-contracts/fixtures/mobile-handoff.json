@@ -1,4 +1,15 @@
 {
+  "gitListRequest": {},
+  "gitListResponse": {
+    "branch": "main",
+    "files": [
+      {"section": "staged", "path": "src/App.vue", "status": "M", "added": 1, "removed": 1},
+      {"section": "unstaged", "path": "src/App.vue", "status": "M", "added": 1, "removed": 0},
+      {"section": "untracked", "path": "说明.md", "status": "?", "added": 2, "removed": 0}
+    ]
+  },
+  "gitPreviewRequest": {"section": "unstaged", "path": "src/App.vue"},
+  "gitPreviewResponse": {"diff": "diff --git a/src/App.vue b/src/App.vue\n--- a/src/App.vue\n+++ b/src/App.vue\n@@ -1 +1,2 @@\n <template />\n+<style />\n"},
   "createSessionRequest": {"requestId": "9c58fcfa-f1b0-4231-8894-21f6cbac474f"},
   "createSessionResponse": {"id": "new-session", "projectId": "project", "title": "新会话", "updatedAt": "2026-12-11T15:00:00Z"},
   "takeoverResponse": {"state": "ready", "lease": "example-lease"},

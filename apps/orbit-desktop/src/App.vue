@@ -592,7 +592,14 @@ watch(
         <button class="icon term" title="打开本地终端" @click="shell()">
           <IconTerminal2 /><span>本地终端</span>
         </button>
-        <button class="icon" :class="{ active: panel }" title="切换右侧面板" @click="togglePanel">
+        <button
+          class="icon"
+          :class="{ active: panel }"
+          :title="panel ? '隐藏右侧面板' : '打开右侧面板（Git 更改、预览和终端）'"
+          :aria-expanded="!!panel"
+          aria-controls="panel"
+          @click="togglePanel"
+        >
           <IconLayoutSidebarRight />
         </button>
       </div>

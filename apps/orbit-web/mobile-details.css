@@ -1,0 +1,303 @@
+/* The film sets --progress on each square. A frame has no independent clock. */
+.dial-detail, .capture-detail {
+  --md-t: var(--progress, .55);
+  --md-open: clamp(0, (var(--md-t) - .09) / .16, 1);
+  --md-close: clamp(0, (var(--md-t) - .68) / .14, 1);
+  --md-visible: calc(1 - (1 - var(--md-open)) * (1 - var(--md-open)) - var(--md-close) * var(--md-close));
+  --md-pick: clamp(0, (var(--md-t) - .68) / .20, 1);
+  --md-insert: calc(var(--md-pick) * var(--md-pick) * (3 - 2 * var(--md-pick)));
+  --md-press: clamp(0, min((var(--md-t) - .64) / .04, (.74 - var(--md-t)) / .06), 1);
+  --md-tap: clamp(0, min((var(--md-t) - .02) / .06, (.17 - var(--md-t)) / .09), 1);
+  --md-surface: #101114;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  color: #f7f7fb;
+  background: var(--md-surface);
+  text-align: left;
+  font: 400 calc(100cqw * 16 / 390)/1.45 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  letter-spacing: normal;
+  -webkit-text-size-adjust: none;
+}
+.md-compose {
+  position: absolute;
+  inset: auto .6875em .8125em;
+  background: #1b1c21;
+  border: .065em solid #ffffff30;
+  border-radius: 1.375em;
+  box-shadow: 0 .4em 1.5em #0003;
+  padding: .12em;
+}
+.md-input { position: relative; display: flex; align-items: center; height: 2.75em; margin-inline: .78em }
+.md-empty { color: #9a9ca6 }
+.md-tools { display: flex; align-items: center }
+.md-tools span { display: grid; place-items: center; width: 2.75em; height: 2.75em }
+.md-tools b { margin-right: auto; margin-left: .27em; color: #bcbdc6; font-size: .94em; font-weight: 400 }
+.md-tools svg { width: 1.4em; height: 1.4em; stroke-width: 1.8 }
+.md-tools span:first-child svg { width: 1.68em; height: 1.68em }
+.md-tools span:nth-last-child(2) { color: #ff9e6b }
+.md-tools span:last-child svg {
+  width: 1.8em;
+  height: 1.8em;
+  padding: .2em;
+  color: color-mix(in srgb, #121216 calc(var(--md-insert) * 100%), #aeafb8);
+  background: color-mix(in srgb, #ff9924 calc(var(--md-insert) * 100%), #45464d);
+  border-radius: 50%;
+  stroke-width: 2.6;
+}
+.md-touch {
+  width: 2.48em;
+  height: 2.48em;
+  border: .085em solid #fffc;
+  border-radius: 50%;
+  position: absolute;
+  background: #fff3;
+  box-shadow: 0 0 0 .36em #ffffff1f, 0 .12em .6em #0005;
+  opacity: max(var(--md-tap), var(--md-press));
+  transform: translate(-50%, -50%) scale(calc(1.25 - max(var(--md-tap), var(--md-press)) * .42));
+}
+.md-handle {
+  position: absolute;
+  right: .25em;
+  top: 10em;
+  width: .22em;
+  height: 1.75em;
+  border-radius: 1em;
+  background: linear-gradient(#ffcc7342, #ff9924b0, #ffcc7342);
+  box-shadow: 0 0 .2em #ff99242e;
+  opacity: calc(1 - var(--md-visible));
+}
+
+/* The wheel starts on iPad and advances one notch on “轻轻一滑”. */
+.dial-detail {
+  --md-center: 9.875em;
+  --md-step: 3.05em;
+  --md-drag: clamp(0, (var(--md-t) - .64) / .12, 1);
+  --md-pos: calc(1 + var(--md-drag) * var(--md-drag) * (3 - 2 * var(--md-drag)));
+  --md-press: clamp(0, min((var(--md-t) - .79) / .04, (.88 - var(--md-t)) / .05), 1);
+  --md-close: clamp(0, (var(--md-t) - .83) / .08, 1);
+  --md-pick: var(--md-close);
+}
+.dial-detail .md-handle { top: calc(var(--md-center) - .875em) }
+.dial-detail .md-touch {
+  --md-swipe: clamp(0, min((var(--md-t) - .61) / .03, (.77 - var(--md-t)) / .03), 1);
+  top: calc(var(--md-center) + var(--md-step) * (2 - var(--md-pos)) * var(--md-open));
+  left: calc(100% - 1.1em - 7em * var(--md-open));
+  opacity: max(var(--md-tap), var(--md-press), var(--md-swipe) * .55);
+}
+.dial-detail .md-empty { opacity: calc(1 - var(--md-insert)) }
+.md-draft {
+  position: absolute;
+  inset-inline: 0;
+  opacity: var(--md-insert);
+  transform: translateY(calc(.4em * (1 - var(--md-insert))));
+}
+.md-draft i { display: inline-block; vertical-align: -.2em; height: 1.25em; width: .11em; background: #ff9924 }
+.md-wheel {
+  position: absolute;
+  top: calc(var(--md-center) - 6.75em);
+  right: 0;
+  width: 16.5em;
+  height: 13.5em;
+  opacity: var(--md-visible);
+  transform-origin: right center;
+  transform: translateX(calc(70% * (1 - var(--md-visible)))) scale(calc(.92 + .08 * var(--md-visible)));
+}
+.md-scale {
+  --md-angle: calc(270deg + var(--md-pos) * .19rad);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: radial-gradient(circle at calc(100% - 1.75em) 50%, #ff99241f, transparent 2.7em);
+  mask-image: linear-gradient(transparent, black 21% 79%, transparent);
+}
+.md-scale::before, .md-scale i, .md-scale b {
+  position: absolute;
+  content: "";
+  top: -3.75em;
+  right: -19.125em;
+  width: 21em;
+  height: 21em;
+  border-radius: 50%;
+  background: linear-gradient(#9195a333 27%, #9598a894 37%, #ffb846 50%, #9598a894 63%, #9195a333 73%);
+  mask-image: radial-gradient(closest-side, transparent calc(100% - .085em), #000 calc(100% - .03em));
+}
+.md-scale i, .md-scale b {
+  --md-space: .038rad;
+  --md-length: .44em;
+  --md-stroke: .004rad;
+  mask-image:
+    repeating-conic-gradient(from var(--md-angle), #000 0, transparent var(--md-stroke) calc(var(--md-space) - var(--md-stroke)), #000 var(--md-space)),
+    radial-gradient(closest-side, transparent calc(100% - var(--md-length)), #000 calc(100% - var(--md-length) + .08em));
+  mask-composite: intersect;
+}
+.md-scale b { --md-space: .19rad; --md-length: .875em; --md-stroke: .008rad }
+.md-needle {
+  position: absolute;
+  top: calc(50% - .06em);
+  right: .875em;
+  height: .12em;
+  width: 1.625em;
+  border-radius: .2em;
+  background: linear-gradient(90deg, #ffcc73, #ff9924);
+  box-shadow: 0 0 .36em #ff9924a6;
+}
+.md-needle::before {
+  content: "";
+  position: absolute;
+  top: -.165em;
+  left: -.36em;
+  border-block: .225em solid transparent;
+  border-left: .42em solid #ffcc73;
+}
+.md-prompt {
+  --md-d: calc(var(--index) - var(--md-pos));
+  --md-distance: max(var(--md-d), -1 * var(--md-d));
+  --md-focus: max(0, 1 - var(--md-distance));
+  position: absolute;
+  top: calc(50% + var(--md-step) * var(--md-d));
+  right: max(1em, 3.375em - 1.125em * var(--md-d) * var(--md-d));
+  opacity: clamp(0, 1.18 - .23 * var(--md-distance), 1);
+  transform-origin: right center;
+  transform: translateY(-50%) scale(calc(.91 + (.09 - var(--md-press) * .08) * var(--md-focus)));
+}
+.md-prompt span {
+  display: block;
+  white-space: nowrap;
+  padding: .47em 1em;
+  border-radius: 2em;
+  font-size: .96em;
+  font-weight: calc(400 + 200 * var(--md-focus));
+  color: rgb(255 255 255 / calc(.82 + .18 * var(--md-focus)));
+  background: linear-gradient(220deg, rgb(255 204 115 / calc(.13 * var(--md-focus))), transparent), #1d1e21;
+  box-shadow: inset 0 0 0 .065em #ffffff24, 0 0 .63em rgb(255 153 36 / calc(.23 * var(--md-focus)));
+}
+.md-prompt::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 2em;
+  border: .075em solid #ffb951ce;
+  box-shadow: inset 0 0 .52em #ff99241c;
+  opacity: var(--md-focus);
+}
+
+/* With photo access granted, RecentScreenshotButton shows the image beside the menu. */
+.capture-detail .md-touch {
+  --md-move: clamp(0, (var(--md-t) - .2) / .32, 1);
+  top: calc(100% - 2.4em - 6.16em * var(--md-move));
+  left: calc(2.25em + 18.3em * var(--md-move));
+}
+.capture-detail .md-input { opacity: calc(1 - var(--md-visible)) }
+.capture-detail .md-tools span:last-child svg { color: #121216; background: #ff9924 }
+.capture-detail .md-compose { padding-top: calc(.12em + 7.5em * var(--md-insert)) }
+.md-attachments {
+  position: absolute;
+  left: .6875em;
+  bottom: 3.4375em;
+  width: 16em;
+  padding: .5em 1em;
+  border-radius: 1.375em;
+  background: linear-gradient(125deg, #303137, #24252afc);
+  box-shadow: inset 0 0 0 .055em #ffffff24, 0 .35em 1.4em #0006;
+  opacity: var(--md-visible);
+  transform-origin: left bottom;
+  transform: scale(calc(.77 + .23 * var(--md-visible)));
+}
+.md-attachments > div { display: flex; align-items: center; height: 2.75em; gap: .9375em }
+.md-attachments svg {
+  width: 2.25em;
+  height: 2.25em;
+  padding: .44em;
+  border-radius: 50%;
+  background: #ffffff0e;
+}
+.md-recent {
+  --md-light: calc((1 - var(--md-insert)) * var(--md-open));
+  position: absolute;
+  right: calc(.6875em + 15.25em * var(--md-insert));
+  bottom: calc(3.4375em + 3.25em * var(--md-insert));
+  width: calc(6.25em + .625em * var(--md-insert));
+  height: calc(13.375em - 6.5em * var(--md-insert));
+  overflow: hidden;
+  border-radius: 1em;
+  opacity: var(--md-open);
+  transform: scale(calc(.91 + .09 * var(--md-open) - .06 * var(--md-press)));
+  box-shadow: 0 .26em .95em #0005, 0 0 1.8em rgb(105 160 255 / calc(.32 * var(--md-light)));
+}
+.md-recent::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: .08em solid rgb(184 213 255 / calc(.16 + var(--md-light) * .45));
+}
+.md-remove {
+  position: absolute;
+  top: .32em;
+  right: .32em;
+  width: 1.5em;
+  height: 1.5em;
+  padding: .28em;
+  stroke-width: 2.8;
+  background: #000a;
+  border-radius: 50%;
+  opacity: var(--md-insert);
+}
+.md-mini {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 100%;
+  aspect-ratio: 100 / 214;
+  text-align: center;
+  font-size: calc(.375em + .0375em * var(--md-insert));
+  background:
+    radial-gradient(ellipse 125% 45% at 50% 82%, #070b17 62%, #142b5a 78%, #669ffe 84%, #cef5ff 85%, #5896ff 86%, transparent 95%),
+    radial-gradient(ellipse at 52% 46%, #203f7b, transparent 58%), #060916;
+}
+.md-mini > div:first-child { display: flex; justify-content: space-between; padding: 2em 1.4em; font-weight: 650 }
+.md-mini strong { display: block; font-size: 1.52em; margin-top: 1.55em; letter-spacing: -.05em }
+.md-mini strong span { display: block; color: #a2c7ff }
+.md-mini i {
+  display: block;
+  height: 1.3em;
+  width: 4.4em;
+  margin: 1.25em auto 0;
+  background: #3985ff;
+  box-shadow: 5em 0 #bcd8ff3b;
+  transform: translateX(-2.5em);
+  border-radius: 2em;
+}
+.md-laptop {
+  position: relative;
+  width: 12em;
+  height: 7.8em;
+  margin: 3em auto;
+  border: .29em solid #0e111b;
+  border-radius: .62em;
+  box-shadow: 0 0 0 .12em #8998b0, 0 1.2em 3em #0006;
+  background:
+    linear-gradient(90deg, #161824 26%, transparent 26% 76%, #161824 76%),
+    linear-gradient(#383a4a 10%, #242632 10%);
+}
+.md-laptop::before {
+  content: "";
+  position: absolute;
+  inset: 25% 31% 27%;
+  background: repeating-linear-gradient(#84bfff 0 .18em, transparent .18em .66em);
+  box-shadow: -3.75em .4em 0 -.84em #444963, 3.75em .4em 0 -.84em #294440;
+}
+.md-laptop::after {
+  content: "";
+  position: absolute;
+  inset: 100% -12% auto;
+  height: .47em;
+  border-radius: 0 0 1em 1em;
+  background: #b4bed0;
+}
+.md-mini b { font-size: 1.16em }
+.md-panel { display: flex; align-items: center; gap: .8em; margin: .64em 1.3em; padding: .62em 1em; border-radius: .8em; background: #1a2132 }
+.md-panel svg { color: #9bbfff }

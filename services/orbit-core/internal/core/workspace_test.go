@@ -204,7 +204,8 @@ func TestPairOnceAndManageFromPhone(t *testing.T) {
 			access = map[string]string{host: mode[0]}
 		}
 		payload, err := json.Marshal(map[string]any{"root": root, "revision": n, "hosts": []map[string]string{{"id": host}},
-			"clients": []workspaceMember{{Name: "iPad", Key: member, Prompt: prompt, Access: access}}})
+			"ownerDeviceKind": "iphone",
+			"clients":         []workspaceMember{{Name: "iPad", Key: member, Prompt: prompt, Access: access, DeviceKind: "ipad"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,6 +280,22 @@ func TestPairOnceAndManageFromPhone(t *testing.T) {
 	}
 	if d, ok := s.p.device("ipad"); !ok || d.WorkspaceKey != member || d.ID != client.ID || d.Grant != "original" {
 		t.Fatal("pairing did not survive adoption and restart")
+	}
+	// Only the workspace owner and bound member should get a platform from the roster.
+	state := httptest.NewRecorder()
+	s.Admin().ServeHTTP(state, httptest.NewRequest(http.MethodGet, "http://"+admin+"/state", nil))
+	var page struct {
+		Devices []struct{ ID, DeviceKind string }
+	}
+	if state.Code != 200 || json.Unmarshal(state.Body.Bytes(), &page) != nil {
+		t.Fatal("cannot read admin device list")
+	}
+	kinds := map[string]string{}
+	for _, device := range page.Devices {
+		kinds[device.ID] = device.DeviceKind
+	}
+	if kind, ok := kinds[second.ID]; !ok || kind != "" || kinds[manager.ID] != "iphone" || kinds[client.ID] != "ipad" {
+		t.Fatal("admin device icons must match workspace bindings")
 	}
 	post("/v1/workspace", owner, map[string]any{"envelope": sign(2, false)}, 200)
 	if d, ok := s.p.device("ipad"); !ok || d.CanPrompt || d.Grant != "" {
