@@ -1,6 +1,7 @@
 package com.qmtdlt.orbit
 
 import androidx.compose.runtime.*
+import java.io.IOException
 import java.net.URI
 import java.security.SecureRandom
 import kotlinx.coroutines.*
@@ -523,7 +524,15 @@ class Workspace(private val store: DeviceStore) {
     private suspend fun claim(host: SpaceHost, state: SpaceIdentity): SpaceResponse {
         val router = HostRouter(store.app, store.scope)
         try {
-            val sessions = router.sessions(host.record(""))
+            val record = host.record("")
+            // No claim has been sent yet. A slow Tailscale connection may have
+            // exceeded the initial Wi-Fi discovery deadline after joining.
+            val sessions = try { router.sessions(record) } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (host.policy != ConnectionPolicy.automatic) throw e
+                router.reset()
+                router.sessions(record.copy(policy = ConnectionPolicy.tailscaleOnly))
+            }
             suspend fun post(body: JsonObject) = OrbitHTTP.fetch("workspace/claim", body, sessions.endpoint.url,
                 null, sessions.transfers, 10000, host.origin).data.decodeToString()
             val challenge = json.decodeFromString<Challenge>(post(fields("key" to localKey)))

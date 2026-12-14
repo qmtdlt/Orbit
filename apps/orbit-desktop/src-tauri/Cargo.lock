@@ -2741,6 +2741,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tempfile",
+ "tokio",
  "uuid",
  "windows 0.61.3",
  "windows-future 0.2.1",

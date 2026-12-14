@@ -67,6 +67,45 @@ func (b outbox) save() error {
 	}
 	return media.AtomicWrite(b.path, data)
 }
+
+// lockOutbox returns holding writeMu. Commits serialize by session ID even
+// across writer retirement and takeover. Never wait for disk with writeMu held.
+func (s *Server) lockOutbox(id string) {
+	s.writeMu.Lock()
+	for s.saving[id] != nil {
+		done := s.saving[id]
+		s.writeMu.Unlock()
+		<-done
+		s.writeMu.Lock()
+	}
+}
+
+// Called under lockOutbox, returns with writeMu reacquired. Only publish the
+// new immutable snapshot once the atomic write has succeeded. Revocation can
+// retire the writer during I/O, but a new grant has its own queue file.
+func (s *Server) saveOutbox(id string, v *writeSession, next outbox) error {
+	if s.saving == nil {
+		s.saving = make(map[string]chan struct{})
+	}
+	done := make(chan struct{})
+	s.saving[id] = done
+	s.writeMu.Unlock()
+	err := next.save()
+	s.writeMu.Lock()
+	delete(s.saving, id)
+	close(done)
+	if s.writers[id] != v {
+		return errWriterRetired
+	}
+	if err == nil {
+		v.box = next
+		v.boxRevision++
+	}
+	return err
+}
+
+var errWriterRetired = errors.New("writer retired during queue save")
+
 func (m queuedMessage) imageIDs() []string {
 	if m.Image != "" {
 		return []string{m.Image}
@@ -174,10 +213,15 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 	hash := m.hash()
 	if total > 0 {
 		// Avoid writing orphan attachments for duplicates or a full queue.
-		s.writeMu.Lock()
-		admit := s.owned(w, r, b.Lease) == v && v.canEnqueue(w, m.ID, hash)
+		s.lockOutbox(r.PathValue("sid"))
+		if s.owned(w, r, b.Lease) != v {
+			s.writeMu.Unlock()
+			return
+		}
+		status, reply := v.enqueueResult(m.ID, hash)
 		s.writeMu.Unlock()
-		if !admit {
+		if status != 0 {
+			send(w, status, reply)
 			return
 		}
 	}
@@ -194,51 +238,52 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 		}
 	}
 	// Other requests may have changed the lease or queue during disk I/O.
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.owned(w, r, b.Lease) != v || !v.canEnqueue(w, m.ID, hash) {
+	id := r.PathValue("sid")
+	s.lockOutbox(id)
+	if s.owned(w, r, b.Lease) != v {
+		s.writeMu.Unlock()
 		return
 	}
-	next := v.box
-	next.Items = append(next.Items, m)
-	if err := next.save(); err != nil {
-		problem(w, 507, "电脑无法保存待发送消息")
-		return
+	status, reply := v.enqueueResult(m.ID, hash)
+	if status == 0 {
+		next := v.box
+		next.Items = append(slices.Clip(next.Items), m)
+		switch s.saveOutbox(id, v, next) {
+		case nil:
+			v.wakeDispatch()
+			status, reply = 202, m
+		case errWriterRetired:
+			status, reply = 409, map[string]string{"error": "对话状态已变化，请重新核对消息"}
+		default:
+			status, reply = 507, map[string]string{"error": "电脑无法保存待发送消息"}
+		}
 	}
-	v.box = next
-	v.wakeDispatch()
-	send(w, 202, m)
+	s.writeMu.Unlock()
+	send(w, status, reply)
 }
 
-// Called under writeMu. A duplicate gets the original response.
-func (v *writeSession) canEnqueue(w http.ResponseWriter, id, hash string) bool {
+// A duplicate gets the original response. Encode it outside writeMu.
+func (v *writeSession) enqueueResult(id, hash string) (int, any) {
 	for _, done := range v.box.Receipts {
-		if done.ID != id {
-			continue
+		if done.ID == id {
+			if done.Hash != hash {
+				return 409, map[string]string{"error": "同一发送编号不能更改内容"}
+			}
+			return 200, map[string]string{"messageId": done.MessageID}
 		}
-		if done.Hash != hash {
-			problem(w, 409, "同一发送编号不能更改内容")
-			return false
-		}
-		send(w, 200, map[string]string{"messageId": done.MessageID})
-		return false
 	}
 	for _, q := range v.box.Items {
-		if q.ID != id {
-			continue
+		if q.ID == id {
+			if q.hash() != hash {
+				return 409, map[string]string{"error": "同一发送编号不能更改内容"}
+			}
+			return 202, q
 		}
-		if q.hash() != hash {
-			problem(w, 409, "同一发送编号不能更改内容")
-			return false
-		}
-		send(w, 202, q)
-		return false
 	}
 	if len(v.box.Items) >= 24 {
-		problem(w, 429, "待发送消息已满，请稍后再发")
-		return false
+		return 429, map[string]string{"error": "待发送消息已满，请稍后再发"}
 	}
-	return true
+	return 0, nil
 }
 
 func (s *Server) outboxFile(w http.ResponseWriter, r *http.Request) {
@@ -294,81 +339,83 @@ func (s *Server) editOutbox(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	id := r.PathValue("sid")
+	s.lockOutbox(id)
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
+		s.writeMu.Unlock()
 		return
 	}
+	status, message := s.updateOutbox(id, v, b.ID, b.Action)
+	s.writeMu.Unlock()
+	if status != 200 {
+		problem(w, status, message)
+		return
+	}
+	send(w, 200, true)
+}
+
+func (s *Server) updateOutbox(id string, v *writeSession, request, action string) (int, string) {
 	for i, m := range v.box.Items {
-		if m.ID != b.ID {
+		if m.ID != request {
 			continue
 		}
 		if v.delivering == m.ID {
-			if b.Action == "sendNow" {
-				send(w, 200, true)
-				return
+			if action == "sendNow" {
+				return 200, ""
 			}
-			problem(w, 409, "消息正在投递")
-			return
+			return 409, "消息正在投递"
 		}
 		next := v.box
 		next.Items = append([]queuedMessage(nil), next.Items...)
-		switch b.Action {
+		switch action {
 		case "remove":
 			next.Items = append(next.Items[:i], next.Items[i+1:]...)
 		case "retry":
 			next.Items[i].Failed = false
 			next.Items[i].SettingsFailed = false
 		case "sendNow":
-			if strings.HasPrefix(r.PathValue("sid"), "agy-") {
-				problem(w, 400, "Antigravity 会在当前回复结束后发送")
-				return
+			if strings.HasPrefix(id, "agy-") {
+				return 400, "Antigravity 会在当前回复结束后发送"
 			}
 			if m.waitsForIdle() {
-				problem(w, 409, "这条消息需要等当前回复结束后再执行")
-				return
+				return 409, "这条消息需要等当前回复结束后再执行"
 			}
 			if m.Failed {
-				problem(w, 409, "请重试投递未确认的消息")
-				return
+				return 409, "请重试投递未确认的消息"
 			}
 			if m.SendNow {
-				send(w, 200, true)
-				return
+				return 200, ""
 			}
 			// Keep Mode and the original submission hash intact across retries.
 			m.SendNow = true
 			copy(next.Items[1:i+1], next.Items[:i])
 			next.Items[0] = m
 		default:
-			problem(w, 400, "操作无效")
-			return
+			return 400, "操作无效"
 		}
-		if err := next.save(); err != nil {
-			problem(w, 507, "无法更新待发送消息")
-			return
+		if err := s.saveOutbox(id, v, next); err == errWriterRetired {
+			return 409, "对话状态已变化，请重新核对消息"
+		} else if err != nil {
+			return 507, "无法更新待发送消息"
 		}
-		v.box = next
-		if b.Action == "retry" || b.Action == "sendNow" {
+		if action == "retry" || action == "sendNow" {
 			v.wakeDispatch()
 		}
-		send(w, 200, true)
-		return
+		return 200, ""
 	}
-	if b.Action == "sendNow" {
+	if action == "sendNow" {
 		for _, done := range v.box.Receipts {
-			if done.ID == b.ID {
-				send(w, 200, true)
-				return
+			if done.ID == request {
+				return 200, ""
 			}
 		}
 	}
-	problem(w, 409, "消息状态已更新")
+	return 409, "消息状态已更新"
 }
 
 func (s *Server) dispatch(id string, v *writeSession) {
-	s.writeMu.Lock()
+	s.lockOutbox(id)
 	if s.writers[id] != v || v.operating || v.stopping || time.Now().After(v.until) {
 		s.writeMu.Unlock()
 		return
@@ -402,10 +449,18 @@ func (s *Server) dispatch(id string, v *writeSession) {
 	// ACP v1 has no durable prompt idempotency key. Leave a marker before
 	// sending, so a Core restart requires manual retry of an uncertain turn.
 	if strings.HasPrefix(id, "agy-") {
-		v.box.Items[index].Attempting = true
-		if err := v.box.save(); err != nil {
-			v.box.Items[index].Attempting = false
-			v.box.Items[index].Failed = true
+		next := v.box
+		next.Items = slices.Clone(next.Items)
+		next.Items[index].Attempting = true
+		if err := s.saveOutbox(id, v, next); err != nil {
+			if s.writers[id] == v {
+				v.box.Items[index].Failed = true
+				v.boxRevision++
+			}
+			s.writeMu.Unlock()
+			return
+		}
+		if time.Now().After(v.until) {
 			s.writeMu.Unlock()
 			return
 		}
@@ -422,13 +477,19 @@ func (s *Server) dispatch(id string, v *writeSession) {
 
 // Insertion may have succeeded before the pipe failed. Require an explicit
 // retry with the original key, even when Done wins the race with Prompt.
-func (v *writeSession) failDelivery(request string, settingsFailed bool) {
+func (s *Server) failDelivery(id string, v *writeSession, request string, settingsFailed bool) {
 	for i := range v.box.Items {
 		if v.box.Items[i].ID == request {
-			v.box.Items[i].Failed = true
-			v.box.Items[i].SettingsFailed = settingsFailed
-			v.box.Items[i].Attempting = false
-			_ = v.box.save()
+			next := v.box
+			next.Items = slices.Clone(next.Items)
+			next.Items[i].Failed = true
+			next.Items[i].SettingsFailed = settingsFailed
+			next.Items[i].Attempting = false
+			if s.saveOutbox(id, v, next) != nil && s.writers[id] == v {
+				// Even on a disk error do not automatically retry in this process.
+				v.box = next
+				v.boxRevision++
+			}
 			return
 		}
 	}
@@ -517,22 +578,25 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 			}
 		}
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(id)
 	defer s.writeMu.Unlock()
 	if cleaner, ok := v.client.(interface{ ClearInFlight() }); ok {
 		cleaner.ClearInFlight()
 	}
-	v.operating = false
-	v.delivering = ""
-	v.deliverySince = time.Time{}
-	v.lastSeen = time.Now()
+	defer func() {
+		v.operating = false
+		v.delivering = ""
+		v.deliverySince = time.Time{}
+		v.lastSeen = time.Now()
+	}()
 	if s.writers[id] != v {
 		return
 	}
 	if err != nil {
-		v.failDelivery(m.ID, settingsFailed)
+		s.failDelivery(id, v, m.ID, settingsFailed)
 		var protocol acp.ProtocolError
 		if errors.As(err, &protocol) {
+			v.operating = false // Prompt has already returned.
 			s.stopWriter(id, v)
 		}
 		return
@@ -545,15 +609,17 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		next := v.box
 		next.Items = append([]queuedMessage(nil), v.box.Items[:i]...)
 		next.Items = append(next.Items, v.box.Items[i+1:]...)
-		next.Receipts = append(next.Receipts, deliveryReceipt{m.ID, m.hash(), receipt})
+		next.Receipts = append(slices.Clip(next.Receipts), deliveryReceipt{m.ID, m.hash(), receipt})
 		if len(next.Receipts) > 128 {
 			next.Receipts = next.Receipts[len(next.Receipts)-128:]
 		}
-		if next.save() != nil {
-			v.box.Items[i].Failed = true
+		if s.saveOutbox(id, v, next) != nil {
+			if s.writers[id] == v {
+				v.box.Items[i].Failed = true
+				v.boxRevision++
+			}
 			return
 		}
-		v.box = next
 		v.lastKey, v.lastHash, v.receipt = m.ID, digest(m.Text), receipt
 		s.recordTitle(id, promptTitle(m))
 		if len(v.box.Items) > 0 {

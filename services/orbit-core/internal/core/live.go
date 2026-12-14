@@ -24,7 +24,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(r.PathValue("sid"))
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()
@@ -63,13 +63,9 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request) {
 // every wait, before returning any buffered text to the open connection.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Lease           string
-		After           uint64
-		Epoch           uint64
-		Offset          int
-		ActivityVersion uint64
-		ThoughtVersion  uint64
-		PlanVersion     uint64
+		Lease string
+		After uint64
+		acp.LiveVersions
 	}
 	if !body(w, r, &b) {
 		return
@@ -90,7 +86,15 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			problem(w, 501, "适配器未提供实时输出")
 			return
 		}
-		data, changed := client.Snapshot()
+		var data acp.Live
+		var changed <-chan struct{}
+		if delta, ok := client.(interface {
+			SnapshotSince(acp.LiveVersions) (acp.Live, <-chan struct{})
+		}); ok {
+			data, changed = delta.SnapshotSince(b.LiveVersions)
+		} else {
+			data, changed = client.Snapshot()
+		}
 		s.writeMu.Unlock()
 		if b.After == 0 || data.Version != b.After || !wait {
 			if b.ActivityVersion != 0 && b.ActivityVersion == data.ActivityVersion {
@@ -102,7 +106,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 			if b.PlanVersion != 0 && b.PlanVersion == data.PlanVersion {
 				data.Plan = nil
 			}
-			if b.Epoch != 0 && b.Epoch == data.Epoch && b.Offset >= 0 && b.Offset <= len(data.Text) && (b.Offset == len(data.Text) || utf8.RuneStart(data.Text[b.Offset])) {
+			if !data.Append && b.Epoch != 0 && b.Epoch == data.Epoch && b.Offset >= 0 && b.Offset <= len(data.Text) && (b.Offset == len(data.Text) || utf8.RuneStart(data.Text[b.Offset])) {
 				data.Append = true
 				data.Text = data.Text[b.Offset:]
 			}
@@ -125,7 +129,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(r.PathValue("sid"))
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()

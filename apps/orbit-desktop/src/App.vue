@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   IconLayoutSidebar,
   IconLayoutSidebarRight,
@@ -557,6 +557,21 @@ watch(
     for (const t of [...tabs.value]) if (revoked.includes(t.host)) closeChat(t.key)
   },
 )
+const toastEl = ref<HTMLElement>()
+watch(
+  notice,
+  async (value) => {
+    await nextTick()
+    const el = toastEl.value as (HTMLElement & { showPopover?: () => void }) | undefined
+    if (!el || !value) return
+    try {
+      el.showPopover?.()
+    } catch {
+      /* Ignore when popover is already open. */
+    }
+  },
+  { immediate: true },
+)
 </script>
 <template>
   <div id="workspace" :class="{ fold }">
@@ -570,7 +585,7 @@ watch(
             <IconFolder /><span class="cut">{{ folder(active.project) }}</span
             ><span class="sep">/</span>
           </button>
-          <h1 class="cut" data-tauri-drag-region>{{ active.session.title }}</h1>
+          <h1 class="cut">{{ active.session.title }}</h1>
           <button class="icon" title="对话操作" @click="actions(active)"><IconDots /></button>
         </template>
         <div class="grow" data-tauri-drag-region></div>
@@ -985,5 +1000,5 @@ watch(
       ><button class="primary" @click="question.answer(true)">{{ question.button }}</button>
     </div></Modal
   >
-  <div id="toast" v-if="notice" role="status">{{ notice }}</div>
+  <div id="toast" ref="toastEl" popover="manual" v-if="notice" role="status">{{ notice }}</div>
 </template>

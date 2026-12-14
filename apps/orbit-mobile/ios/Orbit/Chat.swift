@@ -45,6 +45,14 @@ struct Writer: Decodable {
     var deliveringMessageId: String?
     var serialDelivery: Bool?
     var receipts: [String: String]?
+    var outboxVersion: String?
+
+    mutating func reuseOutbox(from previous: Writer) {
+        guard let version = previous.outboxVersion, version == outboxVersion,
+              let lease = previous.lease, lease == self.lease else { return }
+        outbox = previous.outbox
+        receipts = previous.receipts
+    }
 
     func allowsSubmission(chatDelivery: Bool) -> Bool {
         state == "available" || (lease != nil && (state == "ready" || (chatDelivery && state == "busy")))
@@ -73,7 +81,7 @@ struct Writer: Decodable {
         return settings
     }
 }
-struct Batch: Decodable { let reset: Bool; let cursor: String; let changes: [Message]; let writer: Writer }
+struct Batch: Decodable { let reset: Bool; let cursor: String; let changes: [Message]; var writer: Writer }
 struct Option: Decodable, Identifiable {
     var id: String { configId }
     let configId, currentValue: String
@@ -194,7 +202,7 @@ struct Live: Decodable {
     var plan: [PlanStep]?
     var planVersion: UInt64?
 }
-private struct Pending: Codable, Sendable {
+struct PendingPrompt: Decodable, Sendable {
     let requestId, text: String
     var mode: String?
     var settings: [String: String]?
@@ -204,21 +212,57 @@ private struct Pending: Codable, Sendable {
     var pictures: [DraftImage] { images ?? image.map { [$0] } ?? [] }
 
     static func read(_ url: URL) async -> Self? {
-        await Task.detached(priority: .userInitiated) { () -> Pending? in
+        await Task.detached(priority: .userInitiated) { () -> PendingPrompt? in
             guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(Pending.self, from: data)
+            return try? JSONDecoder().decode(PendingPrompt.self, from: data)
         }.value
     }
 
-    func write(to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+    // Reuse the same Base64 strings for the protected file and the HTTP body.
+    // The on-disk names match DraftImage and DraftFile, including the legacy jpeg key.
+    struct Encoded: Encodable, Sendable {
+        struct Picture: Encodable, Sendable {
+            let jpeg, originalMIME: String
+            var block: [String: String] { ["type": "image", "mimeType": originalMIME, "data": jpeg] }
+        }
+
+        let requestId, text: String
+        let mode: String?
+        let settings: [String: String]?
+        let images: [Picture]
+        let files: [[String: String]]
+
+        func fields(lease: String, mode: String?) -> [String: Any] {
+            var fields: [String: Any] = ["lease": lease, "text": text, "requestId": requestId]
+            fields["mode"] = mode
+            fields["settings"] = settings
+            if images.count == 1 { fields["image"] = images[0].block }
+            if images.count > 1 { fields["images"] = images.map(\.block) }
+            if !files.isEmpty { fields["files"] = files }
+            return fields
+        }
     }
 
-    func save(to url: URL) async throws {
-        try await Task.detached(priority: .userInitiated) { try write(to: url) }.value
+    func prepare(savingTo url: URL?, forUpload: Bool = true) async throws -> (body: Encoded, imageIDs: [String]) {
+        try await Task.detached(priority: .userInitiated) {
+            let encoded = Encoded(requestId: requestId, text: text, mode: mode, settings: settings,
+                                  images: pictures.map { .init(jpeg: $0.data.base64EncodedString(), originalMIME: $0.mimeType) },
+                                  files: (files ?? []).map { ["name": $0.name, "data": $0.data.base64EncodedString()] })
+            if let url {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .withoutEscapingSlashes
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try encoder.encode(encoded).write(to: url, options: [.atomic, .completeFileProtection])
+            }
+            let ids = forUpload ? pictures.map { image in
+                SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
+            } : []
+            return (encoded, ids)
+        }.value
     }
 }
+
+private typealias Pending = PendingPrompt
 
 private struct OutgoingMessage {
     let requestID: String
@@ -462,6 +506,7 @@ private struct OutgoingMessage {
         // A late response from a dismissed view must not erase a newer send.
         if let current = core.pendingRequestIDs[sessionID], current != pending?.requestId { return }
         core.pendingRequestIDs[sessionID] = nil
+        core.unsavedPrompts[sessionID] = nil
         // A 202 only means Core queued the first prompt. Keep a draft until
         // the adapter actually publishes a user row, even across Core restarts.
         if accepted, history.isEmpty {
@@ -490,7 +535,13 @@ private struct OutgoingMessage {
             if let saved { await layouts.prepare(saved.messages) }
             guard !Task.isCancelled, core.isPaired else { return }
             restoredHistory = true
-            pending = savedPending ?? Vault.load(pendingKey)
+            if let unsaved = core.unsavedPrompts[sessionID] {
+                pending = unsaved
+                rejected = true
+                notice = Self.saveFailure
+            } else {
+                pending = savedPending ?? Vault.load(pendingKey)
+            }
             if let saved {
                 history = saved.messages
                 replyUpdates.send((true, saved.messages))
@@ -505,7 +556,19 @@ private struct OutgoingMessage {
             historyPass += 1
             let pass = historyPass
             do {
-                let batch: Batch = try await core.request(base + "updates", ["cursor": cursor])
+                // Only echo a version advertised by this writer. Use the
+                // original snapshot if a local queue edit races the response.
+                let previous = writer
+                var fields = ["cursor": cursor]
+                fields["outboxVersion"] = previous.outboxVersion
+                var batch: Batch
+                do {
+                    batch = try await core.request(base + "updates", fields)
+                } catch let failure as OrbitFailure where failure.status == 400 && previous.outboxVersion != nil {
+                    // A downgraded Core rejects unknown fields.
+                    batch = try await core.request(base + "updates", ["cursor": cursor])
+                }
+                batch.writer.reuseOutbox(from: previous)
                 if !batch.changes.isEmpty { await layouts.prepare(batch.changes) }
                 guard !Task.isCancelled, core.isPaired else { return }
                 // Older hosts do not return delivery IDs. Only match new history rows
@@ -1017,7 +1080,7 @@ private struct OutgoingMessage {
                 let backup = Pending(requestId: id, text: item.text, images: restored.images, files: restored.files)
                 edit = backup
                 queuedEditID = nil
-                try await backup.save(to: editFile)
+                _ = try await backup.prepare(savingTo: editFile, forUpload: false)
                 guard core.isPaired else {
                     discardEdit()
                     throw CancellationError()
@@ -1028,6 +1091,7 @@ private struct OutgoingMessage {
             let accepted: Bool = try await core.request(base + "outbox", ["lease": lease, "id": id, "action": operation.command])
             guard accepted else { throw OrbitFailure(message: "电脑未确认队列操作。") }
             writeGeneration += 1
+            writer.outboxVersion = nil
             switch operation {
             case .edit, .remove:
                 writer.outbox?.removeAll { $0.id == id }
@@ -1096,10 +1160,8 @@ private struct OutgoingMessage {
         let item = Pending(requestId: UUID().uuidString, text: text,
                            mode: core.chatDelivery || core.hostInfo.isEmpty ? mode.rawValue : nil,
                            settings: settings, images: images, files: files)
-        do {
-            try item.write(to: pendingFile)
-        } catch {
-            notice = "无法在设备上保存待发送消息，请检查可用空间。"
+        guard core.pendingRequestIDs[sessionID] == nil else {
+            notice = "上一条消息还在确认，请稍后重试。"
             return false
         }
         pending = item
@@ -1113,6 +1175,7 @@ private struct OutgoingMessage {
 
     func retry(_ id: String) {
         guard !action, core.isPaired, writer.allowsSubmission(chatDelivery: core.chatDelivery),
+              core.pendingRequestIDs[sessionID] == nil || core.pendingRequestIDs[sessionID] == id,
               let item = pending, item.requestId == id else { return }
         beginSending(item, original: nil)
     }
@@ -1131,8 +1194,40 @@ private struct OutgoingMessage {
         writeTask = Task { await deliver(item, original: original) }
     }
 
+    private static let saveFailure = "待发送消息尚未保存，请检查可用空间后重试。"
+
     private func deliver(_ item: Pending, original: String?) async {
         defer { sending = false }
+        // close() waits for this task before releasing the lease. No network
+        // request may start until a new (or previously unsaved) prompt is durable.
+        let needsSave = original != nil || core.unsavedPrompts[sessionID]?.requestId == item.requestId
+        let prepared: (body: Pending.Encoded, imageIDs: [String])
+        do {
+            prepared = try await item.prepare(savingTo: needsSave ? pendingFile : nil)
+        } catch {
+            guard core.isPaired, core.pendingRequestIDs[sessionID] == item.requestId else { return }
+            if !closed && draft.isEmpty && !hasAttachments && !loadingAttachment {
+                draft = original ?? item.text
+                images = item.pictures
+                files = item.files ?? []
+                core.pendingRequestIDs[sessionID] = nil
+                core.unsavedPrompts[sessionID] = nil
+                pending = nil
+            } else {
+                // Keep a separate retryable copy, including across a quick close/reopen.
+                core.unsavedPrompts[sessionID] = item
+                rejected = true
+            }
+            notice = Self.saveFailure
+            return
+        }
+        guard core.isPaired else {
+            // Unpairing may have removed the directory during background encoding.
+            if needsSave { try? FileManager.default.removeItem(at: pendingFile) }
+            return
+        }
+        guard core.pendingRequestIDs[sessionID] == item.requestId else { return }
+        core.unsavedPrompts[sessionID] = nil
         var submitted = false
         do {
             // A cold-start chat can acquire its lease before /host returns.
@@ -1140,26 +1235,15 @@ private struct OutgoingMessage {
             let lease = try await acquireWriter()
             guard writer.lease == lease, core.isPaired else { requestHistory(); return }
             let mode = core.chatDelivery ? item.mode : nil
-            var fields: [String: Any] = ["lease": lease]
             let showInTranscript = mode != "queue" || (writer.state == "ready" && live?.running != true)
             if showInTranscript {
                 if live?.running != true {
                     awaitingStart = item.requestId
                     turn = TurnStatus()
                 }
-                let imageIDs = item.pictures.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() }
-                showOutgoing(item.requestId, text: item.text, images: imageIDs, files: item.files?.map(\.name) ?? [])
+                showOutgoing(item.requestId, text: item.text, images: prepared.imageIDs, files: item.files?.map(\.name) ?? [])
             }
-            fields["text"] = item.text
-            fields["requestId"] = item.requestId
-            fields["mode"] = mode
-            fields["settings"] = item.settings
-            let blocks = item.pictures.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }
-            if blocks.count == 1 { fields["image"] = blocks[0] }
-            if blocks.count > 1 { fields["images"] = blocks }
-            if let files = item.files, !files.isEmpty {
-                fields["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
-            }
+            let fields = prepared.body.fields(lease: lease, mode: mode)
             struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
             submitted = true
             let ack: Receipt = try await core.request(base + "prompts", fields)
@@ -1171,6 +1255,7 @@ private struct OutgoingMessage {
                     queueCache.setObject(attachments, forKey: id as NSString, cost: attachments.byteCount)
                 }
                 if !(writer.outbox ?? []).contains(where: { $0.id == id }) {
+                    writer.outboxVersion = nil
                     writer.outbox = (writer.outbox ?? []) + [QueuedMessage(id: id, mode: "queue", text: item.text, image: ack.image, images: ack.images, files: ack.files, failed: false, settings: item.settings)]
                 }
             }
@@ -1372,7 +1457,7 @@ struct ChatView: View {
                             composing = false
                             transcriptGeneration += 1
                         }
-                    } label: { Image(systemName: "ellipsis").frame(minWidth: 32) }
+                    } label: { Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                     .hoverEffect(.highlight)
                     .popover(isPresented: optionsPopover(.toolbar)) {
                         optionsContent.frame(minWidth: 340, idealWidth: 360, minHeight: 340, idealHeight: 440)
@@ -1440,10 +1525,12 @@ struct ChatView: View {
         .sheet(isPresented: Binding(get: { showApprovalSettings && !pane.isSidebar }, set: { if !$0 { showApprovalSettings = false } })) {
             approvalSettingsContent
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: Binding(get: { optionsOrigin != nil && !pane.isSidebar }, set: { if !$0 { optionsOrigin = nil } })) {
             optionsContent
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -1458,7 +1545,11 @@ struct ChatView: View {
         NavigationStack {
             Form {
                 permissionSettings
-                if let notice = chat.notice { Text(notice).font(.footnote) }
+                if let notice = chat.notice {
+                    Section {
+                        Text(notice).font(.footnote).foregroundStyle(.red)
+                    }
+                }
             }
             .navigationTitle(projectID.hasPrefix("agy-") ? "Antigravity 操作批准" : "Codex 操作批准")
             .navigationBarTitleDisplayMode(.inline)
@@ -1470,24 +1561,41 @@ struct ChatView: View {
     private var optionsContent: some View {
         NavigationStack {
             Form {
-                ForEach(chat.composerOptions.filter { $0.id != "mode" }) { option in
-                    Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
-                        Task { await chat.selectSetting(option.id, value: value) }
-                    })) {
-                        ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
-                    }.disabled(!chat.canSelectSettings)
+                Section {
+                    ForEach(chat.composerOptions.filter { $0.id != "mode" }) { option in
+                        Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
+                            Task { await chat.selectSetting(option.id, value: value) }
+                        })) {
+                            ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
+                        }.disabled(!chat.canSelectSettings)
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
+                            Text("快速模式会增加用量。")
+                        }
+                        if let hint = chat.settingsHint {
+                            Text(hint)
+                        }
+                    }
                 }
-                if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
-                    Text("快速模式会增加用量。").font(.footnote).foregroundStyle(.secondary)
+                Section {
+                    NavigationLink("操作批准") {
+                        Form {
+                            permissionSettings
+                            if let notice = chat.notice {
+                                Section {
+                                    Text(notice).font(.footnote).foregroundStyle(.red)
+                                }
+                            }
+                        }.navigationTitle("操作批准")
+                    }
                 }
-                NavigationLink("操作批准") {
-                    Form {
-                        permissionSettings
-                        if let notice = chat.notice { Text(notice) }
-                    }.navigationTitle("操作批准")
+                if let notice = chat.notice {
+                    Section {
+                        Text(notice).font(.footnote).foregroundStyle(.red)
+                    }
                 }
-                if let hint = chat.settingsHint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
-                if let notice = chat.notice { Text(notice) }
             }
             .navigationTitle("会话设置").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { optionsOrigin = nil } }
@@ -1564,8 +1672,8 @@ struct ChatView: View {
                              stop: { finishDictation() }, send: { finishDictation(send: true) },
                              recognizeLocally: { finishDictation(onDevice: true) })
                 .padding(.vertical, 2)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 24))
-                .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         }
     }
 
@@ -1635,7 +1743,8 @@ struct ChatView: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     let queue = chat.visibleQueue
-                    if !queue.isEmpty { queueView(queue) }
+                    let showsPendingRow = chat.pending != nil && !chat.sending
+                    if !queue.isEmpty { queueView(queue, attachedToComposer: !showsPendingRow) }
                     if let pending = chat.pending, !chat.sending {
                         HStack {
                             Text(verbatim: pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text)
@@ -1658,11 +1767,12 @@ struct ChatView: View {
         }
     }
 
-    private func queueView(_ items: [QueuedMessage]) -> some View {
+    private func queueView(_ items: [QueuedMessage], attachedToComposer: Bool) -> some View {
         let compact = verticalSizeClass == .compact || composing
         return ChatQueueView(items: items, delivering: chat.writer.delivering, editing: chat.editingQueueID,
                       canGuide: chat.core.outboxSendNow && chat.writer.serialDelivery != true,
                       rowLimit: compact ? 1 : (chat.hasAttachments ? 2 : 4),
+                      attachedToComposer: attachedToComposer,
                       thumbnail: { item, id in
             ConversationImage(core: chat.core, path: chat.base + "images/" + id,
                               localData: chat.queuedPreview(item), compact: true)
@@ -1750,11 +1860,20 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if chat.live?.planMode == true {
                 Button(action: togglePlan) {
-                    Label("方案模式", systemImage: "list.bullet").font(.footnote.weight(.medium))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(chatAccent.opacity(0.12), in: Capsule())
+                    HStack(spacing: 5) {
+                        Image(systemName: "list.bullet")
+                        Text("方案模式")
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(chatAccent.opacity(0.12), in: Capsule())
+                    .frame(minHeight: 34)
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain).padding(.leading, 8).padding(.top, 4)
+                .buttonStyle(.plain).padding(.leading, 8).padding(.top, 2)
                 .accessibilityHint("关闭方案模式").disabled(!canChangePlan)
             }
             if chat.loadingAttachment {
@@ -1930,8 +2049,8 @@ struct ChatView: View {
             .disabled(dictation.phase != .idle || !chat.canSend)
             .hidden()
         }
-        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
-        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         .onChange(of: chat.hasAttachments) { _, hasAttachments in
             if hasAttachments { composing = true }
         }
@@ -2025,13 +2144,15 @@ private struct InlinePermissionCard: View {
                         }
                     }
                     .padding(8)
-                    .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     if detailIsLong {
                         Button(expanded ? "收起详情" : "展开完整内容") {
                             withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
                         }
                         .font(.caption.weight(.medium))
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                         .buttonStyle(.plain)
                         .foregroundStyle(accent)
                     }
@@ -2058,9 +2179,9 @@ private struct InlinePermissionCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(accent.opacity(0.35))
                 .allowsHitTesting(false)
         }
@@ -2078,7 +2199,7 @@ private struct InlinePermissionCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(OrbitProminentButtonStyle(tint: accent))
         } else if item.isReject {
@@ -2089,7 +2210,7 @@ private struct InlinePermissionCard: View {
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(.bordered)
         } else {
@@ -2100,7 +2221,7 @@ private struct InlinePermissionCard: View {
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(.bordered)
             .tint(accent)
@@ -2160,7 +2281,11 @@ private struct LatestMessageButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.down").frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+            Image(systemName: "arrow.down")
+                .frame(width: 44, height: 44)
+                .background(.regularMaterial, in: Circle())
+                .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                 .contentShape(Circle())
         }.hoverEffect(.lift).accessibilityLabel("回到最新消息").padding()
     }
@@ -2329,14 +2454,14 @@ private struct Transcript: View {
                             ForEach(Array((m.files ?? []).enumerated()), id: \.offset) { _, name in
                                 Label(name, systemImage: "paperclip").font(.subheadline)
                                     .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             if !m.text.isEmpty {
                                 Text(verbatim: m.text)
                                     .foregroundStyle(.primary)
                                     .padding(.horizontal, 15).padding(.vertical, 10)
-                                    .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 22))
-                                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22))
+                                    .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
                                     .contextMenu {
                                         Button("复制", systemImage: "doc.on.doc") {
                                             UIPasteboard.general.string = m.text
@@ -2455,16 +2580,16 @@ private struct ReplyActions: View {
     var body: some View {
         HStack(spacing: 0) {
             Button { UIPasteboard.general.string = message.text; copied = true } label: {
-                Image(systemName: copied ? "checkmark" : "square.on.square").frame(width: 34, height: 44)
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel("复制回复")
             Button { reader.toggle(id: message.id, text: message.text, core: core) } label: {
-                Image(systemName: reader.active == message.id ? "stop.fill" : "speaker.wave.2").frame(width: 34, height: 44)
+                Image(systemName: reader.active == message.id ? "stop.fill" : "speaker.wave.2").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel(reader.active == message.id ? "停止朗读" : "朗读回复")
                 .disabled(dictating)
             ShareLink(item: message.text) {
-                Image(systemName: "square.and.arrow.up").frame(width: 34, height: 44)
+                Image(systemName: "square.and.arrow.up").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel("分享回复")
             if let finished { Text(finished, style: .time).font(.caption).padding(.leading, 4) }

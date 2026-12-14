@@ -70,7 +70,7 @@ private fun deviceOS(value: String?) = when (value?.lowercase()) {
     var removing by remember { mutableStateOf<Connection?>(null) }
     LaunchedEffect(active, store.devices.map { it.id }.toSet()) { if (active) libraries.load(store.devices) }
     Column {
-        Row(Modifier.fillMaxWidth().height(58.dp).padding(start = 20.dp, end = 14.dp),
+        Row(Modifier.fillMaxWidth().height(HomeBarHeight).padding(start = 20.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!pane.sidebar) {
                 Image(painterResource(R.drawable.orbit_mark), null, Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)))

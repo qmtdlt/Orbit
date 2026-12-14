@@ -47,7 +47,13 @@ type agySession struct {
 	options        []acp.Option
 	modeViaSetMode bool
 	rewriteEpoch   uint64
-	cursors        map[string]agyCursor
+
+	// Only readers take batchMu. Hashing a snapshot must not hold up
+	// streamed events, Busy or the live feed.
+	batchMu       sync.Mutex
+	batchRevision uint64
+	batchKey      string
+	cursors       map[string]agyCursor
 }
 
 type agyMode struct {
@@ -333,10 +339,18 @@ func (w *agySession) appendMessage(role string, u agyUpdate) string {
 	return id
 }
 func (w *agySession) batch(cursor string) (Batch, error) {
+	w.batchMu.Lock()
+	defer w.batchMu.Unlock()
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.transcript.err != nil {
-		return Batch{}, w.transcript.err
+	if err := w.transcript.err; err != nil {
+		w.mu.Unlock()
+		return Batch{}, err
+	}
+	revision, epoch := w.transcript.revision, w.rewriteEpoch
+	reuse := w.batchKey != "" && revision == w.batchRevision
+	if reuse && cursor == w.batchKey {
+		w.mu.Unlock()
+		return Batch{Cursor: cursor, Changes: []Change{}}, nil
 	}
 	rows := make([]Change, len(w.transcript.messages))
 	copy(rows, w.transcript.messages)
@@ -345,12 +359,18 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 		rows[i].Files = append([]string(nil), rows[i].Files...)
 		rows[i].Append = false
 	}
-	bytes, err := json.Marshal(rows)
-	if err != nil {
-		return Batch{}, err
+	w.mu.Unlock()
+	if !reuse {
+		// Preserve the content-based cursor used by independent replays.
+		bytes, err := json.Marshal(rows)
+		if err != nil {
+			return Batch{}, err
+		}
+		w.batchKey = fmt.Sprintf("%x", sha256.Sum256(bytes))
+		w.batchRevision = revision
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256(bytes))
-	current := agyCursor{rewriteEpoch: w.rewriteEpoch, count: len(rows)}
+	key := w.batchKey
+	current := agyCursor{rewriteEpoch: epoch, count: len(rows)}
 	if len(rows) > 0 {
 		last := rows[len(rows)-1]
 		current.lastID = last.ID
@@ -372,7 +392,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 		clear(w.cursors)
 	}
 	w.cursors[key] = current
-	if cursor != "" && known && prev.rewriteEpoch == w.rewriteEpoch && len(rows) >= prev.count {
+	if cursor != "" && known && prev.rewriteEpoch == epoch && len(rows) >= prev.count {
 		monotonic := true
 		var delta []Change
 		if prev.count > 0 {
@@ -403,9 +423,13 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 	return Batch{Reset: true, Cursor: key, Changes: rows}, nil
 }
 func (w *agySession) Snapshot() (acp.Live, <-chan struct{}) {
+	return w.SnapshotSince(acp.LiveVersions{})
+}
+
+func (w *agySession) SnapshotSince(known acp.LiveVersions) (acp.Live, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	data, changed := w.live.Snapshot()
+	data, changed := w.live.SnapshotSince(known)
 	data.Options = w.options
 	data.Permissions = w.PendingPermissions()
 	return data, changed
@@ -548,8 +572,11 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 			t := &w.transcript
 			if !w.turnActivity && len(t.messages) == start+1 && t.messages[start].ID == id {
 				delete(t.positions, id)
+				delete(t.builders, start)
 				t.size -= len(t.messages[start].Text)
+				t.messages[start] = Change{}
 				t.messages = t.messages[:start]
+				t.revision++
 				w.lastRole, w.lastSourceID, w.sequence = previousRole, previousSourceID, previousSequence
 				w.rewriteEpoch++
 				w.pendingID = ""

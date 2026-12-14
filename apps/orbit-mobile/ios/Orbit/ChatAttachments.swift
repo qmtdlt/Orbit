@@ -37,12 +37,12 @@ struct DraftAttachmentsView: View {
                         .buttonStyle(.plain).accessibilityLabel("移除 \(file.name)")
                     }
                     .padding(.leading, 12).frame(maxWidth: 220, minHeight: 54)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             }
             .padding(.horizontal, 7)
         }
-        .frame(height: images.isEmpty ? 58 : side)
+        .frame(minHeight: images.isEmpty ? 58 : side)
         .scrollIndicators(.hidden)
         .padding(.top, 5)
     }
@@ -99,7 +99,7 @@ struct AttachmentMenuLabel: View {
     var body: some View {
         HStack(spacing: 15) {
             Image(systemName: icon)
-                .font(.system(size: 19, weight: .medium))
+                .font(.title3.weight(.medium))
                 .frame(width: 40, height: 40)
                 .background(.primary.opacity(0.055), in: Circle())
                 .accessibilityHidden(true)
@@ -141,7 +141,8 @@ struct ChatAttachmentPicker: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             if isOpen {
-                Color.clear.contentShape(Rectangle()).onTapGesture { isOpen = false }
+                Color.black.opacity(0.08).ignoresSafeArea()
+                    .contentShape(Rectangle()).onTapGesture { isOpen = false }
                     .accessibilityHidden(true)
                 menu
             }
@@ -205,8 +206,8 @@ struct ChatAttachmentPicker: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .frame(width: menuWidth)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 30).strokeBorder(.primary.opacity(0.14), lineWidth: 0.6) }
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.primary.opacity(0.14), lineWidth: 0.6) }
             .shadow(color: .black.opacity(0.15), radius: 15, y: 5)
 
             RecentScreenshotButton(select: addScreenshot) { message in

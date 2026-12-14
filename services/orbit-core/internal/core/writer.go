@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 type writeSession struct {
 	box                        outbox
+	boxRevision                uint64
 	delivering                 string
 	deliverySince              time.Time
 	owner, lease               string
@@ -34,6 +36,7 @@ type writerStatus struct {
 	Permissions         []acp.Permission      `json:"permissions,omitempty"`
 	Suggestion          *acp.PromptSuggestion `json:"suggestion,omitempty"`
 	SerialDelivery      bool                  `json:"serialDelivery,omitempty"`
+	OutboxVersion       string                `json:"outboxVersion,omitempty"`
 	Outbox              []queuedMessage       `json:"outbox,omitempty"`
 	Receipts            map[string]string     `json:"receipts"`
 	Delivering          string                `json:"delivering,omitempty"`
@@ -85,7 +88,11 @@ func (s *Server) stopWriter(id string, v *writeSession) {
 	}
 }
 func (s *Server) writerState(id string, d Device) writerStatus {
-	s.writeMu.Lock()
+	return s.writerStateSince(id, d, "")
+}
+
+func (s *Server) writerStateSince(id string, d Device, known string) writerStatus {
+	s.lockOutbox(id)
 	defer s.writeMu.Unlock()
 	if !d.CanPrompt {
 		return writerStatus{State: "readOnly"}
@@ -105,9 +112,16 @@ func (s *Server) writerState(id string, d Device) writerStatus {
 	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
 		state = "busy"
 	}
-	receipts := make(map[string]string, len(v.box.Receipts))
-	for _, receipt := range v.box.Receipts {
-		receipts[receipt.ID] = receipt.MessageID
+	// A new lease always needs a full snapshot, even if its revision resets.
+	version := v.lease + "." + strconv.FormatUint(v.boxRevision, 10)
+	var items []queuedMessage
+	var receipts map[string]string
+	if known != version {
+		items = append([]queuedMessage(nil), v.box.Items...)
+		receipts = make(map[string]string, len(v.box.Receipts))
+		for _, receipt := range v.box.Receipts {
+			receipts[receipt.ID] = receipt.MessageID
+		}
 	}
 	var deliveringID string
 	if source, ok := v.client.(interface{ InFlightMessageID() string }); ok && v.delivering != "" {
@@ -121,7 +135,7 @@ func (s *Server) writerState(id string, d Device) writerStatus {
 	if source, ok := v.client.(permissionWriter); ok {
 		requests = source.PendingPermissions()
 	}
-	return writerStatus{Permissions: requests, Suggestion: suggestion, SerialDelivery: strings.HasPrefix(id, "agy-"), DeliveringMessageID: deliveringID, State: state, Lease: v.lease, Outbox: append([]queuedMessage(nil), v.box.Items...), Delivering: v.delivering, Receipts: receipts}
+	return writerStatus{Permissions: requests, Suggestion: suggestion, SerialDelivery: strings.HasPrefix(id, "agy-"), DeliveringMessageID: deliveringID, State: state, Lease: v.lease, OutboxVersion: version, Outbox: items, Delivering: v.delivering, Receipts: receipts}
 }
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (Device, bool) {
 	cookie, err := r.Cookie(cookieName)
@@ -144,7 +158,7 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("sid")
-	s.writeMu.Lock()
+	s.lockOutbox(id)
 	d, ok := s.authorized(w, r)
 	if !ok {
 		s.writeMu.Unlock()
@@ -279,9 +293,9 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 		case <-v.stop:
 			return
 		case <-v.client.Done():
-			s.writeMu.Lock()
+			s.lockOutbox(id)
 			if s.writers[id] == v && v.delivering != "" {
-				v.failDelivery(v.delivering, false)
+				s.failDelivery(id, v, v.delivering, false)
 			}
 			s.stopWriter(id, v)
 			s.writeMu.Unlock()
@@ -291,13 +305,13 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 		case <-dispatchTick.C:
 			s.dispatch(id, v)
 		case now := <-ticker.C:
-			s.writeMu.Lock()
+			s.lockOutbox(id)
 			if s.writers[id] != v {
 				s.writeMu.Unlock()
 				return
 			}
 			if v.deliveryExpired(now) {
-				v.failDelivery(v.delivering, false)
+				s.failDelivery(id, v, v.delivering, false)
 				s.stopWriter(id, v)
 			} else if now.After(v.until) || (now.Sub(v.lastSeen) > writerIdle && v.canRelease(true)) {
 				s.stopWriter(id, v)
@@ -330,7 +344,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(r.PathValue("sid"))
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()
@@ -394,7 +408,7 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "发送附件需要指定发送方式")
 		return
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(r.PathValue("sid"))
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()

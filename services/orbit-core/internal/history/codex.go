@@ -35,6 +35,9 @@ type Catalog struct {
 	Projects          []Project
 	Sessions          map[string]Session
 	UnavailableAgents []string
+	// Published together so display fallbacks can check the project set
+	// without waiting for a slow reader holding the catalog gate.
+	source catalogSource
 }
 type Message struct {
 	Role   string   `json:"role"`
@@ -45,7 +48,7 @@ type Message struct {
 
 type Reader struct {
 	Projects        *ProjectStore
-	projectRevision uint64
+	display         displayRefresh
 	antigravity     bool
 	Media           media.Store
 	Command         []string
@@ -259,7 +262,8 @@ func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalo
 	}
 	saved, revision := r.Projects.snapshot()
 	now := time.Now()
-	if cat := r.catalog.Load(); cat != nil && revision == r.projectRevision && now.Before(r.expires) {
+	source := catalogSource{r.Projects, revision}
+	if cat := r.catalog.Load(); cat != nil && cat.source == source && now.Before(r.expires) {
 		_, listed := cat.Sessions[missingID]
 		if missingID == "" || listed || now.Before(r.nextMissRefresh) {
 			return cat, nil
@@ -273,7 +277,7 @@ func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalo
 	if err != nil {
 		return nil, err
 	}
-	r.projectRevision = revision
+	catalog.source = source
 	r.catalog.Store(catalog)
 	r.expires = time.Now().Add(30 * time.Second)
 	if missingID != "" {
@@ -364,6 +368,8 @@ type transcript struct {
 	media     media.Store
 	messages  []Change
 	positions map[string]int
+	builders  map[int]*strings.Builder
+	revision  uint64
 	size      int
 	err       error
 }
@@ -511,6 +517,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		msg.Append = false
 		t.size -= len(msg.Text)
 		msg.Text = ""
+		delete(t.builders, i)
 		msg.Images = nil
 		msg.Files = nil
 	}
@@ -519,7 +526,25 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		t.err = ErrHistoryLimit
 		return
 	}
-	msg.Text += b.String()
+	t.revision++
+	if msg.Text == "" {
+		msg.Text = b.String()
+	} else if b.Len() != 0 {
+		// Only fragmented replies need a persistent builder. String() gives
+		// each published batch an immutable prefix, even as more chunks arrive.
+		if t.builders == nil {
+			t.builders = make(map[int]*strings.Builder)
+		}
+		buf := t.builders[i]
+		if buf == nil {
+			buf = new(strings.Builder)
+			buf.Grow(len(msg.Text) + b.Len())
+			buf.WriteString(msg.Text)
+			t.builders[i] = buf
+		}
+		buf.WriteString(b.String())
+		msg.Text = buf.String()
+	}
 	msg.Files = append(msg.Files, files...)
 	for _, id := range images {
 		if role == "user" || !slices.Contains(msg.Images, id) {

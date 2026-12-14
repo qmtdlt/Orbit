@@ -364,9 +364,27 @@ async function redeem(c: Credit) {
 progress {
   display: block;
   width: 100%;
-  height: 8px;
-  accent-color: var(--accent);
+  height: 7px;
   margin: 8px 0;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--divider);
+  accent-color: var(--accent);
+}
+progress::-webkit-progress-bar {
+  background: var(--divider);
+  border-radius: 999px;
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 999px;
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 999px;
 }
 .cost-summary {
   margin-top: 16px;

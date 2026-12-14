@@ -397,7 +397,12 @@ private struct HostUsageView<HostPicker: View>: View {
                 }
             }
 
-            if report == nil && current?.notice == nil { ProgressView("正在读取用量…") }
+            if report == nil && current?.notice == nil {
+                ProgressView("正在读取用量…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .listRowBackground(Color.clear)
+            }
             if let notice = current?.notice {
                 Section {
                     Text(notice)
@@ -430,9 +435,13 @@ private struct HostUsageView<HostPicker: View>: View {
                     }
                 }
                 if windows.isEmpty && report.credits == nil && report.resets == nil {
-                    Text("该账户暂未提供额度明细。")
+                    Section {
+                        Text("该账户暂未提供额度明细。").foregroundStyle(.secondary)
+                    }
                 }
-                Text("更新于 \(date(report.updatedAt))").font(.footnote).foregroundStyle(.secondary)
+                Section {} footer: {
+                    Text("更新于 \(date(report.updatedAt))")
+                }
             }
         }
         .listSectionSpacing(18)
@@ -593,7 +602,7 @@ private struct QuotaRow: View {
                             let countdown = "\(timeLeft(remaining))后重置"
                             if let duration = window.duration {
                                 let elapsed = max(0, 1 - remaining / duration)
-                                meter("已过 \(Int(elapsed * 100))%", countdown, fraction: elapsed, color: .teal)
+                                meter("已过 \(Int(elapsed * 100))%", countdown, fraction: elapsed, color: .secondary.opacity(0.6), height: 4)
                             } else {
                                 Text(countdown).font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -614,8 +623,9 @@ private struct QuotaRow: View {
         if let percent = window.remainingPercent {
             let remaining = min(1, max(0, percent / 100))
             let format = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0...1))
+            let barColor: Color = remaining <= 0.05 ? .red : (remaining <= 0.2 ? .orange : .blue)
             meter("已用 \((1 - remaining).formatted(format))", "剩余 \(remaining.formatted(format))",
-                  fraction: 1 - remaining, color: remaining == 0 ? .orange : .blue)
+                  fraction: 1 - remaining, color: barColor)
         }
         if let amount = window.remainingAmount {
             Text("剩余 \(amount.formatted())").font(.subheadline).foregroundStyle(.secondary)
@@ -624,7 +634,7 @@ private struct QuotaRow: View {
         }
     }
 
-    private func meter(_ leading: String, _ trailing: String, fraction: Double, color: Color) -> some View {
+    private func meter(_ leading: String, _ trailing: String, fraction: Double, color: Color, height: CGFloat = 7) -> some View {
         VStack(spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(leading).fontWeight(.medium)
@@ -641,7 +651,7 @@ private struct QuotaRow: View {
                     }
                     .clipShape(Capsule())
             }
-            .frame(height: 7)
+            .frame(height: height)
             .accessibilityHidden(true)
         }
     }

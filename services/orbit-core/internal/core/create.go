@@ -116,7 +116,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	timer.Stop()
-	s.writeMu.Lock()
+	s.lockOutbox(id)
 	fresh, allowed := s.authorized(w, r)
 	if err != nil || !allowed || ctx.Err() != nil || fresh.ID != d.ID || fresh.Grant != d.Grant {
 		delete(s.creates, key)

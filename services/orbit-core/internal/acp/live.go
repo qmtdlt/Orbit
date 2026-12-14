@@ -241,8 +241,21 @@ func (w *Writer) PluginContext() (string, []Command) {
 	return w.cwd, w.live.skills
 }
 
+// LiveVersions is scoped to a single lease. Zero means a full snapshot.
+type LiveVersions struct {
+	Epoch           uint64
+	Offset          int
+	ActivityVersion uint64
+	ThoughtVersion  uint64
+	PlanVersion     uint64
+}
+
 func (w *Writer) Snapshot() (Live, <-chan struct{}) {
-	data, changed := w.live.snapshot()
+	return w.SnapshotSince(LiveVersions{})
+}
+
+func (w *Writer) SnapshotSince(known LiveVersions) (Live, <-chan struct{}) {
+	data, changed := w.live.snapshotSince(known)
 	if w.client != nil {
 		data.Permissions = w.PendingPermissions()
 	}
@@ -250,7 +263,7 @@ func (w *Writer) Snapshot() (Live, <-chan struct{}) {
 	return data, changed
 }
 
-func (l *liveFeed) snapshot() (Live, <-chan struct{}) {
+func (l *liveFeed) snapshotSince(known LiveVersions) (Live, <-chan struct{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var activeTurn uint64
@@ -261,25 +274,47 @@ func (l *liveFeed) snapshot() (Live, <-chan struct{}) {
 		// The next user message can precede the running notification.
 		turn = TurnStatus{}
 	}
-	activity := slices.Clone(l.activity)
+	// Copy only changed data while holding the feed lock. No buffer aliases
+	// may escape: updates and the next turn reuse the same storage.
+	var activity []Activity
 	latest := l.latestActivityID
-	if l.phase == "idle" {
-		// A cancelled tool may have no terminal update. Do not invent a result.
-		activity = slices.DeleteFunc(activity, func(step Activity) bool {
-			return step.Status == "in_progress" || step.Status == "pending" || step.Status == "paused"
-		})
-		if !slices.ContainsFunc(activity, func(step Activity) bool { return step.ID == latest }) {
-			latest = ""
+	if known.ActivityVersion == 0 || known.ActivityVersion != l.activityVersion {
+		activity = slices.Clone(l.activity)
+		if l.phase == "idle" {
+			activity = slices.DeleteFunc(activity, unfinishedTool)
 		}
+	}
+	if l.phase == "idle" && latest != "" && !slices.ContainsFunc(l.activity, func(step Activity) bool {
+		return step.ID == latest && !unfinishedTool(step)
+	}) {
+		latest = ""
+	}
+	var thought string
+	if known.ThoughtVersion == 0 || known.ThoughtVersion != l.thoughtVersion {
+		thought = l.thought.String()
+	}
+	var plan []PlanStep
+	if known.PlanVersion == 0 || known.PlanVersion != l.planVersion {
+		plan = slices.Clone(l.plan)
+	}
+	reply := l.reply.Bytes()
+	delta := known.Epoch != 0 && known.Epoch == l.epoch && known.Offset >= 0 && known.Offset <= len(reply) &&
+		(known.Offset == len(reply) || utf8.RuneStart(reply[known.Offset]))
+	if delta {
+		reply = reply[known.Offset:]
 	}
 	return Live{
 		TurnStatus: turn, ActiveTurn: activeTurn, Epoch: l.epoch, Version: l.version,
-		Phase: l.phase, PromptMessageID: l.promptMessageID, ID: l.id, Text: l.reply.String(), Options: l.options,
+		Phase: l.phase, PromptMessageID: l.promptMessageID, ID: l.id, Text: string(reply), Append: delta, Options: l.options,
 		Activity: activity, ActivityVersion: l.activityVersion, LatestActivityID: latest,
-		Thought: l.thought.String(), ThoughtVersion: l.thoughtVersion,
-		Plan: slices.Clone(l.plan), PlanVersion: l.planVersion,
+		Thought: thought, ThoughtVersion: l.thoughtVersion,
+		Plan: plan, PlanVersion: l.planVersion,
 		PlanMode: l.planMode, CanSetGoal: l.canSetGoal,
 	}, l.changed
+}
+
+func unfinishedTool(step Activity) bool {
+	return step.Status == "in_progress" || step.Status == "pending" || step.Status == "paused"
 }
 
 // Called before the listener starts. A resume can replay many historic
@@ -551,7 +586,10 @@ func (l *V1Feed) Finish(outcome string) Completion {
 
 func (l *V1Feed) Tool(id, title, status, kind string)              { l.updateTool(id, title, status, kind, true) }
 func (l *V1Feed) Content(kind, id string, content json.RawMessage) { l.event(kind, "", id, content) }
-func (l *V1Feed) Snapshot() (Live, <-chan struct{})                { return l.snapshot() }
+func (l *V1Feed) Snapshot() (Live, <-chan struct{})                { return l.snapshotSince(LiveVersions{}) }
+func (l *V1Feed) SnapshotSince(known LiveVersions) (Live, <-chan struct{}) {
+	return l.snapshotSince(known)
+}
 
 func (l *V1Feed) Thought(kind string, content json.RawMessage) {
 	var blocks []struct{ Type, Text string }

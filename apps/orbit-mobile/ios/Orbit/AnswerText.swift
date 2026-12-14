@@ -24,17 +24,27 @@ struct AnswerText: View {
                 case .code(let language, let value):
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            Text(language.isEmpty ? "代码" : language).font(.caption.monospaced())
+                            Text(language.isEmpty ? "代码" : language)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
                             Spacer()
                             Button {
                                 UIPasteboard.general.string = value
                                 copied = index
                             } label: {
-                                Image(systemName: copied == index ? "checkmark" : "doc.on.doc").frame(width: 44, height: 44)
-                            }.accessibilityLabel("复制代码")
+                                Image(systemName: copied == index ? "checkmark" : "doc.on.doc")
+                                    .font(.subheadline)
+                                    .foregroundStyle(copied == index ? .primary : .secondary)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("复制代码")
                         }
                         ScrollView(.horizontal) { Text(verbatim: value).font(.callout.monospaced()).textSelection(.enabled).padding(.bottom, 10) }
-                    }.padding(.horizontal, 12).background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .padding(.horizontal, 12)
+                    .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.06), lineWidth: 0.5).allowsHitTesting(false) }
                 case .prose(let pieces):
                     ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
                         switch piece {
@@ -50,6 +60,9 @@ struct AnswerText: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: source) { await rendered.update(source) }
+        .task(id: copied) {
+            if copied != nil { try? await Task.sleep(for: .seconds(2)); copied = nil }
+        }
     }
 }
 

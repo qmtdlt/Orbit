@@ -232,7 +232,15 @@ function choose(e: Event) {
   attach(Array.from(el.files || []))
   el.value = ''
 }
+const dragDepth = ref(0)
+function dragEnter() {
+  dragDepth.value++
+}
+function dragLeave() {
+  dragDepth.value = Math.max(0, dragDepth.value - 1)
+}
 function drop(e: DragEvent) {
+  dragDepth.value = 0
   attach(Array.from(e.dataTransfer?.files || []))
 }
 function paste(e: ClipboardEvent) {
@@ -389,7 +397,14 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <section v-show="visible" class="thread" @dragover.prevent @drop.prevent="drop">
+  <section
+    v-show="visible"
+    class="thread"
+    @dragenter.prevent="dragEnter"
+    @dragleave="dragLeave"
+    @dragover.prevent
+    @drop.prevent="drop"
+  >
     <div class="history" ref="history" @scroll="remember">
       <div class="messages" :class="{ welcome: !messages.length }">
         <div v-if="!messages.length" class="new-chat">
@@ -519,7 +534,7 @@ onBeforeUnmount(() => {
         @edit="queueEdit"
         @remove="queueRemove"
       />
-      <div class="composer">
+      <div class="composer" :class="{ drag: dragDepth > 0 }">
         <div v-if="showAlternate || live?.planMode || Object.keys(nextSettings).length" class="row hints">
           <small v-if="live?.planMode">计划模式</small>
           <small v-if="Object.keys(nextSettings).length">新设置对下一轮生效</small>

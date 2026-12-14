@@ -19,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::State;
+use tokio::{sync::OnceCell, task::JoinSet};
 use uuid::Uuid;
 use x509_parser::parse_x509_certificate;
 
@@ -27,7 +28,7 @@ const LOCAL: &str = "http://127.0.0.1:47821";
 const VAULT_ERROR: &str = "无法读写系统凭据，请检查钥匙串或凭据管理器";
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Credential {
     origin: String,
     ticket: String,
@@ -72,13 +73,16 @@ fn entry(id: &str) -> Result<keyring::Entry> {
     keyring::Entry::new("com.qmtdlt.orbit.desktop", id).map_err(|_| VAULT_ERROR.into())
 }
 
+// Replacing the cell invalidates both an in-flight discovery and its cached result.
+type RouteCell = Arc<OnceCell<(Instant, Result<Arc<Route>>)>>;
+
 #[derive(Default)]
 pub struct Bridge {
     pending: Mutex<HashMap<String, (Instant, Credential)>>,
     credentials: Mutex<HashMap<String, Credential>>,
-    routes: Mutex<HashMap<String, (Policy, Instant, Route)>>,
+    routes: Mutex<HashMap<String, HashMap<Policy, RouteCell>>>,
 }
-#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Policy {
     Automatic,
@@ -291,6 +295,34 @@ impl ServerCertVerifier for LanPin {
         vec![SignatureScheme::ECDSA_NISTP256_SHA256]
     }
 }
+async fn probe_lan(lan: &Client, targets: Vec<(Ipv4Addr, u16)>) -> Option<(Ipv4Addr, u16)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = targets.into_iter().filter(|t| seen.insert(*t)).take(12);
+    let mut probes = JoinSet::new();
+    loop {
+        while probes.len() < 4 {
+            let Some((addr, port)) = candidates.next() else {
+                break;
+            };
+            // Only probe readiness without credentials. Dropping the set cancels
+            // outstanding probes, and the caller submits the actual request once.
+            let client = lan.clone();
+            probes.spawn(async move {
+                client
+                    .get(format!("https://{addr}:{port}/orbit/ready"))
+                    .timeout(Duration::from_millis(850))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status() == 204)
+                    .then_some((addr, port))
+            });
+        }
+        if let Ok(Some(endpoint)) = probes.join_next().await? {
+            return Some(endpoint);
+        }
+    }
+}
+
 async fn choose(secret: &Credential, policy: Policy) -> Result<Route> {
     let mut route = Route {
         client: client().build().map_err(network)?,
@@ -323,25 +355,18 @@ async fn choose(secret: &Credential, policy: Policy) -> Result<Route> {
         targets.extend(secret.manual.map(|ip| (ip, secret.port)));
         targets.extend(discover(&secret.pin));
         targets.extend(secret.addresses.iter().map(|ip| (*ip, secret.port)));
-        let mut seen = std::collections::HashSet::new();
-        for (addr, port) in targets.into_iter().filter(|t| seen.insert(*t)).take(12) {
-            let base = format!("https://{addr}:{port}");
-            // Probe without credentials. Never replay an actual POST on another route.
-            if lan
-                .get(format!("{base}/orbit/ready"))
-                .timeout(Duration::from_millis(850))
-                .send()
-                .await
-                .is_ok_and(|r| r.status() == 204)
-            {
-                return Ok(Route {
-                    client: lan,
-                    base,
-                    label: "局域网",
-                    host: addr.to_string(),
-                    alias: route.alias,
-                });
-            }
+        // Twelve candidates fit into three 850ms waves. Bound the whole search
+        // even if connection setup is slow or tasks are delayed.
+        if let Ok(Some((addr, port))) =
+            tokio::time::timeout(Duration::from_millis(2700), probe_lan(&lan, targets)).await
+        {
+            return Ok(Route {
+                client: lan,
+                base: format!("https://{addr}:{port}"),
+                label: "局域网",
+                host: addr.to_string(),
+                alias: route.alias,
+            });
         }
     }
     if policy == Policy::LanOnly {
@@ -360,18 +385,45 @@ impl Bridge {
         cache.insert(id.into(), c.clone());
         Ok(c)
     }
-    async fn route(&self, id: &str, c: &Credential, policy: Policy) -> Result<Route> {
-        if let Some((mode, at, r)) = self.routes.lock().unwrap().get(id) {
-            if *mode == policy && at.elapsed().as_secs() < 20 {
-                return Ok(r.clone());
+    async fn route(&self, id: &str, c: &Credential, policy: Policy) -> Result<Arc<Route>> {
+        let cell = {
+            // Credential edits and forget() take these locks in the same order.
+            let credentials = self.credentials.lock().unwrap();
+            if credentials.get(id) != Some(c) {
+                return Err("电脑配置已改变，请重试".into());
+            }
+            let mut cache = self.routes.lock().unwrap();
+            let routes = cache.entry(id.to_owned()).or_default();
+            let slot = routes.entry(policy).or_default();
+            if slot.get().is_some_and(|(at, result)| {
+                result.is_err() || at.elapsed() >= Duration::from_secs(20)
+            }) {
+                *slot = RouteCell::default();
+            }
+            slot.clone()
+        };
+        let (_, result) = cell
+            .get_or_init(|| async {
+                let result = choose(c, policy).await.map(Arc::new);
+                (Instant::now(), result)
+            })
+            .await;
+        // A slow probe must not use an old pin or submit a request after removal.
+        if self.credentials.lock().unwrap().get(id) != Some(c) {
+            return Err("电脑配置已改变，请重试".into());
+        }
+        result.clone()
+    }
+    fn failed_route(&self, id: &str, policy: Policy, route: &Arc<Route>) {
+        // A delayed failure must not evict a newer discovery or a different policy.
+        let mut cache = self.routes.lock().unwrap();
+        if let Some(routes) = cache.get_mut(id) {
+            if let Some((_, Ok(current))) = routes.get(&policy).and_then(|slot| slot.get()) {
+                if Arc::ptr_eq(current, route) {
+                    routes.remove(&policy);
+                }
             }
         }
-        let r = choose(c, policy).await?;
-        self.routes
-            .lock()
-            .unwrap()
-            .insert(id.into(), (policy, Instant::now(), r.clone()));
-        Ok(r)
     }
     pub async fn ssh_route(&self, id: &str, policy: Policy) -> Result<Route> {
         let c = self.credential(id)?;
@@ -390,7 +442,7 @@ impl Bridge {
                 });
             }
         }
-        choose(&c, policy).await
+        self.route(id, &c, policy).await.map(|r| (*r).clone())
     }
 }
 
@@ -475,7 +527,7 @@ pub async fn request(
         .send()
         .await
         .map_err(|e| {
-            state.routes.lock().unwrap().remove(&id);
+            state.failed_route(&id, policy, &route);
             network(e)
         })?;
     let status = res.status();

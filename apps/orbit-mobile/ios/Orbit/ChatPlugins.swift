@@ -39,7 +39,7 @@ struct ChatPluginsSheet: View {
                 }
         }
         .presentationDetents([.medium, .large], selection: $detent)
-        .presentationDragIndicator(.hidden)
+        .presentationDragIndicator(.visible)
         .task(id: attempt) {
             error = nil
             catalog = nil
@@ -119,7 +119,7 @@ struct ChatPluginsSheet: View {
                 } description: { Text(error) } actions: { Button("重试") { attempt += 1 } }
             } else if catalog == nil {
                 ProgressView("正在读取电脑上的插件")
-            } else if plugins.isEmpty && skills.isEmpty && catalog?.pluginsUnavailable == false {
+            } else if plugins.isEmpty && skills.isEmpty && (!query.isEmpty || catalog?.pluginsUnavailable == false) {
                 if query.isEmpty {
                     ContentUnavailableView("当前会话没有可用的插件或技能", systemImage: "puzzlepiece.extension")
                 } else {
@@ -193,19 +193,22 @@ private struct PluginRow: View {
 
     private var icon: some View {
         let shape = RoundedRectangle(cornerRadius: iconSize / 4, style: .continuous)
+        let image = pluginName.flatMap { !$0.contains("/") ? UIImage(named: "PluginIcons/" + $0) : nil }
         return Group {
-            if let pluginName, !pluginName.contains("/"), let image = UIImage(named: "PluginIcons/" + pluginName) {
+            if let image {
                 Image(uiImage: image).resizable().scaledToFit()
+                    .background(.white)
             } else {
                 Image(systemName: symbol)
                     .font(.body.weight(.medium))
-                    .foregroundStyle(.black.opacity(0.8))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
             }
         }
         .frame(width: iconSize, height: iconSize)
-        .background(.white)
         .clipShape(shape)
-        .overlay { shape.strokeBorder(.black.opacity(0.06)) }
+        .overlay { shape.strokeBorder(.primary.opacity(image != nil ? 0.08 : 0.12), lineWidth: 0.5) }
         .accessibilityHidden(true)
     }
 

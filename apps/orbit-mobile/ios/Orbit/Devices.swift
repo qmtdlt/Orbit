@@ -26,6 +26,8 @@ private enum HostPlatform: String {
         case .linux:
             Image("LinuxMark").renderingMode(.original).resizable()
                 .frame(width: size, height: size)
+                .saturation(secondary ? 0 : 1)
+                .opacity(secondary ? 0.68 : 1)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - size * 0.12 }
         case .unknown:
             Image(systemName: "desktopcomputer").foregroundStyle(secondary ? Color.secondary : .mint)
@@ -333,10 +335,10 @@ struct DevicesView: View {
             }
         }
         return VStack(alignment: .leading, spacing: 20) {
-            RecentSection(title: "最近对话", titleWeight: .regular, identifier: "recent-conversation",
+            RecentSection(title: "最近对话", titleWeight: .medium, identifier: "recent-conversation",
                           rows: store.history.conversations.shortcuts(chats, limit: 5, updated: \.updated, by: \.id, agent: \.agent, title: \.title),
                           selection: pane.selection)
-            RecentSection(title: "最近项目", titleWeight: .semibold, identifier: "recent-project",
+            RecentSection(title: "最近项目", titleWeight: .medium, identifier: "recent-project",
                           rows: store.history.projects.shortcuts(projects, limit: 3, updated: \.updated, by: \.id, agent: \.agent, title: \.title))
             if !libraries.pending.isEmpty {
                 ProgressView("正在读取最近记录").font(.callout)
@@ -346,8 +348,26 @@ struct DevicesView: View {
             ForEach(store.devices) { device in
                 if let issue = libraries.errors[device.id] {
                     Button { Task { await libraries.load(device, force: true) } } label: {
-                        Text("\(device.name) · \(issue.message) · 重试").font(.callout)
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .accessibilityHidden(true)
+                            Text("\(device.name) · \(issue.message)")
+                                .font(.footnote)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 8)
+                            Text("重试")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.orange.opacity(0.28), lineWidth: 0.75) }
                     }
+                    .buttonStyle(.plain)
                     .task(id: isVisible ? issue.id : nil) {
                         guard isVisible, let seconds = issue.retryDelay else { return }
                         do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
@@ -441,7 +461,7 @@ private struct RecentSection: View {
                     .foregroundStyle(.secondary)
                     .font(.caption)
                 }
-                .lineLimit(row.conversationCore == nil ? 2 : 1)
+                .lineLimit(2)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let core = row.conversationCore {

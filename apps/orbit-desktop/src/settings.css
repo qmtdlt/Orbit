@@ -6,13 +6,13 @@ dialog.settings-window {
   --hairline: #dedee4;
   --divider: #e8e8ed;
   --hint: #696972;
-  --accent: #0768d8;
-  --selected: #d6e5fb;
+  --accent: #5e4fd1;
+  --selected: #ece8fe;
   --field: #f7f7fa;
-  --ring: #087ff54a;
+  --ring: #6353d640;
   --toggle: #b9bac2;
   --switch-on: #18804b;
-  --pressed: #f0f3f8;
+  --pressed: #f0eff8;
   --danger: #c42c32;
   width: min(848px, calc(100vw - 44px));
   height: min(634px, calc(100vh - 52px));
@@ -36,12 +36,12 @@ dialog.settings-window {
   --hairline: #45454d;
   --divider: #44444b;
   --hint: #b6b6c1;
-  --accent: #78b7ff;
-  --selected: #213f64;
+  --accent: #a99bff;
+  --selected: #34304c;
   --field: #25252b;
-  --ring: #5badff55;
+  --ring: #a99bff45;
   --toggle: #64646d;
-  --pressed: #393940;
+  --pressed: #393944;
   --danger: #ff8589;
   --switch-on: #29a75f;
 }
@@ -70,7 +70,7 @@ dialog.settings-window {
   align-items: center;
   gap: 10px;
   padding: 0 10px;
-  font-weight: 650;
+  font-weight: 600;
   font-size: 17px;
   min-height: 68px;
 }
@@ -89,7 +89,7 @@ dialog.settings-window {
 }
 .settings-nav h3 {
   font-size: 12px;
-  font-weight: 560;
+  font-weight: 500;
   margin: 0 9px 7px;
   color: var(--hint);
 }
@@ -154,7 +154,7 @@ dialog.settings-window .settings-nav button.admin-link {
 }
 .settings-bar h2 {
   font-size: 17px;
-  font-weight: 650;
+  font-weight: 600;
   margin: 0;
 }
 .settings-bar button.icon {
@@ -192,7 +192,7 @@ dialog.settings-window .settings-nav button.admin-link {
   align-items: center;
   gap: 8px;
   font-size: 14px;
-  font-weight: 620;
+  font-weight: 600;
   margin: 24px 3px 8px;
 }
 .settings-content h3:first-child,
@@ -230,7 +230,7 @@ dialog.settings-window .settings-nav button.admin-link {
   color: inherit;
 }
 .settings-content strong {
-  font-weight: 550;
+  font-weight: 500;
 }
 .settings-content .setting-card {
   background: var(--card);
@@ -347,7 +347,7 @@ dialog.settings-window .settings-content .setting-line {
 .settings-window .settings-content .setting-line.add-row {
   justify-content: flex-start;
   color: var(--accent);
-  font-weight: 520;
+  font-weight: 500;
 }
 .settings-content .setting-device {
   width: 23px;
@@ -377,12 +377,23 @@ dialog.settings-window .settings-content :is(button.primary, button.secondary) {
   flex: none;
 }
 dialog.settings-window .settings-content button.primary {
-  background: #086ddd;
-  border-color: #0865d0;
+  background: #6353d6;
+  border-color: #5b4bc8;
+  color: white;
+}
+.dark dialog.settings-window .settings-content button.primary {
+  background: #7364e4;
+  border-color: #8274ee;
   color: white;
 }
 dialog.settings-window .settings-content button.secondary:hover {
   background: var(--pressed);
+}
+dialog.settings-window .settings-content button.secondary.danger {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--hairline));
+}
+dialog.settings-window .settings-content button.secondary.danger:hover {
+  background: color-mix(in srgb, var(--danger) 12%, var(--card));
 }
 dialog.settings-window .settings-content button.primary:hover {
   filter: brightness(1.06);

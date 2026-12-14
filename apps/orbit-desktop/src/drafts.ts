@@ -31,6 +31,7 @@ interface StoredFile {
   name: string
   type: string
   data: string
+  blob?: string
 }
 export interface Draft {
   text: string
@@ -51,6 +52,7 @@ export function requiresIdle(text: string) {
   return !!name && !name.startsWith('$') && !name.includes('/') && !name.includes('\\')
 }
 const encoded = new WeakMap<File, Promise<string>>()
+const blobs = new WeakMap<File, string>()
 export function base64(data: Blob) {
   if (data instanceof File && encoded.has(data)) return encoded.get(data)!
   const result = new Promise<string>((resolve, reject) => {
@@ -66,13 +68,20 @@ export function base64(data: Blob) {
   return result
 }
 export function unpackFile(f: StoredFile) {
-  return new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name, { type: f.type })
+  const file = new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name, { type: f.type })
+  if (f.blob) blobs.set(file, f.blob)
+  return file
 }
 export function loadDraft(t: Tab) {
   return load<Draft>(t.host.id, 'draft/' + t.session.id)
 }
-function packFiles(files: File[]) {
-  return Promise.all(files.map(async (f) => ({ name: f.name, type: f.type, data: await base64(f) })))
+function packFiles(files: File[], reuse: boolean) {
+  return Promise.all(
+    files.map(async (f) => {
+      const blob = reuse ? blobs.get(f) : undefined
+      return { name: f.name, type: f.type, blob, data: blob ? undefined : await base64(f) }
+    }),
+  )
 }
 export function saveDraft(
   t: Tab,
@@ -85,18 +94,28 @@ export function saveDraft(
   const copy = files.slice(),
     options = { ...settings },
     pending = outgoing.map((item) => ({ ...item, files: item.files.slice() }))
-  return encodedSave(t.host.id, 'draft/' + t.session.id, async () => {
-    if (!text && !copy.length && !pending.length && !edit && !Object.keys(options).length) return
-    return {
-      text,
-      settings: options,
-      outgoing: await Promise.all(
-        pending.map(async (item) => ({ ...item, files: await packFiles(item.files) })),
-      ),
-      edit,
-      files: await packFiles(copy),
-    }
-  })
+  return encodedSave(
+    t.host.id,
+    'draft/' + t.session.id,
+    async (reuse) => {
+      if (!text && !copy.length && !pending.length && !edit && !Object.keys(options).length) return
+      return {
+        text,
+        settings: options,
+        outgoing: await Promise.all(
+          pending.map(async (item) => ({ ...item, files: await packFiles(item.files, reuse) })),
+        ),
+        edit,
+        files: await packFiles(copy, reuse),
+      }
+    },
+    (ids) => {
+      // Native commit returns attachment IDs in draft order, followed by pending sends.
+      const all = copy.concat(pending.flatMap((item) => item.files))
+      if (ids.length === all.length) all.forEach((f, i) => blobs.set(f, ids[i]))
+    },
+    !pending.length && !edit && !!(text || copy.length || Object.keys(options).length),
+  )
 }
 export async function queueFiles(tab: Tab, path: string, item: QueueItem, lease: string) {
   const files: File[] = []

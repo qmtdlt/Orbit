@@ -51,13 +51,16 @@ import kotlinx.serialization.json.JsonObject
     }
     LaunchedEffect(Unit) { browse() }
     TopBar("${core.name}上的文件夹", { if (!saving) close() }, true)
-    Column(Modifier.fillMaxHeight(.87f).padding(horizontal = 20.dp)) {
-        Hint(error, Danger)
-        if (error != null && page == null) LinkText("重试") { scope.launch { browse() } }
-        Box(Modifier.weight(1f)) {
-            page?.let { current ->
-                key(current.path) {
-                    LazyColumn(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            val current = page
+            key(current?.path, error) {
+                LazyColumn(Modifier.fillMaxWidth()) {
+                    if (error != null) item {
+                        Hint(error, Danger)
+                        if (current == null) LinkText("重试") { scope.launch { browse() } }
+                    }
+                    if (current != null) {
                         item { sectionTitle(current.path.ifEmpty { core.name }) }
                         item { Spacer(Modifier.height(10.dp)) }
                         item {

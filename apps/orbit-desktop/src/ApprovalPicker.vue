@@ -139,7 +139,7 @@ function move(step: number) {
 }
 .picker-panel {
   left: 0;
-  width: 326px;
+  width: min(326px, calc(100vw - 40px));
   padding: 7px;
 }
 .approval-heading {

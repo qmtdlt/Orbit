@@ -525,6 +525,9 @@ struct SessionPreferences {
     // Reopening a chat must not reconcile an edit before the remove completes.
     @ObservationIgnored var queueEditsInFlight = Set<String>()
     @ObservationIgnored var pendingRequestIDs = [String: String]()
+    // Only used after a local write failure when another draft already occupies
+    // the composer, or the chat was closed before the failure arrived.
+    @ObservationIgnored var unsavedPrompts = [String: PendingPrompt]()
     // A quick reopen must not reuse a lease while the previous page is releasing it.
     @ObservationIgnored var closingChats = [String: Task<Void, Never>]()
     // Keep unsent choices across navigation, scoped to the current writer lease.
@@ -577,6 +580,7 @@ struct SessionPreferences {
         chatImages.invalidate()
         queueEditsInFlight.removeAll()
         pendingRequestIDs.removeAll()
+        unsavedPrompts.removeAll()
         nextTurnSettings.removeAll()
         libraryRequest?.cancel()
         hostRequest?.cancel()

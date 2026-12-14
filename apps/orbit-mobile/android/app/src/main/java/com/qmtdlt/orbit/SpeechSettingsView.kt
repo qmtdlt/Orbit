@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.*
 import java.util.Locale
@@ -144,7 +145,7 @@ data class VoiceFilters(val query: String = "", val language: String = "", val r
     }
     DisposableEffect(Unit) { onDispose { reader.dispose() } }
     LaunchedEffect(filters, store.backgrounded) { reader.stop(); reader.error = null }
-    Column(Modifier.fillMaxHeight(.93f)) {
+    Column(Modifier.fillMaxWidth()) {
         TopBar("选择音色", close, true) { LinkText("完成", enabled = valid) { select(draft) } }
         if (error != null) EmptyView("无法获取音色", error.orEmpty(), Icons.AutoMirrored.Rounded.VolumeOff) { LinkText("重新获取音色") { attempt++ } }
         else if (voices.isEmpty()) Loading("正在获取该区域的音色…")
@@ -156,26 +157,39 @@ data class VoiceFilters(val query: String = "", val language: String = "", val r
                 Field(filters.query, "搜索音色、语言或地区", Modifier.weight(1f).padding(horizontal = 8.dp)) { filters = filters.copy(query = it) }
                 if (filters.query.isNotEmpty()) ActionIcon(Icons.Rounded.Cancel, "清除搜索", color = Muted) { filters = filters.copy(query = "") }
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                filterMenu("语言", voices.map { it.language }, filters.language) { filters = filters.copy(language = it, region = "") }
-                filterMenu("地区", voices.filter { filters.language.isEmpty() || it.language == filters.language }.map { it.region }, filters.region) {
-                    filters = filters.copy(region = it)
+            @Composable fun filterRows() {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    filterMenu("语言", voices.map { it.language }, filters.language) { filters = filters.copy(language = it, region = "") }
+                    filterMenu("地区", voices.filter { filters.language.isEmpty() || it.language == filters.language }.map { it.region }, filters.region) {
+                        filters = filters.copy(region = it)
+                    }
+                    filterMenu("性别", voices.map { it.gender }, filters.gender) { filters = filters.copy(gender = it) }
                 }
-                filterMenu("性别", voices.map { it.gender }, filters.gender) { filters = filters.copy(gender = it) }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Hint("${matches.size} 个音色"); Spacer(Modifier.weight(1f)); LinkText("重置", size = 14) { filters = VoiceFilters() }
-            }
-            LazyColumn(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(Panel)) {
-                items(matches, key = { it.voice.shortName }) { option ->
-                    voiceRow(option, option.voice.shortName == draft.shortName, option.voice.name in duplicates, reader.active == option.voice.shortName,
-                        { draft = option.voice }, { reader.toggle(option.voice.shortName, option.voice.sample, preferences = settings.copy(voice = option.voice)) })
-                    Separator()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Hint("${matches.size} 个音色"); Spacer(Modifier.weight(1f)); LinkText("重置", size = 14) { filters = VoiceFilters() }
                 }
-                if (matches.isEmpty()) item { LinkText("清除筛选和搜索") { filters = VoiceFilters() } }
             }
-            Hint(reader.error, Danger)
-            Text(if (valid) "已选 · ${draft.name}" else "当前区域没有「${draft.name}」，请重新选择。", Modifier.padding(14.dp), fontSize = 15.sp)
+            @Composable fun selection() {
+                Hint(reader.error, Danger)
+                Text(if (valid) "已选 · ${draft.name}" else "当前区域没有「${draft.name}」，请重新选择。", Modifier.padding(14.dp), fontSize = 15.sp)
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Keep at least one result accessible when the keyboard leaves little space.
+                val compact = maxHeight < 224.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                Column {
+                    if (!compact) filterRows()
+                    LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel)) {
+                        if (compact) item { Column(Modifier.fillMaxWidth().background(Group)) { filterRows(); selection() } }
+                        items(matches, key = { it.voice.shortName }) { option ->
+                            voiceRow(option, option.voice.shortName == draft.shortName, option.voice.name in duplicates, reader.active == option.voice.shortName,
+                                { draft = option.voice }, { reader.toggle(option.voice.shortName, option.voice.sample, preferences = settings.copy(voice = option.voice)) })
+                            Separator()
+                        }
+                        if (matches.isEmpty()) item { LinkText("清除筛选和搜索") { filters = VoiceFilters() } }
+                    }
+                    if (!compact) selection()
+                }
+            }
         }
     }
 }

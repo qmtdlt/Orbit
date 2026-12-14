@@ -78,6 +78,7 @@ struct ChatQueueView<Thumbnail: View>: View {
     let editing: String?
     let canGuide: Bool
     let rowLimit: Int
+    var attachedToComposer = true
     let thumbnail: (QueuedMessage, String) -> Thumbnail
     let select: (QueueAction, QueuedMessage) -> Void
 
@@ -104,10 +105,10 @@ struct ChatQueueView<Thumbnail: View>: View {
         .font(.subheadline)
         .buttonStyle(.plain)
         .padding(.top, 3)
-        .padding(.bottom, 22)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.bottom, attachedToComposer ? 22 : 6)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 7)
-        .padding(.bottom, -22)
+        .padding(.bottom, attachedToComposer ? -22 : 4)
         .accessibilityIdentifier("chat-queue")
     }
 
@@ -169,10 +170,13 @@ struct ChatQueueView<Thumbnail: View>: View {
                     .accessibilityHint("插队补充到当前任务")
                 }
                 Button(role: .destructive) { select(.remove, item) } label: {
-                    Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "trash")
+                        .foregroundStyle(.red.opacity(0.85))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }.accessibilityLabel("删除排队消息")
                 Button { select(.edit, item) } label: {
-                    Image(systemName: "pencil").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "pencil").frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("编辑排队消息")
                  .accessibilityHint("从队列取回文字和附件，放入输入框")
             }

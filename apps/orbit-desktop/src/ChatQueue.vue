@@ -159,6 +159,7 @@ function summary(entry: QueueEntry) {
 
 <style scoped>
 .queue-tray {
+  width: calc(100% - 24px);
   max-width: 762px;
   margin: 0 auto -15px;
   padding: 5px 6px 18px;
@@ -233,7 +234,7 @@ function summary(entry: QueueEntry) {
 .queue-flag {
   flex: none;
   font-size: 11px;
-  font-weight: 540;
+  font-weight: 500;
   color: var(--orange);
   background: color-mix(in srgb, var(--orange) 12%, transparent);
   padding: 1px 6px;
@@ -242,7 +243,7 @@ function summary(entry: QueueEntry) {
 }
 .queue-text {
   font-size: 13px;
-  font-weight: 440;
+  font-weight: 400;
   color: var(--ink);
   flex: 1;
   min-width: 0;

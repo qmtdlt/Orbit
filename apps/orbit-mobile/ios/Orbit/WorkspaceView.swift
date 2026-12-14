@@ -34,9 +34,13 @@ struct WorkspaceView: View {
 
     var body: some View {
         Form {
-            if let notice = invitation.notice { Text(notice).foregroundStyle(.secondary) }
-            if let text = invitation.failure ?? transfer.message ?? space.error {
-                Text(text).font(.callout).foregroundStyle(.red)
+            if invitation.notice != nil || invitation.failure != nil || transfer.message != nil || space.error != nil {
+                Section {
+                    if let notice = invitation.notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
+                    if let text = invitation.failure ?? transfer.message ?? space.error {
+                        Text(text).font(.callout).foregroundStyle(.red)
+                    }
+                }
             }
             if let roster = space.roster {
                 if space.owner && (invitation.busy || applicant != nil || !transfer.reply.isEmpty) {
@@ -105,11 +109,12 @@ struct WorkspaceView: View {
             if !store.devices.isEmpty {
                 computers(nil)
                 if space.syncing {
-                    HStack { ProgressView(); Text("正在同步授权…") }
-                } else {
                     Section {
+                        HStack(spacing: 10) { ProgressView(); Text("正在同步授权…").foregroundStyle(.secondary) }
+                    }
+                } else {
+                    Section {} footer: {
                         Text("用本机邀请其他客户端，需要在配对时勾选「管理这台电脑的授权」。已有配对可在电脑管理页开启远程管理。")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -150,8 +155,12 @@ struct WorkspaceView: View {
             Section {
                 if let image = qr(transfer.link) {
                     Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
-                        .frame(maxWidth: 222).padding(12).background(.white)
-                        .frame(maxWidth: .infinity).accessibilityLabel("加入工作空间二维码")
+                        .frame(maxWidth: 222).padding(14)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5) }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .accessibilityLabel("加入工作空间二维码")
                 }
                 LabeledContent("确认码") { Text(request.code).monospaced().bold() }
                 copyButton("复制加入链接", transfer.link)
@@ -192,8 +201,12 @@ struct WorkspaceView: View {
                 if !invitation.link.isEmpty {
                     if let image = qr(invitation.link) {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
-                            .frame(maxWidth: 280).padding(14).background(.white)
-                            .frame(maxWidth: .infinity).accessibilityLabel("工作空间邀请二维码")
+                            .frame(maxWidth: 240).padding(14)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5) }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .accessibilityLabel("工作空间邀请二维码")
                     }
                     copyButton("复制邀请链接", invitation.link)
                     Button("取消邀请", role: .cancel) { invitation.cancel() }
@@ -264,7 +277,7 @@ struct WorkspaceView: View {
 
     private func computerRow(_ name: String, os: String?, status: String) -> some View {
         HStack {
-            Label(name, systemImage: os == "darwin" ? "laptopcomputer" : "desktopcomputer")
+            Label(name, systemImage: os == "darwin" || os == "macos" ? "laptopcomputer" : "desktopcomputer")
             Spacer()
             Text(status).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
         }
@@ -305,9 +318,13 @@ struct WorkspaceView: View {
     }
 
     private func clientRow(_ member: SpaceMember) -> some View {
-        HStack {
-            Label(member.name + (space.localKey == member.key ? " · 本机" : ""),
-                  systemImage: member.name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "person")
+        let lower = member.name.lowercased()
+        let symbol = lower.contains("ipad") ? "ipad"
+            : lower.contains("iphone") ? "iphone"
+            : (lower.contains("mac") || lower.contains("windows") || lower.contains("linux")) ? "desktopcomputer"
+            : "person"
+        return HStack {
+            Label(member.name + (space.localKey == member.key ? " · 本机" : ""), systemImage: symbol)
             Spacer()
             let customized = space.roster?.hosts.contains { host in
                 !host.removed && (member.mode(host.id) != .inherit || space.entry(for: member, host: host)?.limit != nil)
@@ -422,7 +439,11 @@ private struct ClientPermissionsView: View {
                     }
                 } header: { Text("电脑访问权限") }
                 footer: { Text("选择「跟随默认权限」可清除单独设置。离线电脑收到更新后生效。") }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error {
+                    Section {
+                        Text(error).font(.callout).foregroundStyle(.red)
+                    }
+                }
                 Section {
                     Button("移除客户端", role: .destructive) { removing = true }
                 }
@@ -532,16 +553,24 @@ private struct ComputerAccessView: View {
                         LabeledContent("访问权限", value: mode == "prompt" ? "可提问" : "只读")
                     }
                 }
-                if busy { ProgressView() }
+                if busy {
+                    Section {
+                        ProgressView().frame(maxWidth: .infinity)
+                    }
+                    .listRowBackground(Color.clear)
+                }
                 if !entries.isEmpty { independentDevices }
                 if !busy && host == nil && core.hostInfo["manageAccess"] == nil {
-                    Text("仅本机连接。如需管理普通配对，请在电脑上为本机开启远程管理。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Section {} footer: {
+                        Text("仅本机连接。如需管理普通配对，请在电脑上为本机开启远程管理。")
+                    }
                 }
             }
             if let error {
-                Text(error).foregroundStyle(.secondary)
-                Button("重新读取") { Task { await update() } }
+                Section {
+                    Text(error).font(.callout).foregroundStyle(.red)
+                    Button("重新读取") { Task { await update() } }
+                }
             }
         }
         .navigationTitle(core?.name ?? current.map { space.title($0) } ?? "电脑")
@@ -558,17 +587,27 @@ private struct ComputerAccessView: View {
     private var independentDevices: some View {
         Section {
             ForEach(entries) { entry in
-                HStack {
-                    Text(entry.name)
-                    Spacer()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.name)
+                        if !entry.protected {
+                            Text(entry.prompt ? "允许提问" : "只读")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 8)
                     if entry.protected {
-                        Text("管理端").foregroundStyle(.secondary)
+                        Text("管理端").font(.subheadline).foregroundStyle(.secondary)
                     } else {
                         Toggle("允许\(entry.name)提问", isOn: Binding(
                             get: { entry.prompt },
                             set: { value in Task { await update(["id": entry.id, "allow": value]) } }
                         )).labelsHidden().disabled(!entry.prompt && !entry.canAllow)
-                        Button("撤销", role: .destructive) { removing = entry }.buttonStyle(.borderless)
+                        Button("撤销", role: .destructive) { removing = entry }
+                            .font(.subheadline)
+                            .buttonStyle(.borderless)
+                            .padding(.leading, 4)
                     }
                 }
             }

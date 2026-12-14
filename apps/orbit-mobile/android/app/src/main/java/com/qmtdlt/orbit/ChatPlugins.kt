@@ -70,9 +70,9 @@ fun togglePlan(chat: Chat) {
     }
     val plugins = catalog?.plugins.orEmpty().filter { matches(it.name, it.title, it.description) }.sortedBy { it.title.lowercase() }
     val skills = catalog?.skills.orEmpty().filter { matches(it.name, it.description) }.sortedBy { it.name.lowercase() }
-    Column(Modifier.fillMaxHeight(.93f)) {
+    Column(Modifier.fillMaxWidth()) {
         TopBar("插件", close, true)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)) {
+        LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 20.dp)) {
             when {
                 error != null -> item { EmptyView("无法读取插件", error.orEmpty(), Icons.Rounded.ErrorOutline) { LinkText("重试") { attempt++ } } }
                 catalog == null -> item { FormRow("正在读取电脑上的插件") { Spinner() } }

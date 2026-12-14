@@ -135,6 +135,22 @@ struct ChatProgressView: View {
         }
     }
 
+    private func planColor(_ status: String) -> Color {
+        switch status {
+        case "completed": .green.opacity(0.85)
+        case "in_progress": .primary
+        default: .secondary
+        }
+    }
+
+    private func stepColor(_ status: String) -> Color {
+        switch status {
+        case "failed": .red
+        case "in_progress": .primary
+        default: .secondary
+        }
+    }
+
     @ViewBuilder
     private func thoughtDetails(_ thought: String) -> some View {
         let textView = Text(verbatim: thought)
@@ -159,6 +175,7 @@ struct ChatProgressView: View {
                     ForEach(Array(progress.plan.enumerated()), id: \.offset) { _, step in
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
                             Image(systemName: planIcon(step.status))
+                                .foregroundStyle(planColor(step.status))
                                 .frame(width: 18)
                                 .accessibilityHidden(true)
                             Text(verbatim: step.content)
@@ -174,8 +191,12 @@ struct ChatProgressView: View {
             }
             ForEach(progress.steps) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Image(systemName: step.icon).frame(width: 18).accessibilityHidden(true)
+                    Image(systemName: step.icon)
+                        .foregroundStyle(stepColor(step.status))
+                        .frame(width: 18)
+                        .accessibilityHidden(true)
                     ProgressText(title: step.caption, sweeping: sweeping && step.status == "in_progress")
+                        .foregroundStyle(step.status == "failed" ? Color.red : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
