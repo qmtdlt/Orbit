@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -98,6 +99,7 @@ func main() {
 	admin := flag.Int("admin-port", 47822, "separate PC-only pairing port")
 	state := flag.String("state", filepath.Join(dir, "Orbit", "paired-devices.json"), "paired device store")
 	agy := flag.String("antigravity", "auto", "agy executable path, auto to discover, or off")
+	managed := flag.Bool("managed", false, "report readiness to launcher and exit on stdin EOF")
 	flag.Parse()
 	if flag.NArg() == 0 {
 		log.Fatal("supply the ACP adapter executable and arguments after --")
@@ -119,6 +121,18 @@ func main() {
 	s, err := core.New(archive, *state, *public, host)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *managed {
+		go func() {
+			decoder := json.NewDecoder(os.Stdin)
+			for {
+				var notice core.LauncherNotice
+				if decoder.Decode(&notice) != nil {
+					os.Exit(0)
+				}
+				s.SetLauncherNotice(notice)
+			}
+		}()
 	}
 	if adminKey != "" {
 		s.EnableAPIUsage(adminKey)
@@ -151,5 +165,8 @@ func main() {
 	}
 	log.Printf("Orbit Core: device manager http://%s/ ; mobile %s/", host, *public)
 	go func() { log.Fatal(serve(pc, s.Admin())) }()
+	if *managed {
+		fmt.Println("orbit-ready")
+	}
 	log.Fatal(serve(user, s.Public()))
 }

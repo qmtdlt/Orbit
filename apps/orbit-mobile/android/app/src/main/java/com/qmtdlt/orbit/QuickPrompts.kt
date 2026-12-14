@@ -125,13 +125,14 @@ private fun rubberBand(value: Float, lower: Float, upper: Float): Float {
         val height = minOf(216.dp, maxHeight)
         val step = ((height - 48.dp) / 2).coerceIn(42.dp, 54.dp)
         if (!showing) {
-            Box(Modifier.width(44.dp).height(height), contentAlignment = Alignment.CenterEnd) {
-                Box(Modifier.size(44.dp, 68.dp).semantics { contentDescription = "快捷提示词" }.clickable { open() }
-                    .pointerInput(Unit) {
-                        var dx = 0f
-                        detectHorizontalDragGestures(onDragStart = { dx = 0f }, onDragEnd = { if (dx < -16.dp.toPx()) open() }) { _, x -> dx += x }
-                    }, contentAlignment = Alignment.CenterEnd) {
-                    Box(Modifier.padding(end = 4.dp).size(3.5.dp, 28.dp).background(Brush.verticalGradient(
+            Box(Modifier.height(height), contentAlignment = Alignment.CenterEnd) {
+                Box(
+                    Modifier.size(56.dp, 80.dp)
+                        .semantics { contentDescription = "快捷提示词" }
+                        .clickable(role = Role.Button) { open() },
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Box(Modifier.padding(end = 4.dp).size(5.dp, 28.dp).background(Brush.verticalGradient(
                         listOf(light.copy(.35f), amber.copy(.68f), light.copy(.35f))), CircleShape))
                 }
             }

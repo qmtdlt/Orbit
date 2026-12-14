@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/background"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/history"
 )
 
@@ -124,6 +125,7 @@ type gitRepo struct {
 func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	// Never inherit a developer shell's GIT_DIR, index, pathspec or diff overrides.
 	cmd := exec.CommandContext(ctx, "git", args...)
+	background.Hide(cmd)
 	cmd.Dir = dir
 	for _, entry := range cmd.Environ() {
 		if len(entry) < 4 || !strings.EqualFold(entry[:4], "GIT_") {

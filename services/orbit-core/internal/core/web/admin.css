@@ -201,6 +201,17 @@ main {
   box-shadow: var(--shadow-card);
 }
 
+#launcher {
+  padding: 14px 18px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+#launcher-enable {
+  color: var(--accent-text);
+  margin-inline-start: 8px;
+}
+
 .section {
   display: flex;
   flex-direction: column;

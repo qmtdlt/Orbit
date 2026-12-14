@@ -38,7 +38,19 @@ type Archive interface {
 	Follow(context.Context, string, string) (history.Batch, error)
 	OpenWriter(context.Context, string) (history.Writer, error)
 }
+
+// LauncherNotice is visible only on the loopback admin page.
+type LauncherNotice struct {
+	Message string `json:"message"`
+	URL     string `json:"url"`
+}
+
+func (s *Server) SetLauncherNotice(notice LauncherNotice) {
+	s.launcher.Store(&notice)
+}
+
 type Server struct {
+	launcher     atomic.Pointer[LauncherNotice]
 	gitSlots     chan struct{}
 	usageSlots   chan struct{}
 	usageKey     string
@@ -153,7 +165,7 @@ func (s *Server) Admin() http.Handler {
 	m.HandleFunc("GET /admin.js", asset("admin.js", "text/javascript"))
 	m.HandleFunc("GET /state", func(w http.ResponseWriter, r *http.Request) {
 		devices, pending := s.p.state()
-		send(w, 200, map[string]any{"devices": devices, "pending": pending, "public": s.public, "workspace": s.p.workspaceStatus()})
+		send(w, 200, map[string]any{"devices": devices, "pending": pending, "public": s.public, "launcher": s.launcher.Load(), "workspace": s.p.workspaceStatus()})
 	})
 	m.HandleFunc("POST /workspace", s.workspaceDecision)
 	m.HandleFunc("POST /invite", func(w http.ResponseWriter, r *http.Request) {

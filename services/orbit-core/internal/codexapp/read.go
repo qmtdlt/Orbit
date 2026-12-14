@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/background"
 )
 
 var errUnknownMethod = errors.New("Codex does not support this method")
@@ -19,6 +21,7 @@ func Call(ctx context.Context, method string, params any, result any) error {
 		path = "codex"
 	}
 	cmd := exec.CommandContext(ctx, path, "app-server")
+	background.Hide(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err

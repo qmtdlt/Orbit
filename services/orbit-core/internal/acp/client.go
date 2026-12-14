@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/background"
 )
 
 var ErrSessionUnavailable = errors.New("session was removed or archived")
@@ -49,6 +51,7 @@ func Start(ctx context.Context, argv []string) (*Client, error) {
 		return nil, errors.New("missing agent executable")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	background.Hide(cmd)
 	configureProcess(cmd)
 	in, err := cmd.StdinPipe()
 	if err != nil {

@@ -23,7 +23,7 @@ $env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'OpenAI
 
 在**同一个 PowerShell 窗口**运行 `orbit`，或在仓库根目录运行 `.\services\orbit-core\Start-Orbit.ps1`，保留原有启动参数。后台 Core 会继承这个窗口的环境变量。关掉窗口后，正在运行的 Core 仍可转写，下次从新窗口启动时需要重新输入 Key。
 
-如果使用解压包，先停掉旧 Core，再在设置了 Key 的窗口进入解压目录，运行以下命令并保留窗口。
+如果使用自己编译的命令行程序，先停掉旧 Core，再在设置了 Key 的窗口进入脚本和程序所在目录，运行以下命令并保留窗口。
 
 ```powershell
 .\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe

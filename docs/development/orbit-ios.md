@@ -4,7 +4,7 @@
 
 ## 在 iPhone 上使用
 
-1. 在已配置命令的 Windows 或 Ubuntu 主机上运行 `orbit`，等 Core 就绪后即可关闭终端。Windows 也可以在仓库根目录运行 `./services/orbit-core/Start-Orbit.ps1`。使用解压包时，按[前台启动说明](orbit-core-mobile-reader.md#启动与停止)操作。
+1. 在已配置命令的 Windows 或 Ubuntu 主机上运行 `orbit`，等 Core 就绪后即可关闭终端。Windows 也可以在仓库根目录运行 `./services/orbit-core/Start-Orbit.ps1`。使用 Windows 或 Mac 安装包时，按 [Core 安装说明](orbit-core-mobile-reader.md#安装版-orbit-core) 操作即可。
 2. 用数据线连接并解锁 iPhone。在 Mac 的 Xcode 选择 **Window → Devices and Simulators**，选中 iPhone，在 **Installed Apps** 下点 **+** 选择签名的 Orbit IPA。如 iPhone 要求开启开发者模式，按系统提示完成。自行构建时打开 [Orbit.xcodeproj](../../apps/orbit-mobile/ios/Orbit.xcodeproj)，在 Signing & Capabilities 选择自己的 Team 并运行。
 3. iPhone 打开 Tailscale 和 Orbit。在电脑打开管理页（默认 `http://127.0.0.1:47822/`，自定义端口以 `-admin-port` 为准），点「生成配对链接和二维码」。在 App 的「设备管理」点右上角「+」，扫码自动申请，或粘贴完整链接后点「申请配对」。核对两端六位码，在电脑按需勾选「允许提问和执行任务」「管理这台电脑的授权」，点一次「确认配对」。只为自己的管理设备开启管理权限。
 4. 点设备卡片里的 Codex 或 Antigravity 图标，展开项目文件夹，选择对话即可输入命令或消息。查看历史和写草稿不占用对话。发送、打开「会话设置」或使用依赖会话的工具时，手机自动申请写入权。其他 Orbit 设备占用时仍可编辑草稿，释放后自动恢复发送。电脑上的外部 Codex 可能到发送时才报告占用，待它释放后再点发送。

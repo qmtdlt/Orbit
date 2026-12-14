@@ -39,9 +39,9 @@ def verify(path, runtime=True):
         raise ValueError(f"Invalid Developer ID signature: {path}")
 
 
-def application_binary(app):
+def application_binary(app, identifier):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-    if (info["CFBundleIdentifier"] != "com.qmtdlt.orbit.desktop"
+    if (info["CFBundleIdentifier"] != identifier
             or info["CFBundleShortVersionString"] != os.environ["VERSION"]):
         raise ValueError("Unexpected application identifier or version")
     binary = app / "Contents/MacOS" / info["CFBundleExecutable"]
@@ -59,28 +59,41 @@ def notarize(path):
         raise ValueError("Notarization did not succeed")
 
 
-with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
-    work = Path(folder)
+def package(work, name, identifier, archive, filename):
     payload = work / "payload"
     payload.mkdir()
-    run("ditto", "-x", "-k", "incoming/Orbit.app.zip", payload)
-    app = payload / "Orbit.app"
-    executable = application_binary(app)
-    # Orbit currently ships a single Mach-O. Fail closed if helpers are added.
+    run("ditto", "-x", "-k", archive, payload)
+    app = payload / f"{name}.app"
+    executable = application_binary(app, identifier)
+    helpers = set()
+    if name == "Orbit Core":
+        entitlements = work / "node.plist"
+        entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.allow-jit": True}))
+        for helper in ("node", "orbit-core"):
+            path = executable.parent / helper
+            architecture(path)
+            options = ["--entitlements", entitlements] if helper == "node" else []
+            sign(path, "--options", "runtime", *options)
+            verify(path)
+            helpers.add(path)
+        app_options = []
+    else:
+        entitlements = work / "desktop.plist"
+        entitlements.write_bytes(plistlib.dumps({
+            "com.apple.security.device.audio-input": True,
+            "com.apple.security.device.camera": True,
+        }))
+        app_options = ["--entitlements", entitlements]
+
     for item in app.rglob("*"):
-        if item.is_file() and not item.is_symlink() and item != executable:
+        if item.is_file() and not item.is_symlink() and item != executable and item not in helpers:
             if "Mach-O" in run("file", "-b", item, capture_output=True).stdout:
                 raise ValueError(f"Nested code needs explicit signing: {item}")
-    entitlements = work / "entitlements.plist"
-    entitlements.write_bytes(plistlib.dumps({
-        "com.apple.security.device.audio-input": True,
-        "com.apple.security.device.camera": True,
-    }))
-    sign(app, "--options", "runtime", "--entitlements", entitlements)
+    sign(app, "--options", "runtime", *app_options)
     verify(app)
     (payload / "Applications").symlink_to("/Applications")
-    dmg = work / f"Orbit-macOS-{suffix}.dmg"
-    run("hdiutil", "create", "-volname", "Orbit", "-srcfolder", payload, "-format", "UDZO", "-fs", "HFS+", dmg)
+    dmg = work / filename
+    run("hdiutil", "create", "-volname", name, "-srcfolder", payload, "-format", "UDZO", "-fs", "HFS+", dmg)
     sign(dmg)
     notarize(dmg)
     run("xcrun", "stapler", "staple", dmg)
@@ -92,25 +105,22 @@ with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
     mount.mkdir()
     run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
     try:
-        installed = mount / "Orbit.app"
-        application_binary(installed)
+        installed = mount / app.name
+        binary = application_binary(installed, identifier)
         verify(installed)
+        for helper in helpers:
+            architecture(binary.parent / helper.name)
+            verify(binary.parent / helper.name)
         run("spctl", "--assess", "--type", "execute", "--verbose=2", installed)
     finally:
         run("hdiutil", "detach", mount)
+    run("ditto", dmg, Path("release") / filename)
 
-    # Standalone command-line executables can be notarized via ZIP but cannot be stapled.
-    core = work / "orbit-core"
-    run("ditto", f"incoming/orbit-core-{suffix}", core)
-    core.chmod(0o755)
-    architecture(core)
-    sign(core, "--options", "runtime", "--identifier", "com.qmtdlt.orbit.core")
-    verify(core)
-    package = work / "core.zip"
-    run("ditto", "-c", "-k", "--keepParent", core, package)
-    notarize(package)
-    verify(core)
-    out = Path("release")
-    out.mkdir()
-    run("tar", "-czf", out / f"Orbit-Core-macos-{suffix}.tar.gz", "-C", work, "orbit-core")
-    run("ditto", dmg, out / dmg.name)
+
+Path("release").mkdir()
+with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+    package(Path(folder), "Orbit", "com.qmtdlt.orbit.desktop",
+            "incoming/Orbit.app.zip", f"Orbit-macOS-{suffix}.dmg")
+with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+    package(Path(folder), "Orbit Core", "com.qmtdlt.orbit.core",
+            f"incoming/Orbit-Core-{suffix}.app.zip", f"Orbit-Core-macos-{suffix}.dmg")

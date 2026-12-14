@@ -4,6 +4,10 @@
 
 Orbit 意为「轨道」。在 Orbit 里，主力电脑保存代码、运行 AI Agent，并维持开发会话。你可以在桌面发起任务，再用手机或平板接着查看结果。
 
+## 在电脑上使用
+
+在运行助手的主机安装 [Orbit Core](docs/development/orbit-core-mobile-reader.md#安装版-orbit-core)。单击 Windows 系统托盘或 Mac 菜单栏的 Orbit 图标，即可在浏览器中配对和授权设备。右键可管理登录启动、重启和退出。远程操作用的 [Orbit Desktop](apps/orbit-desktop/README.md) 与 Core 分开安装。
+
 ## 架构与文档
 
 Orbit Core 运行在家里的主机上。手机通过 Tailscale 配对后，可以自动跟读 Codex 会话，锁屏或断网后回到页面会补齐新问答。配对时勾选「允许提问和执行任务」即可在已有对话中直接发送消息。查看历史和编辑草稿不会占用对话。关闭对话时，Core 会在当前任务和队列处理完后自动释放写入权。[手机验收与 Windows 启动方法](docs/development/orbit-core-mobile-reader.md)

@@ -19,8 +19,8 @@
 
 1. 构建任务不接收 Apple 凭据。Intel 和 Apple 芯片分别使用独立的签名任务。以 `intermediate-` 开头的中间产物保留一天，不能作为正式下载包。
 2. [钥匙串脚本](../../.github/scripts/macos-keychain.py) 在临时钥匙串中导入证书，匹配指纹、Team ID 和证书类型，并用 notarytool 校验 Apple 凭据。任务结束时恢复钥匙串搜索列表并删除临时钥匙串。
-3. [签名脚本](../../.github/scripts/sign-macos.py) 检查应用标识、版本与架构，使用 Hardened Runtime、安全时间戳以及相机和音频输入权限签名。当前应用只有一个 Mach-O 主程序。新增嵌套可执行文件时须先实现由内到外的签名。
-4. 签名 DMG 后向 Apple 提交整个镜像，等待 Accepted，再附加并验证票据，检查镜像完整性、挂载后的应用签名与架构，并通过 Gatekeeper 检查。Mac Core 单独签名，通过 ZIP 公证，原签名二进制再打包为 tar.gz。独立命令行文件不附加票据。
+3. [签名脚本](../../.github/scripts/sign-macos.py) 检查应用标识、版本与架构，使用 Hardened Runtime 和安全时间戳签名。Desktop 保留相机和音频输入权限。Core 先签名内置的 Node.js（仅它开启 JIT）和 orbit-core，再签名菜单栏应用。新增嵌套可执行文件时须先配置签名。
+4. 签名 DMG 后向 Apple 提交整个镜像，等待 Accepted，再附加并验证票据，检查镜像完整性、挂载后的应用签名与架构，并通过 Gatekeeper 检查。Desktop 和 Core 各自生成一个 DMG，两个镜像均需附加票据。
 5. 每种架构应有 DMG 和 Core 两条 Accepted 记录。任一步失败都会阻止发布，不降级为临时签名。拒绝时根据日志中的提交 ID，在有授权的环境用 notarytool log 查看原因。仅凭 Secret 名称或静态检查无法确认公证已通过。
 
 参考 [Apple 公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。
@@ -39,6 +39,12 @@ bash .github/scripts/setup-android-signing.sh
 已有签名时沿用原密钥。工作流要求别名 `orbit`，库和私钥使用同一密码。Actions Secrets 中 `ANDROID_KEYSTORE_BASE64` 存放 PKCS12 的 Base64，`ANDROID_KEYSTORE_PASSWORD` 存放密码。签名配置缺失会在构建前停止。仓库公开后仍应限制工作流修改权限，审核发布提交后再触发。
 
 正式 APK 和网盘 Debug 包共用应用 ID，但签名不同。已有 Debug 包不能直接覆盖安装，卸载前注意本地数据和配对信息。后续正式版必须沿用同一密钥。
+
+## Core 安装包
+
+[Windows 打包脚本](../../services/orbit-core/packaging/windows.sh) 在 Ubuntu 上通过 MinGW 和 NSIS 生成当前用户安装程序。[Mac 打包脚本](../../services/orbit-core/packaging/mac.sh) 在 macOS 上构建两个架构的菜单栏应用，再由独立签名任务分别生成 DMG。[运行环境打包脚本](../../services/orbit-core/packaging/runtime.py) 校验固定版本的 Node.js 与 codex-acp 下载摘要，只提取运行文件和许可证。升级时同步更新摘要，并检查 Node 运行权限及适配器对本机 Codex 的要求。
+
+发布后手工验收两个系统的首次启动、左键打开管理页、右键查看状态和重启、退出、重新登录后的自启开关、旧版端口冲突、Tailscale 未连接和已连接两种情况。确认关闭浏览器或 Desktop 不影响 Core，并核对 Windows 卸载保留配对数据。Mac 请在 Intel 与 Apple 芯片电脑分别核对安装、首次运行及登录项。
 
 ## 交给 Codex 或其他 Agent
 
@@ -84,12 +90,12 @@ gh api "repos/$GH_REPO/commits/v$version" --jq .sha
 | Mac 客户端（Apple 芯片） | `Orbit-macOS-arm64.dmg` |
 | Mac 客户端（Intel） | `Orbit-macOS-amd64.dmg` |
 | Android 手机和平板 | `Orbit-Android.apk` |
-| Windows x64 主机 | `Orbit-Core-windows-amd64.zip` |
-| Mac 主机 | `Orbit-Core-macos-arm64.tar.gz`、`Orbit-Core-macos-amd64.tar.gz` |
+| Windows x64 主机 | `Orbit-Core-windows-amd64.exe` |
+| Mac 主机 | `Orbit-Core-macos-arm64.dmg`、`Orbit-Core-macos-amd64.dmg` |
 | Linux 主机 | `Orbit-Core-linux-arm64.tar.gz`、`Orbit-Core-linux-amd64.tar.gz` |
 | 上述 9 个文件的 SHA-256 | `SHA256SUMS.txt` |
 
-客户端需要另外连接 Core。Core 压缩包仅包含可执行文件。Windows 包尚未配置代码签名。两种架构的 Mac 客户端和 Core 必须通过上面的签名与公证流程。
+客户端需要另外连接 Core。Windows 和 Mac 的 [Core 安装包](orbit-core-mobile-reader.md#安装版-orbit-core) 独立于 Desktop，只有 Linux 仍分发命令行压缩包。Windows 包尚未配置代码签名。两种架构的 Mac 客户端和 Core 必须通过上面的签名与公证流程。
 
 iPhone 和 iPad 不参与此次工作流，也不上传 IPA 或归档。用户可按 [iOS 说明](orbit-ios.md) 在 Xcode 中选择自己的开发团队构建安装。后续可单独接入 TestFlight 或 App Store。
 
@@ -102,6 +108,9 @@ https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-macOS-arm64.dmg
 https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-macOS-amd64.dmg
 https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Windows-amd64.exe
 https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Android.apk
+https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Core-windows-amd64.exe
+https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Core-macos-arm64.dmg
+https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Core-macos-amd64.dmg
 https://api.github.com/repos/qmtdlt/Orbit/releases/latest
 ```
 

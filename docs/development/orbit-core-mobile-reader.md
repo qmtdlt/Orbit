@@ -2,6 +2,17 @@
 
 在已配对的浏览器打开项目和会话，页面会自动跟读 Codex 已保存的提问和回复。停在页底会跟到最新消息，向上翻阅时会保留阅读位置。主机执行 Codex 操作，手机通过 Tailscale 私网 HTTPS 访问。网页配对使用浏览器的安全 Cookie；清除网站数据、更换浏览器或配对到期后需重新配对。
 
+## 安装版 Orbit Core
+
+在保存代码、运行助手的电脑上安装 **Orbit Core**。只用来远程连接的电脑安装 **Orbit Desktop** 即可。两者独立运行，只有 Core 提供常驻图标，关闭浏览器或退出 Desktop 不会停止 Core。
+
+- Windows x64 运行 `Orbit-Core-windows-amd64.exe`，安装到当前用户的程序目录，自动启动。以后也可以从开始菜单打开。右下角通知区域可能把图标收在向上的小箭头里。
+- macOS 13 及以上选择对应芯片的 `Orbit-Core-macos-arm64.dmg`（Apple 芯片）或 `Orbit-Core-macos-amd64.dmg`（Intel）。把 Orbit Core 拖入“应用程序”，再打开它。图标位于右上角菜单栏，无独立主窗口或 Dock 入口。
+- 首次启动自动打开[设备管理页](http://127.0.0.1:47822/)。之后单击图标打开同一页面。右键点击图标（Mac 也可按住 Control 点按）查看状态、打开管理页、切换“登录时自动启动”、重启或退出。登录启动默认关闭，指登录电脑系统后启动，无需 Orbit 账号。若 macOS 要求批准，请在系统设置的登录项里允许。重启或退出可能中断正在执行的任务。
+- 安装包内含 Node.js 和 codex-acp。请自行安装并登录所用的 Codex 或 Antigravity。连接 Tailscale，手机加入同一个网络。尚未连接时本机页面会显示引导，连接后自动刷新。首次使用如需允许 Tailscale Serve，请在本机管理页按提示操作。首次配对依赖 Tailscale HTTPS，配对后仍按设备设置选择局域网或 Tailscale。
+- 已在运行开发版时，先按原方式停止旧实例，避免占用 47821 和 47822。安装版只管理自己启动的进程，优先复用指向本机 47821 的同域名 HTTPS 8443 映射，不替换其他转发。更换 Tailscale 域名或安装助手后可右键重启。Windows 日志在 `%APPDATA%\Orbit\launcher.log`，Mac 在 `~/Library/Application Support/Orbit/launcher.log`。
+- 升级或卸载前先退出 Core。Windows 从“已安装的应用”卸载，Mac 可先关掉登录启动再移除应用。两端都保留用户配置和配对数据。下面的脚本用于开发或手工部署，无需和安装版同时启动。
+
 ## 手机验收
 
 1. 电脑打开 **http://127.0.0.1:47822/**，点击「生成配对二维码」。
@@ -35,7 +46,7 @@
 
 脚本先构建本地源码，构建失败会保留原服务。构建成功后，脚本通知旧启动器停止 Core 和转发，等端口释放后在后台启动新版。对不支持停止通知的旧版，脚本会核对两个端口的进程、程序路径和所属用户。只有新 Core 接管两个端口、就绪接口返回 204 且 Tailscale 转发已注册，命令才会报告成功。日志在 `%LOCALAPPDATA%\Orbit\core\start-*.log`。
 
-手动使用解压包时，先用 `orbit -Stop` 停掉后台实例，再在包目录运行 `.\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe`。指定 `-CoreBinary` 会在前台运行，保留窗口，按 Ctrl+C 停止。
+使用自己编译的命令行程序时，先用 `orbit -Stop` 停掉脚本启动的后台实例，再在包含脚本和程序的目录运行 `.\Start-Orbit.ps1 -CoreBinary .\orbit-core.exe`。指定 `-CoreBinary` 会在前台运行，保留窗口，按 Ctrl+C 停止。
 
 手机默认通过 [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) 的 HTTPS 端口 8443 访问 `127.0.0.1:47821`，电脑管理页独立使用 `127.0.0.1:47822`。请先在 tailnet 开启 HTTPS 与 MagicDNS，首次申请证书可能需要等待。脚本只管理本次启动的进程，前台 Serve 退出时对应的映射随之移除。
 

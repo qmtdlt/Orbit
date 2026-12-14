@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/background"
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/codexapp"
 )
 
@@ -168,6 +169,7 @@ func ConsumeCodexReset(ctx context.Context, creditID, key string) (string, error
 
 func Antigravity(ctx context.Context, path string) (Report, error) {
 	cmd := exec.CommandContext(ctx, path, "usage", "--json")
+	background.Hide(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	data, err := cmd.Output()
 	if err != nil {

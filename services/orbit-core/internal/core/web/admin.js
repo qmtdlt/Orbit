@@ -224,6 +224,13 @@ function summarizePermissions(d) {
 
 async function refresh() {
   const state = await api("/state");
+  const notice = state.launcher;
+  el("launcher").hidden = !notice?.message;
+  el("launcher-message").textContent = notice?.message || "";
+  const enable = el("launcher-enable");
+  enable.hidden = !notice?.url?.startsWith("https://login.tailscale.com/f/");
+  if (enable.hidden) enable.removeAttribute("href");
+  else enable.href = notice.url;
   const devices = state.devices || [];
   if (connectionFailed) {
     connectionFailed = false;

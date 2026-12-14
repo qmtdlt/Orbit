@@ -63,31 +63,41 @@ jobs:
           cache-dependency-path: services/orbit-core/go.sum
       - working-directory: services/orbit-core
         run: |
-          mkdir dist mac-input
-          for pair in windows-amd64 linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
-            export GOOS=${pair%-*} GOARCH=${pair#*-} CGO_ENABLED=0
-            name=Orbit-Core-$pair
-            if [[ "$GOOS" == darwin ]]; then
-              go build -trimpath -o "mac-input/orbit-core-$GOARCH" ./cmd/orbit-core
-            elif [[ "$GOOS" == windows ]]; then
-              go build -trimpath -o orbit-core.exe ./cmd/orbit-core
-              zip "dist/$name.zip" orbit-core.exe
-            else
-              go build -trimpath -o orbit-core ./cmd/orbit-core
-              tar czf "dist/$name.tar.gz" orbit-core
-            fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 nsis
+          bash packaging/windows.sh
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o orbit-core ./cmd/orbit-core
+            tar czf "dist/Orbit-Core-linux-$arch.tar.gz" orbit-core
           done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: intermediate-mac-core
-          path: services/orbit-core/mac-input/*
-          if-no-files-found: error
-          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: release-core
           path: services/orbit-core/dist/*
           if-no-files-found: error
+
+  core-macos:
+    needs: prepare
+    runs-on: macos-26
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/orbit-core/go.mod
+          cache-dependency-path: services/orbit-core/go.sum
+      - working-directory: services/orbit-core
+        run: bash packaging/mac.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intermediate-mac-core-${{ matrix.arch }}
+          path: services/orbit-core/mac-input/*.zip
+          if-no-files-found: error
+          retention-days: 1
 
   desktop:
     needs: prepare
@@ -140,7 +150,7 @@ jobs:
           if-no-files-found: error
 
   sign-macos:
-    needs: [core, desktop]
+    needs: [core-macos, desktop]
     runs-on: macos-26
     timeout-minutes: 95
     strategy:
@@ -165,7 +175,7 @@ jobs:
           path: incoming
       - uses: actions/download-artifact@v4
         with:
-          name: intermediate-mac-core
+          name: intermediate-mac-core-${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
           path: incoming
       - name: Import Developer ID and validate notary credentials
         env:
@@ -239,7 +249,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=(Orbit-Android.apk Orbit-Windows-amd64.exe Orbit-macOS-{amd64,arm64}.dmg
-                 Orbit-Core-windows-amd64.zip Orbit-Core-{linux,macos}-{amd64,arm64}.tar.gz)
+                 Orbit-Core-windows-amd64.exe Orbit-Core-macos-{amd64,arm64}.dmg
+                 Orbit-Core-linux-{amd64,arm64}.tar.gz)
           for file in "${files[@]}"; do [[ -s "$file" ]]; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Orbit $TAG" \
