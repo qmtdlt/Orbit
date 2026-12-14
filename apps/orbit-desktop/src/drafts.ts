@@ -114,7 +114,7 @@ export function saveDraft(
       const all = copy.concat(pending.flatMap((item) => item.files))
       if (ids.length === all.length) all.forEach((f, i) => blobs.set(f, ids[i]))
     },
-    !pending.length && !edit,
+    !pending.length && !edit && !!(text || copy.length || Object.keys(options).length),
   )
 }
 export async function queueFiles(tab: Tab, path: string, item: QueueItem, lease: string) {

@@ -50,10 +50,10 @@ type agySession struct {
 
 	// Only readers take batchMu. Hashing a snapshot must not hold up
 	// streamed events, Busy or the live feed.
-	batchMu        sync.Mutex
-	batchRevision  uint64
-	batchKey       string
-	cursors        map[string]agyCursor
+	batchMu       sync.Mutex
+	batchRevision uint64
+	batchKey      string
+	cursors       map[string]agyCursor
 }
 
 type agyMode struct {

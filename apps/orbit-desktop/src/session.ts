@@ -69,6 +69,7 @@ interface Approval {
 interface Writer extends OutboxState {
   state: string
   lease?: string
+  outboxVersion?: string
   permissions?: Approval[]
   suggestion?: { replyId: string; text: string }
   serialDelivery?: boolean
@@ -93,6 +94,9 @@ export interface Activity {
 }
 export interface Live {
   version: number
+  activityVersion?: number
+  thoughtVersion?: number
+  planVersion?: number
   phase: string
   planMode?: boolean
   canSetGoal?: boolean
@@ -463,30 +467,74 @@ export function useSession(tab: Tab, visible: () => boolean) {
       else delete indicators[tab.key]
     }
   }
+  // Stop both polling loops after a short idle grace period. A busy or
+  // uncertain send must still receive its receipt, approval and completion.
+  const paused = ref(false)
+  const resuming = ref(false)
+  watch(
+    () =>
+      !visible() &&
+      !preparing.value &&
+      !acquiring.value &&
+      !working.value &&
+      !configuring.value &&
+      !editingId.value &&
+      !outgoing.length &&
+      !running.value &&
+      !approvals.value.length &&
+      !writer.value.outbox?.length &&
+      !writer.value.delivering &&
+      !['opening', 'busy'].includes(writer.value.state) &&
+      !['pending', 'busy'].includes(indicators[tab.key] ?? ''),
+    (idle, _, cleanup) => {
+      if (!idle) {
+        // Core may have recycled the lease while this editor was asleep.
+        if (paused.value) resuming.value = true
+        paused.value = false
+        return
+      }
+      const timeout = window.setTimeout(() => (paused.value = true), 15000)
+      cleanup(() => clearTimeout(timeout))
+    },
+    { immediate: true },
+  )
   // Core reports busy while configuring. Ignore that transient state between initial options.
   watch(
-    [loaded, path, restoringDefaults, acquiring, () => host.policy, () => host.revoked, reload],
+    [loaded, path, restoringDefaults, acquiring, () => host.policy, () => host.revoked, reload, paused],
     async (_, __, cleanup) => {
       let cancelled = false
       cleanup(() => {
         cancelled = true
       })
-      if (!loaded.value || !session.id || host.revoked || restoringDefaults.value || acquiring.value) return
+      if (paused.value || !loaded.value || !session.id || host.revoked || restoringDefaults.value || acquiring.value) return
       let delay = 1000
       while (!cancelled) {
         try {
-          const batch = await request<Batch>('updates', { cursor })
+          // Capture the actual request base, not a local optimistic queue
+          // that may be updated while the history request is in flight.
+          const { outboxVersion, lease: previousLease, outbox, receipts } = writer.value
+          const batch = await request<Batch>('updates', { cursor, outboxVersion })
           if (cancelled) return
+          if (outboxVersion && batch.writer.lease === previousLease && batch.writer.outboxVersion === outboxVersion) {
+            batch.writer.outbox = outbox
+            batch.writer.receipts = receipts
+          }
           if (working.value && batch.writer.lease !== lease.value) {
             await wait(400)
             continue
           }
           apply(batch)
+          resuming.value = false
           error.value = ''
           delay = 1000
           await wait(writer.value.state === 'busy' ? 1200 : visible() ? 3000 : 10000)
         } catch (e) {
           if (cancelled) return
+          // An older Core after a host downgrade rejects unknown fields.
+          if (e instanceof CoreError && e.status === 400 && writer.value.outboxVersion) {
+            delete writer.value.outboxVersion
+            continue
+          }
           error.value = String(e)
           await wait(delay)
           delay = Math.min(15000, delay * 2)
@@ -496,13 +544,14 @@ export function useSession(tab: Tab, visible: () => boolean) {
     { immediate: true },
   )
   watch(
-    [lease, () => host.policy, () => host.revoked, reconnect],
+    [lease, () => host.policy, () => host.revoked, reconnect, paused, resuming],
     async (_, __, cleanup) => {
       let cancelled = false
       cleanup(() => {
         cancelled = true
       })
       const key = lease.value
+      if (paused.value || resuming.value) return
       live.value = undefined
       streamError.value = ''
       if (!key || host.revoked) return
@@ -517,11 +566,20 @@ export function useSession(tab: Tab, visible: () => boolean) {
             after,
             epoch: old?.epoch || 0,
             offset,
+            activityVersion: old?.activityVersion,
+            thoughtVersion: old?.thoughtVersion,
+            planVersion: old?.planVersion,
           })
           if (cancelled || key !== lease.value) return
           const delta = next.text || ''
           offset = (next.append ? offset : 0) + utf8.encode(delta).length
           next.text = (next.append ? old?.text || '' : '') + delta
+          if (old?.activityVersion && next.activityVersion === old.activityVersion && next.activity === undefined)
+            next.activity = old.activity
+          if (old?.thoughtVersion && next.thoughtVersion === old.thoughtVersion && next.thought === undefined)
+            next.thought = old.thought
+          if (old?.planVersion && next.planVersion === old.planVersion && next.plan === undefined)
+            next.plan = old.plan
           after = next.version
           live.value = next
           if (next.phase === 'idle' || next.activeTurn !== stoppingTurn.value) stoppingTurn.value = undefined
@@ -781,6 +839,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
       draft.value = item.text
       files.value = attachments
       nextSettings.value = item.settings || {}
+      delete writer.value.outboxVersion
       writer.value.outbox = writer.value.outbox?.filter((m) => m.id !== item.id)
       queuePreviews.delete(item.id)
       const edited = outgoing.find((m) => m.requestId === item.id)
@@ -807,6 +866,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
   const canSubmit = computed(
     () =>
       loaded.value &&
+      !resuming.value &&
       !preparing.value &&
       !editingId.value &&
       !working.value &&
@@ -904,6 +964,7 @@ export function useSession(tab: Tab, visible: () => boolean) {
       } else {
         cacheQueuePreview(requestId, local.files)
         item.queue = result
+        delete writer.value.outboxVersion
         if (!writer.value.outbox?.some((m) => m.id === requestId))
           writer.value.outbox = [...(writer.value.outbox || []), result]
       }

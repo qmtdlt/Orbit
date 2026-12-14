@@ -37,7 +37,7 @@ type Catalog struct {
 	UnavailableAgents []string
 	// Published together so display fallbacks can check the project set
 	// without waiting for a slow reader holding the catalog gate.
-	source            catalogSource
+	source catalogSource
 }
 type Message struct {
 	Role   string   `json:"role"`

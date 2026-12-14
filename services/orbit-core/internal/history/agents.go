@@ -22,6 +22,7 @@ type cachedBatch struct {
 
 type batchLoad struct {
 	done  chan struct{}
+	cancel context.CancelFunc
 	batch Batch
 	err   error
 	retry bool
@@ -223,7 +224,10 @@ func (a *Agents) retain(w *agySession) {
 	delete(a.readCache, w.id)
 	// A read started before takeover must not replace the writer's snapshot,
 	// even if this writer closes before session/load finishes.
-	delete(a.loading, w.id)
+	if loading := a.loading[w.id]; loading != nil {
+		delete(a.loading, w.id)
+		loading.cancel()
+	}
 	w.release = func() {
 		snap, snapErr := w.batch("")
 		a.mu.Lock()
@@ -273,10 +277,12 @@ func (a *Agents) Follow(ctx context.Context, id, cursor string) (Batch, error) {
 			if a.loading == nil {
 				a.loading = make(map[string]*batchLoad)
 			}
-			load = &batchLoad{done: make(chan struct{})}
+			readCtx, cancel := context.WithCancel(ctx)
+			load = &batchLoad{done: make(chan struct{}), cancel: cancel}
 			a.loading[native] = load
 			a.mu.Unlock()
-			load.batch, load.err = a.replay(ctx, native)
+			load.batch, load.err = a.replay(readCtx, native)
+			cancel()
 			a.mu.Lock()
 			load.retry = a.loading[native] != load || ctx.Err() != nil
 			if a.loading[native] == load {

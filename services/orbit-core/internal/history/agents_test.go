@@ -188,7 +188,7 @@ func TestPartialCatalogRetainsSavedFolders(t *testing.T) {
 			p.Count = 1
 			_, revision := store.snapshot()
 			healthy.catalog.Store(&Catalog{
-				source: catalogSource{store, revision},
+				source:   catalogSource{store, revision},
 				Projects: []Project{p},
 				Sessions: map[string]Session{"live": {ID: "live", Project: p.ID}},
 			})

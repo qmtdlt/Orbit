@@ -93,8 +93,9 @@ func TestDisplayCatalogSlowProviderKeepsItsOwnSnapshot(t *testing.T) {
 	if err != nil || len(cat.Sessions) != 1 || cat.Sessions["live"].ID != "live" {
 		t.Fatalf("normal catalog used a stale display fallback: %+v %v", cat, err)
 	}
-	a.agy.Projects = &ProjectStore{}
-	if len(a.agy.fallbackCatalog(true).Sessions) != 0 {
+	reconfigured := &Reader{Projects: &ProjectStore{}}
+	reconfigured.catalog.Store(a.agy.catalog.Load())
+	if len(reconfigured.fallbackCatalog(true).Sessions) != 0 {
 		t.Fatal("reused a snapshot from a different project store")
 	}
 }
