@@ -31,22 +31,34 @@ enum class ChatSendMode(val value: String, val title: String) {
     val state: String = "loading", val lease: String? = null,
     val permissions: List<ToolPermission> = emptyList(), val suggestion: ReplySuggestion? = null,
     val outbox: List<QueuedMessage> = emptyList(), val delivering: String? = null,
-    val deliveringMessageId: String? = null, val serialDelivery: Boolean = false, val receipts: Map<String, String>? = null
+    val deliveringMessageId: String? = null, val serialDelivery: Boolean = false, val receipts: Map<String, String>? = null,
+    val outboxVersion: String? = null
 ) {
+    fun hasAccepted(id: String) = receipts?.containsKey(id) == true || outbox.any { it.id == id }
+    fun reusingQueue(previous: Writer): Writer {
+        // A full empty result has receipts = {}. Only a matching, omitted snapshot may be reused.
+        if (outboxVersion == null || outboxVersion != previous.outboxVersion || receipts != null ||
+            outbox.isNotEmpty() || lease != previous.lease ||
+            (lease == null && (state != "available" || previous.state != "available"))) return this
+        return copy(outbox = previous.outbox, receipts = previous.receipts)
+    }
     fun allowsSubmission(chatDelivery: Boolean) = state == "available" || (lease != null && (state == "ready" || (chatDelivery && state == "busy")))
     val waitingItems: List<QueuedMessage> get() {
         var blocked = false
         return outbox.filter { blocked = blocked || it.failed; blocked || it.mode == "queue" }
     }
     fun settingsForNextPrompt(selections: Map<String, String>, options: List<Option>): Map<String, String>? {
-        if (selections.isEmpty()) return null
         val changed = selections.any { (id, value) -> options.find { it.id == id }?.currentValue != value }
         if (!changed && outbox.none { it.settings != null }) return null
-        val mode = options.find { it.id == "mode" }?.currentValue
-        return if (mode == null || "mode" in selections) selections else selections + ("mode" to mode)
+        // Earlier entries can change any of the displayed options before this prompt runs.
+        val snapshot = selections.toMutableMap()
+        for (option in options) if (option.id in Option.labels && option.currentValue.isNotEmpty())
+            snapshot.putIfAbsent(option.id, option.currentValue)
+        return snapshot.takeIf { it.isNotEmpty() }
     }
 }
-@Serializable data class Batch(val reset: Boolean, val cursor: String, val changes: List<Message> = emptyList(), val writer: Writer)
+@Serializable data class Batch(val reset: Boolean, val cursor: String, val changes: List<Message> = emptyList(),
+                               val writer: Writer, val truncated: Boolean = false)
 @Serializable data class Option(val configId: String, val currentValue: String, val options: List<Choice> = emptyList()) {
     @Serializable data class Choice(val value: String, val name: String, val description: String? = null)
     val id get() = configId
@@ -110,10 +122,29 @@ class SessionRestore(private val attempted: MutableSet<String> = mutableSetOf(),
     }
     fun merging(previous: Live?) = copy(
         text = if (append) previous?.text.orEmpty() + text.orEmpty() else text,
-        activity = activity ?: previous?.activity?.takeIf { activityVersion != null && activityVersion == previous.activityVersion },
-        thought = thought ?: previous?.thought?.takeIf { thoughtVersion != null && thoughtVersion == previous.thoughtVersion },
-        plan = plan ?: previous?.plan?.takeIf { planVersion != null && planVersion == previous.planVersion }
+        activity = activity ?: previous?.activity?.takeIf { activityVersion != null && activityVersion > 0 && activityVersion == previous.activityVersion },
+        thought = thought ?: previous?.thought?.takeIf { thoughtVersion != null && thoughtVersion > 0 && thoughtVersion == previous.thoughtVersion },
+        plan = plan ?: previous?.plan?.takeIf { planVersion != null && planVersion > 0 && planVersion == previous.planVersion }
     )
+}
+
+// Settings on a withdrawn entry belong to that draft, independent of later selections.
+data class PromptIntent(val mode: ChatSendMode?, val settings: Map<String, String>) {
+    constructor(item: Pending) : this(ChatSendMode.entries.find { it.value == item.mode }, item.settings.orEmpty())
+
+    fun validate(options: List<Option>) {
+        val switchingModel = settings["model"]?.let { model ->
+            options.find { it.id == "model" }?.currentValue != model
+        } == true
+        for ((id, value) in settings) {
+            // Core validates model-dependent choices after switching models.
+            if (switchingModel && (id == "reasoning_effort" || id == "fast-mode")) continue
+            val option = options.find { it.id == id }
+            if (id !in Option.labels || option == null ||
+                (option.currentValue != value && option.options.none { it.value == value }))
+                fail("这条消息的发送设置已不可用，请检查模型、思考程度、速度和操作批准后重发。")
+        }
+    }
 }
 
 @Serializable data class Pending(val requestId: String, val text: String, val mode: String? = null,

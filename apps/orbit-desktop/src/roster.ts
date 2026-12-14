@@ -4,11 +4,13 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes, randomBytes, utf8ToBytes as utf8 } from '@noble/hashes/utils.js'
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import type { Device } from './workspace'
+import { localKind } from './deviceKind'
 
 export const accessModes = { inherit: '跟随默认', prompt: '允许提问', read: '只读', deny: '禁止访问' }
 export interface Member {
   key: string
   name: string
+  deviceKind?: string
   prompt: boolean
   access?: Record<string, keyof typeof accessModes>
 }
@@ -25,6 +27,7 @@ export interface Computer {
 }
 export interface Roster {
   root: string
+  ownerDeviceKind?: string
   revision: number
   hosts: Computer[]
   clients: Member[]
@@ -37,6 +40,7 @@ export interface Join {
   key: string
   transport: string
   name: string
+  deviceKind?: string
   expires: number
 }
 export interface Offer extends Pick<Computer, 'origin' | 'policy' | 'lan'> {
@@ -69,7 +73,7 @@ export const code = (j: Join) =>
   bytesToHex(sha256(concatBytes(decode(j.key), decode(j.transport))).slice(0, 4)).toUpperCase()
 export const linkID = (url: string) => b64(sha256(utf8(url)))
 export function signed(r: Roster, secret: string): Envelope {
-  const bytes = serialize(r)
+  const bytes = serialize({ ...r, ownerDeviceKind: localKind ?? r.ownerDeviceKind })
   return { payload: b64(bytes), signature: b64(ed25519.sign(bytes, decode(secret))) }
 }
 function validAddress(h: Pick<Computer, 'origin' | 'policy' | 'lan'>) {
@@ -175,6 +179,7 @@ export function requestKeys(name: string, expires = now() + 120) {
     transport = randomBytes(32)
   const join = validateJoin({
     name: name.trim(),
+    deviceKind: localKind,
     key: publicKey(secret),
     transport: b64(x25519.getPublicKey(transport)),
     expires,

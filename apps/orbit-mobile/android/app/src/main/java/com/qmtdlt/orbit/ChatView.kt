@@ -172,7 +172,8 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
                             if (recovery != null) LinkText("返回原会话") { recovery = null; error = null }
                         } else if (creationFields != null || chat.writer.state == "loading") Hint(if (creationFields != null) "正在创建会话" else "正在同步会话")
                         val compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0 || LocalConfiguration.current.screenHeightDp < 480
-                        queueView(chat, compact, ::focus)
+                        val showsPendingRow = chat.pending != null && !chat.sending
+                        queueView(chat, compact, !showsPendingRow, ::focus)
                         chat.pending?.takeUnless { chat.sending }?.let { pending ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(pending.text.ifEmpty { pending.files.firstOrNull()?.name ?: "图片" }, Modifier.weight(1f),
@@ -242,9 +243,13 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Paper)
         .border(.8.dp, Ink.copy(.19f), RoundedCornerShape(22.dp)).padding(vertical = 2.dp)) {
-        if (chat.live?.planMode == true) Box(Modifier.padding(start = 8.dp, top = 4.dp).clip(CircleShape).background(Accent.copy(.12f))
-            .clickable(chat.canChangePlan) { togglePlan(chat) }.padding(horizontal = 10.dp, vertical = 5.dp)) {
-            Text("☷ 方案模式", fontSize = 13.sp, color = Accent)
+        if (chat.live?.planMode == true) Row(Modifier.padding(start = 8.dp, top = 2.dp).clip(CircleShape)
+            .background(Accent.copy(.12f)).clickable(chat.canChangePlan) { togglePlan(chat) }
+            .heightIn(min = 34.dp).padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Glyph(Icons.AutoMirrored.Rounded.FormatListBulleted, size = 15, color = Accent)
+            Text("方案模式", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Accent)
+            Glyph(Icons.Rounded.Close, "关闭方案模式", size = 14, color = Muted)
         }
         if (chat.loadingAttachment) Loading("正在读取附件")
         else if (chat.hasAttachments) DraftAttachmentsView(chat, compact)
@@ -337,10 +342,16 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
                     }
                 }
                 if (!approval) Section { NavRow("操作批准", controls.find { it.id == "mode" }?.currentName) { approval = true } }
-                else if (controls.any { it.id == "mode" }) Hint("此选择会用于这台电脑上同一助手的所有项目，包括新建和重新打开的对话。")
-                else Hint(if (chat.sessionID.startsWith("agy-")) "当前对话遵循 Antigravity 在电脑上的权限规则。" else "电脑尚未提供可切换的批准模式。")
-                Hint(chat.settingsHint)
-                Hint(chat.notice, Danger)
+                else if (controls.any { it.id == "mode" }) Text("此选择会用于这台电脑上同一助手的所有项目，包括新建和重新打开的对话。",
+                    Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                else Text(if (chat.sessionID.startsWith("agy-")) "当前对话遵循 Antigravity 在电脑上的权限规则。" else "电脑尚未提供可切换的批准模式。",
+                    Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                chat.settingsHint?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                }
+                chat.notice?.takeIf { it.isNotBlank() }?.let {
+                    Section { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp) }
+                }
             }
         }
     }

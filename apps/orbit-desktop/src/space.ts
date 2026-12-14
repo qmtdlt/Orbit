@@ -15,6 +15,7 @@ import {
   type Host,
 } from './workspace'
 import { load, save } from './store'
+import { knownDeviceKind, localKind } from './deviceKind'
 import * as crypto from './roster'
 import type { Roster, Envelope, Computer, Member, Offer, Join } from './roster'
 
@@ -550,7 +551,7 @@ async function synchronize(enrollId?: string) {
         if (old?.removed || (!old && id !== enrollId && !h.info.workspaceOwner && !h.info.workspaceEnroll))
           continue
         const next = profile(h, old)
-        if (JSON.stringify(next) !== JSON.stringify(old))
+        if (JSON.stringify(next) !== JSON.stringify(old) || (localKind && !roster.value!.ownerDeviceKind))
           await edit((r) => {
             const index = r.hosts.findIndex((c) => c.id === id)
             if (index >= 0) r.hosts[index] = next
@@ -648,7 +649,7 @@ export function authorize(j: Join, prompt: boolean) {
   return exclusive(() =>
     edit((r) => {
       if (r.clients.some((m) => m.key === j.key) || j.key === r.root) throw Error('此设备已加入')
-      r.clients.push({ key: j.key, name: j.name, prompt })
+      r.clients.push({ key: j.key, name: j.name, prompt, deviceKind: knownDeviceKind(j.deviceKind) })
     }, j),
   )
 }

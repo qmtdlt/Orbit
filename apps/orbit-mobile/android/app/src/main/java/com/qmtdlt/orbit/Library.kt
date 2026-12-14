@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -109,7 +110,7 @@ import kotlinx.coroutines.*
         }
         RefreshArea({ load(true) }) {
             LazyColumn(Modifier.fillMaxSize(), state) {
-                error?.let { issue -> item { LinkText("$issue · 重试") { scope.launch { load(true) } } } }
+                error?.let { issue -> item { RetryBanner(issue, Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) { scope.launch { load(true) } } } }
                 if (projects.isEmpty() && (legacy != null || core.cachedLibrary != null))
                     item { EmptyView("还没有项目", "点右上角的加号，选择这台电脑上的文件夹。", Icons.Outlined.Folder) }
                 else if (projects.isEmpty() && error == null) item { FormRow("正在读取项目") { Spinner() } }
@@ -129,7 +130,7 @@ import kotlinx.coroutines.*
                     if (open) {
                         val rows = legacyRows[project.id].takeIf { legacy != null } ?: core.cachedLibrary?.let { it.sessionsByProject[project.id].orEmpty() }
                         errors[project.id]?.let { issue ->
-                            item { LinkText("$issue · 重试") { scope.launch { loadSessions(project) } } }
+                            item { RetryBanner(issue, Modifier.padding(start = 52.dp, end = 20.dp, top = 4.dp, bottom = 4.dp)) { scope.launch { loadSessions(project) } } }
                         }
                         conversationRows(home, core, project, rows, legacy != null && rows == null && errors[project.id] == null,
                             archivingID) { archiving = it }
@@ -220,3 +221,13 @@ private fun LazyListScope.conversationRows(home: HomeState, core: Connection, pr
     if (rename) ConversationRenameAlert(link) { rename = false }
 }
 @Composable private fun symbol(icon: ImageVector, name: String, enabled: Boolean) = Glyph(icon, name, 14, Muted.copy(if (enabled) 1f else .4f))
+@Composable private fun RetryBanner(message: String, modifier: Modifier = Modifier, retry: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Row(modifier.fillMaxWidth().clip(shape).background(Panel).border(.75.dp, Orange.copy(.28f), shape)
+        .clickable(onClick = retry).heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Glyph(Icons.Rounded.Warning, size = 16, color = Orange)
+        Text(message, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp)
+        Text("重试", color = Orange, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}

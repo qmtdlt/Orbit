@@ -16,6 +16,8 @@ import kotlinx.serialization.Serializable
 private const val completionChannel = "orbit.completion"
 private const val openCompletion = "com.qmtdlt.orbit.OPEN_COMPLETION"
 private const val watchesKey = "orbit.completion.watch"
+// The worker and the foreground store use separate Vault instances.
+private val watchesLock = Any()
 private const val preference = "orbit.completion.requested"
 private const val detailsPreference = "orbit.pushDetails"
 private const val workName = "orbit.completion.background"
@@ -25,7 +27,8 @@ private fun NotificationManager.allowed() = areNotificationsEnabled() &&
 
 // Notification metadata stays encrypted on this device. No APNs tokens or cookies go into WorkManager.
 @Serializable private data class Watch(val scope: String, val id: String, val modern: Boolean,
-    val title: String? = null, val subtitle: String? = null, val cursor: String = "") {
+    val title: String? = null, val subtitle: String? = null, var cursor: String = "",
+    var outboxVersion: String? = null, var historyLimited: Boolean = false) {
     val key get() = didNotify(scope, id)
 }
 private fun watch(core: Connection, id: String, details: Boolean): Watch {
@@ -96,7 +99,7 @@ class CompletionNotifications(private val store: DeviceStore) {
         watching?.cancel()
         registered.clear()
         scheduler.cancelUniqueWork(workName)
-        store.vault.remove(watchesKey)
+        synchronized(watchesLock) { store.vault.remove(watchesKey) }
     }
     fun register(core: Connection, showDetails: Boolean) {
         if (!enabled || !core.isPaired) return
@@ -148,7 +151,7 @@ class CompletionNotifications(private val store: DeviceStore) {
         CompletionWorker.foreground = !value
         if (!value) {
             scheduler.cancelUniqueWork(workName)
-            store.vault.remove(watchesKey)
+            synchronized(watchesLock) { store.vault.remove(watchesKey) }
             return
         }
         watching?.cancel()
@@ -156,7 +159,7 @@ class CompletionNotifications(private val store: DeviceStore) {
         val watches = store.devices.flatMap { core -> core.activity.running.map { watch(core, it, showDetails) } }
         if (watches.isEmpty()) return
         runCatching {
-            store.vault.save(watches, watchesKey)
+            synchronized(watchesLock) { store.vault.save(watches, watchesKey) }
             val request = OneTimeWorkRequest.Builder(CompletionWorker::class.java)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setInitialDelay(12, TimeUnit.SECONDS).setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.SECONDS).build()
@@ -173,10 +176,12 @@ class CompletionWorker(context: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun doWork(): Result {
         if (foreground || !defaults.getBoolean(preference, false) ||
             !requireNotNull(applicationContext.getSystemService(NotificationManager::class.java)).allowed()) return Result.success()
-        val watches = vault.load<List<Watch>>(watchesKey) ?: return Result.success()
+        val original = synchronized(watchesLock) { vault.load<List<Watch>>(watchesKey) } ?: return Result.success()
+        val watches = original.map { it.copy() }
         val paired = vault.read<List<PairedHost>>("paired-hosts") ?: return Result.success()
         var pending = false
         for (host in paired) {
+            if (host.renewal != null) continue
             if (foreground) return Result.success()
             val running = vault.load<Map<String, ConversationActivity.Status>>("orbit.activity." + host.scopeKey).orEmpty()
             val list = watches.filter { it.scope == host.scopeKey && running[it.id] == ConversationActivity.Status.running &&
@@ -200,17 +205,30 @@ class CompletionWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 } finally { router.reset() }
             }
         }
-        return if (pending && runAttemptCount < 80 && !foreground) Result.retry() else Result.success()
+        if (!pending || runAttemptCount >= 80 || foreground) return Result.success()
+        if (original != watches) synchronized(watchesLock) {
+            // Do not overwrite a new set of watches after returning to the foreground.
+            if (!foreground && vault.load<List<Watch>>(watchesKey) == original)
+                runCatching { vault.save(watches, watchesKey) }
+        }
+        return Result.retry()
     }
     private suspend fun check(host: PairedHost, sessions: HostSessions, item: Watch): Boolean {
         val base = "v1/sessions/${item.id}/"
-        suspend fun read(path: String, body: kotlinx.serialization.json.JsonObject) = OrbitHTTP.fetch(base + path, body,
+        suspend fun read(path: String, body: kotlinx.serialization.json.JsonObject?) = OrbitHTTP.fetch(base + path, body,
             sessions.endpoint.url, host.credentials.ticket, sessions.transfers, 32000, host.credentials.origin)
-        val response = read("updates", fields("cursor" to item.cursor))
-        val update = withContext(Dispatchers.Default) { json.decodeFromString<Batch>(response.data.decodeToString()) }
+        val reader = SessionUpdates(item.historyLimited)
+        val update = try {
+            reader.read(item.cursor, item.outboxVersion) { path, body -> read(path, body).data }
+        } finally { item.historyLimited = reader.historyLimited }
         val writer = update.writer
         if (writer.outbox.firstOrNull()?.failed == true) return true
-        if (writer.state == "busy") return false
+        if (writer.state == "busy") {
+            // Only echo a version when its queue head is known not to have failed.
+            item.outboxVersion = writer.outboxVersion
+            if (update.changes.lastOrNull()?.role != "assistant") item.cursor = update.cursor
+            return false
+        }
         val last = update.changes.lastOrNull()?.takeIf { it.role == "assistant" }
         val live = if (writer.lease != null && item.modern) {
             val reply = read("live", fields("lease" to writer.lease, "after" to 0))

@@ -54,8 +54,7 @@ private val LocalInSheet = staticCompositionLocalOf { false }
 
 @Composable internal fun Modifier.pageSize() = if (LocalInSheet.current) fillMaxWidth() else fillMaxSize()
 
-@Composable fun OrbitTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+@Composable fun OrbitTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val black = Color.Black
     val white = Color.White
     val colors = if (dark) darkColorScheme(primary = white, onPrimary = black, background = black, onBackground = white,
@@ -120,11 +119,12 @@ private val LocalInSheet = staticCompositionLocalOf { false }
 }
 @Composable fun Separator() = HorizontalDivider(Modifier.padding(start = 16.dp), thickness = .5.dp, color = Ink.copy(.13f))
 @Composable fun FormRow(title: String, detail: String? = null, color: Color = Ink, icon: ImageVector? = null,
-                        click: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {}) {
+                        click: (() -> Unit)? = null, leading: @Composable (() -> Unit)? = null,
+                        trailing: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().then(if (click != null) Modifier.clickable(onClick = click) else Modifier)
         .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) Glyph(icon, size = 20, color = color)
+        if (leading != null) leading() else if (icon != null) Glyph(icon, size = 20, color = color)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = color, fontSize = 17.sp, lineHeight = 22.sp)
             if (!detail.isNullOrEmpty()) Text(detail, color = Muted, fontSize = 13.sp, lineHeight = 17.sp)
@@ -148,12 +148,13 @@ object OrbitSwitchStyle {
 }
 object OrbitProminentButtonStyle {
     @Composable fun makeBody(title: String, icon: ImageVector?, enabled: Boolean, full: Boolean, tint: Color, action: () -> Unit) {
+        val contentColor = if (enabled) Paper else Muted
         Row(Modifier.then(if (full) Modifier.fillMaxWidth() else Modifier).clip(if (full) RoundedCornerShape(16.dp) else CircleShape)
             .background(tint.copy(alpha = if (enabled) 1f else .25f)).clickable(enabled, onClick = action)
             .heightIn(min = if (full) 52.dp else 42.dp).padding(horizontal = 18.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) { Glyph(icon, color = Paper); Spacer(Modifier.width(8.dp)) }
-            Text(title, color = Paper, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            if (icon != null) { Glyph(icon, color = contentColor); Spacer(Modifier.width(8.dp)) }
+            Text(title, color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }

@@ -12,14 +12,20 @@ import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,7 +57,7 @@ suspend fun authenticate(context: android.content.Context, reason: String) = sus
     FormRow(title) { Text(value, Modifier.weight(1.5f, false), color = Muted, fontSize = 15.sp,
         textAlign = TextAlign.End, fontFamily = if (mono) FontFamily.Monospace else null) }
 }
-@Composable private fun qr(text: String, size: Int = 280) {
+@Composable private fun qr(text: String, size: Int = 240) {
     val bitmap by produceState<Bitmap?>(null, text) {
         value = withContext(Dispatchers.Default) {
             runCatching {
@@ -61,9 +67,14 @@ suspend fun authenticate(context: android.content.Context, reason: String) = sus
             }.getOrNull()
         }
     }
-    Box(Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
-        bitmap?.let { Image(it.asImageBitmap(), "工作空间邀请二维码", Modifier.size(size.dp),
-            filterQuality = androidx.compose.ui.graphics.FilterQuality.None) }
+    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 14.dp), contentAlignment = Alignment.Center) {
+        bitmap?.let {
+            val shape = RoundedCornerShape(14.dp)
+            Box(Modifier.clip(shape).background(Color.White).border(.5.dp, Ink.copy(.08f), shape).padding(14.dp)) {
+                Image(it.asImageBitmap(), "工作空间邀请二维码", Modifier.size(size.dp),
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.None)
+            }
+        }
     }
 }
 @Composable private fun copyButton(store: DeviceStore, title: String, value: String) {
@@ -97,7 +108,7 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
     else -> status[host.id] ?: "等待连接"
 }
 @Composable private fun computerRow(name: String, os: String?, status: String, open: () -> Unit) {
-    FormRow(name, icon = if (os == "darwin") Icons.Rounded.LaptopMac else Icons.Rounded.DesktopWindows, click = open) {
+    FormRow(name, leading = { WorkspaceDeviceIcon(WorkspaceDevice.computer(os, name)) }, click = open) {
         Text(status, Modifier.weight(1f, false), fontSize = 14.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Glyph(Icons.Rounded.ChevronRight, color = Muted, size = 18)
     }
@@ -105,12 +116,16 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
 @Composable private fun computers(store: DeviceStore, roster: SpaceRoster?, open: (String) -> Unit) {
     val space = store.workspace
     val hosts = roster?.hosts.orEmpty().filter { space.owner || !it.removed }
+    val extra = store.devices.filter { d -> hosts.none { it.origin == d.record.credentials.origin } }
     Section("我的电脑") {
-        hosts.forEach { host ->
-            computerRow(space.title(host), host.os, space.hostStatus(host, roster?.revision ?: 0)) { open(host.origin) }
-            Separator()
+        hosts.forEachIndexed { index, host ->
+            if (index > 0) Separator()
+            val os = host.os?.takeIf { it.isNotBlank() }
+                ?: store.devices.find { it.record.credentials.origin == host.origin }?.record?.os
+            computerRow(space.title(host), os, space.hostStatus(host, roster?.revision ?: 0)) { open(host.origin) }
         }
-        store.devices.filter { d -> hosts.none { it.origin == d.record.credentials.origin } }.forEach { device ->
+        extra.forEachIndexed { index, device ->
+            if (hosts.isNotEmpty() || index > 0) Separator()
             computerRow(device.name, device.record.os, space.status[device.record.originKey] ?: device.routeLabel ?: "未连接") {
                 open(device.record.credentials.origin)
             }
@@ -120,8 +135,10 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
 @Composable private fun clientRow(space: Workspace, member: SpaceMember, open: () -> Unit) {
     val customized = space.roster?.hosts?.any { !it.removed &&
         (member.mode(it.id) != HostAccess.inherit || space.entry(member, it)?.limit != null) } == true
-    FormRow(member.name + if (member.key == space.localKey) " · 本机" else "",
-        icon = if (member.name.contains("ipad", true)) Icons.Rounded.TabletMac else Icons.Rounded.PersonOutline,
+    val local = member.key == space.localKey
+    val device = WorkspaceDevice.client(if (local) space.localDeviceKind else member.deviceKind, member.name)
+    FormRow(member.name + if (local) " · 本机" else "",
+        leading = { WorkspaceDeviceIcon(device) },
         click = open.takeIf { space.owner }) {
         Text(if (customized) "单独设置" else if (member.prompt) "可提问" else "只读", color = Muted, fontSize = 15.sp)
         if (space.owner) Glyph(Icons.Rounded.ChevronRight, color = Muted, size = 18)
@@ -130,7 +147,8 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
 @Composable private fun clients(space: Workspace, r: SpaceRoster, open: (String) -> Unit, generateInvite: (Boolean) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Section("我的客户端", footer = if (space.owner && !space.serviceReady) "连接一台共享电脑后即可邀请。" else null) {
-        FormRow(if (space.owner) "管理端 · 本机" else "管理端", icon = Icons.Rounded.ManageAccounts)
+        val manager = WorkspaceDevice.client(if (space.owner) space.localDeviceKind else r.ownerDeviceKind)
+        FormRow(if (space.owner) "管理端 · 本机" else "管理端", leading = { WorkspaceDeviceIcon(manager, owner = true) })
         for (member in r.clients) { Separator(); clientRow(space, member) { open(member.key) } }
         if (space.owner) {
             Separator()
@@ -241,8 +259,13 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
         TopBar("设备与授权", close) { if (approving || space.syncing) Spinner() }
         if (!store.loaded) EmptyView("无法读取设备", store.notice.orEmpty()) { LinkText("重新读取设备") { store.restore() } }
         else Form {
-            Hint(invitation.notice)
-            Hint(invitation.failure ?: transfer.message ?: space.error, Danger)
+            val notice = invitation.notice?.takeIf { it.isNotBlank() }
+            val failure = (invitation.failure ?: transfer.message ?: space.error)?.takeIf { it.isNotBlank() }
+            if (notice != null || failure != null) Section {
+                if (notice != null) Text(notice, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Muted, fontSize = 14.sp, lineHeight = 19.sp)
+                if (notice != null && failure != null) Separator()
+                if (failure != null) Text(failure, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp)
+            }
             when {
                 roster != null && space.owner && join != null -> {
                     Section("请与新设备核对确认码", footer = "新设备可以读取所有当前和今后共享的电脑。允许提问后，可在已许可的电脑上执行任务。") {
@@ -325,8 +348,9 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
                 else -> {
                     if (store.devices.isNotEmpty()) {
                         computers(store, null) { computer = it }
-                        if (space.syncing) FormRow("正在同步授权…") { Spinner() }
-                        else Hint("用本机邀请其他客户端，需要在配对时勾选「管理这台电脑的授权」。已有配对可在电脑管理页开启远程管理。")
+                        if (space.syncing) Section { FormRow("正在同步授权…") { Spinner() } }
+                        else Text("用本机邀请其他客户端，需要在配对时勾选「管理这台电脑的授权」。已有配对可在电脑管理页开启远程管理。",
+                            Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                     Section("接受邀请") { scanButton(); Separator(); linkField("粘贴管理端的邀请链接", ::parse) }
                     advanced {
@@ -364,11 +388,15 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
             ToggleRow("允许提问", member.prompt) { save { space.setPrompt(member, it) } }
         }
         Section("电脑访问权限", footer = "选择「跟随默认权限」可清除单独设置。离线电脑收到更新后生效。") {
-            space.roster?.hosts?.filterNot { it.removed }?.forEach { host ->
+            val hosts = space.roster?.hosts.orEmpty().filterNot { it.removed }
+            hosts.forEachIndexed { index, host ->
+                if (index > 0) Separator()
                 accessRow(space, member, host) { save { space.setAccess(it, member, host) } }
             }
         }
-        Hint(error, Danger)
+        error?.takeIf { it.isNotBlank() }?.let { message ->
+            Section { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp) }
+        }
         Section { FormRow("移除客户端", color = Danger, click = { removing = true }) }
     }
     if (removing) Alert("移除「${member.name}」？", "移除后将失去已纳入管理的电脑访问权。尚未合并的独立配对不受影响。",
@@ -394,7 +422,6 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
     if (supported && !blocked) PickerRow(space.title(host), selected, HostAccess.entries, { it.title }, change = change)
     else ValueRow(space.title(host), selected.title)
     Text(status, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), color = Muted, fontSize = 12.sp)
-    Separator()
 }
 @Composable private fun ComputerAccessView(store: DeviceStore, origin: String, close: () -> Unit) {
     val space = store.workspace
@@ -432,38 +459,56 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
     RefreshArea({ update() }) {
         Form {
             if (current != null) Section {
-                if (space.owner) ToggleRow("共享给客户端", !current.removed) {
-                    if (it) setShared(current, true) else stopSharing = true
-                } else if (space.paused(current.id)) FormRow("重新连接", color = Blue, click = {
-                    try { space.pause(current.id, false) } catch (e: Exception) { error = e.reason() }
-                })
+                if (space.owner) {
+                    ToggleRow("共享给客户端", !current.removed) {
+                        if (it) setShared(current, true) else stopSharing = true
+                    }
+                    Separator()
+                } else if (space.paused(current.id)) {
+                    FormRow("重新连接", color = Blue, click = {
+                        try { space.pause(current.id, false) } catch (e: Exception) { error = e.reason() }
+                    })
+                    Separator()
+                }
                 ValueRow("同步状态", space.status[current.id] ?: "等待同步")
             }
             if (core != null) {
                 Section("本机") {
                     ValueRow("通讯方式", core.policy.title)
-                    core.hostInfo["mode"]?.let { ValueRow("访问权限", if (it == "prompt") "可提问" else "只读") }
+                    core.hostInfo["mode"]?.let {
+                        Separator()
+                        ValueRow("访问权限", if (it == "prompt") "可提问" else "只读")
+                    }
                 }
-                if (busy) Spinner()
+                if (busy) Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) { Spinner() }
                 if (entries.isNotEmpty()) Section("其他设备", footer = "开关只控制这台电脑的提问权限。已加入的普通客户端连接后会自动合并，其他独立设备可通过邀请加入。") {
-                    entries.forEach { entry ->
-                        FormRow(entry.name) {
+                    entries.forEachIndexed { index, entry ->
+                        if (index > 0) Separator()
+                        FormRow(entry.name, detail = if (entry.protectedEntry) null else if (entry.prompt) "允许提问" else "只读") {
                             if (entry.protectedEntry) Hint("管理端")
                             else {
-                                Box(Modifier.clickable(enabled = !busy && (entry.prompt || entry.canAllow)) {
-                                    scope.launch { update(fields("id" to entry.id, "allow" to !entry.prompt)) }
-                                }) { OrbitSwitchStyle.makeBody(entry.prompt) }
-                                LinkText("撤销", Danger, !busy) { removing = entry }
+                                val canToggle = !busy && (entry.prompt || entry.canAllow)
+                                Box(Modifier.alpha(if (canToggle) 1f else .45f)
+                                    .semantics { contentDescription = "允许${entry.name}提问" }
+                                    .clickable(enabled = canToggle) {
+                                        scope.launch { update(fields("id" to entry.id, "allow" to !entry.prompt)) }
+                                    }) { OrbitSwitchStyle.makeBody(entry.prompt) }
+                                Spacer(Modifier.width(4.dp))
+                                LinkText("撤销", Danger, !busy, size = 15) { removing = entry }
                             }
                         }
                     }
                 }
                 if (!busy && current == null && core.hostInfo["manageAccess"] == null)
-                    Hint("仅本机连接。如需管理普通配对，请在电脑上为本机开启远程管理。")
+                    Text("仅本机连接。如需管理普通配对，请在电脑上为本机开启远程管理。",
+                        Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
             }
-            if (error != null) {
-                Hint(error)
-                LinkText("重新读取", Blue) { scope.launch { update() } }
+            error?.takeIf { it.isNotBlank() }?.let { message ->
+                Section {
+                    Text(message, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp)
+                    Separator()
+                    FormRow("重新读取", color = Blue, click = { scope.launch { update() } })
+                }
             }
         }
     }

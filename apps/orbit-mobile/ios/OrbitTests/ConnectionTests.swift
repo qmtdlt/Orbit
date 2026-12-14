@@ -25,6 +25,17 @@ final class ConnectionTests: XCTestCase {
         XCTAssertEqual(DeviceCardDestination.end.moving([mac, win], in: ids), [linux, mac, win])
     }
 
+    func testWorkspaceDeviceIconsPreferPlatformOverLegacyNames() {
+        XCTAssertEqual(WorkspaceDeviceKind.computer(os: "linux", name: "Win"), .linux)
+        XCTAssertEqual(WorkspaceDeviceKind.computer(os: "darwin", name: "电脑"), .mac)
+        XCTAssertEqual(WorkspaceDeviceKind.client("androidTablet", name: "iPad"), .androidTablet)
+        XCTAssertEqual(WorkspaceDeviceKind.client(nil, name: "Orbit · Windows"), .windows)
+        XCTAssertEqual(WorkspaceDeviceKind.client(nil, name: "DT1901A"), .android)
+        XCTAssertEqual(WorkspaceDeviceKind.client(nil, name: "我的 iPhone"), .iphone)
+        XCTAssertNil(WorkspaceDeviceKind.client("future", name: "Machine"))
+        XCTAssertNil(WorkspaceDeviceKind.computer(os: nil, name: "电脑"))
+    }
+
     func testWorkspaceNameSurvivesOfflineEditsAndDelayedReplies() throws {
         let host = try JSONDecoder().decode(SpaceHost.self, from: Data(
             #"{"id":"pc","origin":"https://orbit.example","name":"qmtdlt","nickname":"旧名称","policy":"automatic","removed":false}"#.utf8
@@ -80,25 +91,83 @@ final class ConnectionTests: XCTestCase {
         XCTAssertThrowsError(try SpaceInvite.parse(SpaceInvite.prefix + "bad"))
     }
 
+    @MainActor func testInvitationReviewsEachRequestOnceWithOfferedPermissions() async throws {
+        let invitation = WorkspaceInvitation()
+        let join = JoinLink(key: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
+                            transport: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
+                            name: "Orbit · Windows", expires: Int64(Date().timeIntervalSince1970) + 30)
+        // The main actor can handle the button only after review suspends for a decision.
+        let first = Task { @MainActor in
+            let request = try XCTUnwrap(invitation.approval)
+            XCTAssertEqual(request.name, join.name)
+            XCTAssertTrue(request.prompt)
+            request.decide(.reject)
+            request.decide(.allow)
+            return request
+        }
+        let denied = try await invitation.review(join, prompt: true)
+        let previous = try await first.value
+        XCTAssertEqual(denied, .reject)
+        XCTAssertNil(invitation.approval)
+
+        let second = Task { @MainActor in
+            let request = try XCTUnwrap(invitation.approval)
+            XCTAssertNotEqual(previous.id, request.id)
+            XCTAssertFalse(request.prompt)
+            previous.decide(.reject)
+            request.decide(.allow)
+        }
+        let allowed = try await invitation.review(join, prompt: false)
+        try await second.value
+        XCTAssertEqual(allowed, .allow)
+        XCTAssertNil(invitation.approval)
+    }
+
+    @MainActor func testCancelledAndExpiredInvitationsCannotBeApproved() async throws {
+        let invitation = WorkspaceInvitation()
+        let join = JoinLink(key: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,
+                            transport: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation,
+                            name: "Android", expires: Int64(Date().timeIntervalSince1970) + 30)
+        let dismiss = Task { @MainActor in
+            let request = try XCTUnwrap(invitation.approval)
+            invitation.cancel()
+            request.decide(.allow)
+        }
+        do {
+            _ = try await invitation.review(join, prompt: false)
+            XCTFail("Closing the invitation must cancel the pending review")
+        } catch is CancellationError {}
+        try await dismiss.value
+        XCTAssertNil(invitation.approval)
+
+        let expired = JoinLink(key: join.key, transport: join.transport, name: join.name, expires: 0)
+        do {
+            _ = try await invitation.review(expired, prompt: true)
+            XCTFail("An expired request must not be offered for approval")
+        } catch is OrbitFailure {}
+        XCTAssertNil(invitation.approval)
+    }
+
     func testWorkspaceLinkAndEncryptedReply() throws {
         let signer = Curve25519.Signing.PrivateKey()
         let client = Curve25519.Signing.PrivateKey()
         let recipient = Curve25519.KeyAgreement.PrivateKey()
         let sender = Curve25519.KeyAgreement.PrivateKey()
         let request = JoinLink(key: client.publicKey.rawRepresentation, transport: recipient.publicKey.rawRepresentation,
-                               name: "客户现场 iPad", expires: Int64(Date().timeIntervalSince1970) + 120)
+                               name: "客户现场 iPad", expires: Int64(Date().timeIntervalSince1970) + 120, deviceKind: "ipad")
         let link = JoinLink.request + JoinLink.encode(try JSONEncoder().encode(request))
         let parsed = try JoinLink.parse("  " + link + "\n")
         XCTAssertEqual(parsed.code, request.code)
         XCTAssertEqual(parsed.id, request.id)
+        XCTAssertEqual(parsed.deviceKind, "ipad")
         let expired = JoinLink(key: request.key, transport: request.transport, name: request.name, expires: 0)
         let old = JoinLink.request + JoinLink.encode(try JSONEncoder().encode(expired))
         XCTAssertThrowsError(try JoinLink.parse(old))
         XCTAssertThrowsError(try JoinLink.parse("https://example.org/#pair=abc"))
 
         let root = signer.publicKey.rawRepresentation.base64EncodedString()
-        let member = SpaceMember(key: parsed.id, name: parsed.name, prompt: false)
-        let roster = SpaceRoster(root: root, revision: 1, hosts: [], clients: [member])
+        let member = SpaceMember(key: parsed.id, name: parsed.name, prompt: false, deviceKind: parsed.deviceKind)
+        let roster = SpaceRoster(root: root, revision: 1, hosts: [], clients: [member], ownerDeviceKind: "iphone")
         let envelope = try SignedRoster(roster, signer: signer)
         let secret = try parsed.secret(sender, remote: parsed.transport)
         let packet = try parsed.seal(envelope, using: secret, sender: sender.publicKey)
@@ -112,6 +181,7 @@ final class ConnectionTests: XCTestCase {
         let data = try ChaChaPoly.open(box, using: key)
         let restored = try JSONDecoder().decode(SignedRoster.self, from: data)
         XCTAssertEqual(try restored.verified(root: root).clients, [member])
+        XCTAssertEqual(try restored.verified(root: root).ownerDeviceKind, "iphone")
         XCTAssertThrowsError(try restored.verified(root: member.key))
     }
 

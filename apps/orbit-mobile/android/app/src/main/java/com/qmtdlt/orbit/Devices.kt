@@ -19,6 +19,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -54,7 +56,9 @@ private fun deviceOS(value: String?) = when (value?.lowercase()) {
     val os = deviceOS(core.record.os)
     when (os) {
         "linux" -> AsyncImage(ImageRequest.Builder(LocalContext.current).data("file:///android_asset/linux.svg")
-            .decoderFactory(SvgDecoder.Factory()).build(), "Linux", Modifier.size(size.dp))
+            .decoderFactory(SvgDecoder.Factory()).build(), "Linux", Modifier.size(size.dp),
+            alpha = if (secondary) .68f else 1f,
+            colorFilter = if (secondary) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null)
         "windows" -> Glyph(Icons.Rounded.GridView, "Windows", size, if (secondary) Muted else Color(0xff32ade6))
         "macos" -> Glyph(Icons.Rounded.LaptopMac, "macOS", size, if (secondary) Muted else Blue)
         else -> Glyph(Icons.Rounded.DesktopWindows, "电脑", size, if (secondary) Muted else Color(0xff00c7be))
@@ -95,7 +99,16 @@ private fun deviceOS(value: String?) = when (value?.lowercase()) {
                     } && libraries.errors.isEmpty()) Hint("电脑上还没有项目或对话。")
                     store.devices.forEach { device ->
                         libraries.errors[device.id]?.let { issue ->
-                            LinkText("${device.name} · ${issue.message} · 重试", size = 15) { scope.launch { libraries.load(device, true) } }
+                            val shape = RoundedCornerShape(12.dp)
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(shape).background(Panel)
+                                .border(.75.dp, Orange.copy(.28f), shape)
+                                .clickable { scope.launch { libraries.load(device, true) } }
+                                .heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Glyph(Icons.Rounded.Warning, size = 16, color = Orange)
+                                Text("${device.name} · ${issue.message}", Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp)
+                                Text("重试", color = Orange, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
                             LaunchedEffect(active, issue, device.id) {
                                 if (active && issue.retryDelay != null) { delay(issue.retryDelay * 1000); libraries.load(device, true, issue) }
                             }
@@ -250,8 +263,7 @@ private data class RecentShortcut(val id: VisitID, val agent: ProjectAgent, val 
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (project) Glyph(Icons.Outlined.Folder, size = 24) else AgentIcon(row.agent)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(row.title, maxLines = if (project) 2 else 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (project) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(row.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         icon(row.core, true)
                         Text(row.detail, maxLines = 1, fontSize = 12.sp, lineHeight = 16.sp, color = Muted, overflow = TextOverflow.Ellipsis)

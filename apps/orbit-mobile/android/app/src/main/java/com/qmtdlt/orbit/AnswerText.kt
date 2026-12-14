@@ -151,10 +151,12 @@ private fun formatted(value: String, linkColor: Color, fill: Color) = buildAnnot
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         answer.parts.forEachIndexed { index, part ->
             when (part) {
-                is AnswerPart.Code -> Column(Modifier.fillMaxWidth().background(Muted.copy(.09f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp)) {
+                is AnswerPart.Code -> Column(Modifier.fillMaxWidth().background(Muted.copy(.09f), RoundedCornerShape(12.dp))
+                    .border(.5.dp, Ink.copy(.06f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(part.language.ifEmpty { "代码" }, Modifier.weight(1f), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        ActionIcon(if (copied == index) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制代码", size = 16) {
+                        Text(part.language.ifEmpty { "代码" }, Modifier.weight(1f), color = Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        ActionIcon(if (copied == index) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制代码",
+                            color = if (copied == index) Ink else Muted, size = 16) {
                             clipboard.setText(AnnotatedString(part.value)); copied = index
                         }
                     }

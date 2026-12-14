@@ -76,9 +76,13 @@ fun togglePlan(chat: Chat) {
             when {
                 error != null -> item { EmptyView("无法读取插件", error.orEmpty(), Icons.Rounded.ErrorOutline) { LinkText("重试") { attempt++ } } }
                 catalog == null -> item { FormRow("正在读取电脑上的插件") { Spinner() } }
-                catalog?.pluginsUnavailable == true -> item { LinkText("暂时无法读取插件，点此重试") { attempt++ } }
-                plugins.isEmpty() && skills.isEmpty() -> item { EmptyView(if (query.isEmpty()) "当前会话没有可用的插件或技能" else "没有搜索结果",
-                    query, Icons.Rounded.Extension) }
+                else -> {
+                    if (catalog?.pluginsUnavailable == true) item { LinkText("暂时无法读取插件，点此重试", Accent) { attempt++ } }
+                    if (plugins.isEmpty() && skills.isEmpty() && (query.isNotEmpty() || catalog?.pluginsUnavailable == false)) {
+                        item { EmptyView(if (query.isEmpty()) "当前会话没有可用的插件或技能" else "没有搜索结果",
+                            query, Icons.Rounded.Extension) }
+                    }
+                }
             }
             if (plugins.isNotEmpty()) item { GroupTitle("已添加") }
             itemsIndexed(plugins, key = { _, p -> "plugin/" + p.id }) { index, p ->
@@ -110,7 +114,9 @@ fun togglePlan(chat: Chat) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).clickable(onClick = insert).heightIn(min = 52.dp).padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+                val iconShape = RoundedCornerShape(6.dp)
+                Box(Modifier.size(24.dp).clip(iconShape).background(if (file != null) Color.White else Rail)
+                    .border(.5.dp, Ink.copy(if (file != null) .08f else .12f), iconShape), contentAlignment = Alignment.Center) {
                     if (file != null) {
                         val model = ImageRequest.Builder(context).data("file:///android_asset/plugins/$file")
                         if (file.endsWith(".svg")) model.decoderFactory(SvgDecoder.Factory())
@@ -123,7 +129,7 @@ fun togglePlan(chat: Chat) {
                         "pages" -> Icons.Rounded.ContentCopy
                         "video-tool" -> Icons.Rounded.Movie
                         else -> if (title == "Apple Music") Icons.Rounded.MusicNote else Icons.Rounded.Extension
-                    }, size = 18, color = Color.Black.copy(.8f))
+                    }, size = 16, color = Ink)
                 }
                 Text(title, fontSize = 17.sp)
             }

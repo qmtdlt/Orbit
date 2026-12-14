@@ -51,6 +51,16 @@ private fun planIcon(status: String) = when (status) {
     "in_progress" -> Icons.Rounded.RadioButtonChecked
     else -> Icons.Rounded.RadioButtonUnchecked
 }
+@Composable private fun planColor(status: String) = when (status) {
+    "completed" -> Success.copy(.85f)
+    "in_progress" -> Ink
+    else -> Muted
+}
+@Composable private fun stepColor(status: String) = when (status) {
+    "failed" -> Danger
+    "in_progress" -> Ink
+    else -> Muted
+}
 @Composable private fun TextHighlight(width: Float): Brush {
     val transition = rememberInfiniteTransition(label = "progress")
     val fraction by transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1350, easing = LinearEasing)), label = "sweep")
@@ -93,7 +103,7 @@ private fun planIcon(status: String) = when (status) {
                     if (expanded) {
                         progress.plan.forEach {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Glyph(planIcon(it.status), size = 16, color = Muted)
+                                Glyph(planIcon(it.status), size = 16, color = planColor(it.status))
                                 Hint(it.content)
                             }
                         }
@@ -112,8 +122,10 @@ private fun planIcon(status: String) = when (status) {
                         val steps = if (expanded) progress.steps else progress.steps.takeLast(3)
                         steps.forEach {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Glyph(activityIcon(it.kind), size = 16, color = Muted)
-                                if (expanded) SelectionContainer { Text(it.caption, fontSize = 13.sp, color = Muted, lineHeight = 18.sp) }
+                                Glyph(activityIcon(it.kind), size = 16, color = stepColor(it.status))
+                                if (expanded) SelectionContainer {
+                                    Text(it.caption, fontSize = 13.sp, color = if (it.status == "failed") Danger else Muted, lineHeight = 18.sp)
+                                }
                                 else ProgressText(it.summary, it.status == "in_progress" && active)
                             }
                         }
@@ -160,7 +172,7 @@ private fun planIcon(status: String) = when (status) {
 @Composable private fun decisionButton(item: ToolPermission.Decision, chat: Chat, request: ToolPermission, primary: Boolean, modifier: Modifier) {
     Box(modifier.clip(RoundedCornerShape(12.dp)).background(if (primary) Accent else Panel)
         .clickable(!chat.responding) { chat.core.scope.launch { chat.respond(request, item.optionId) } }
-        .heightIn(min = 42.dp).padding(5.dp), contentAlignment = Alignment.Center) {
+        .heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
         Text(item.name, fontSize = 15.sp, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
             color = if (primary) Paper else if (item.kind.startsWith("reject") || item.optionId.isEmpty()) Danger else Accent,
             maxLines = 2, textAlign = TextAlign.Center)

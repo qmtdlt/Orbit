@@ -11,11 +11,14 @@ import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 
+internal val DeviceStore.workspaceDeviceKind: String
+    get() = if (app.resources.configuration.smallestScreenWidthDp >= 600) "androidTablet" else "android"
+
 @Serializable enum class HostAccess(val title: String) {
     inherit("跟随默认权限"), prompt("允许提问"), read("仅允许读取"), deny("禁止访问")
 }
 @Serializable data class SpaceMember(val key: String, val name: String, val prompt: Boolean,
-                                     val access: Map<String, HostAccess>? = null) {
+                                     val access: Map<String, HostAccess>? = null, val deviceKind: String? = null) {
     fun mode(host: String) = access?.get(host) ?: HostAccess.inherit
     fun effective(host: String) = mode(host).takeUnless { it == HostAccess.inherit } ?:
         if (prompt) HostAccess.prompt else HostAccess.read
@@ -33,7 +36,7 @@ import org.bouncycastle.crypto.signers.Ed25519Signer
     fun record(ticket: String) = PairedHost(Credentials(origin, ticket), name, nickname, os, policy, lan, id)
 }
 @Serializable data class SpaceRoster(val root: String, val revision: Long,
-    val hosts: List<SpaceHost>, val clients: List<SpaceMember>) {
+    val hosts: List<SpaceHost>, val clients: List<SpaceMember>, val ownerDeviceKind: String? = null) {
     val fingerprint get() = root.digest().take(10).uppercase()
 }
 internal fun validSpaceOrigin(value: String) = runCatching {
@@ -87,8 +90,8 @@ internal val strictWire = Json(json) { coerceInputValues = false }
     val computerName: WorkspaceName? = null, val hostOrder: WorkspaceOrder? = null)
 @Serializable private data class SpaceResponse(val pending: Boolean? = null, val envelope: SignedRoster? = null,
     val ticket: String? = null, val bound: Boolean? = null, val computerName: WorkspaceName? = null,
-    val hostOrder: WorkspaceOrder? = null)
-@Serializable private data class Challenge(val nonce: String, val host: String)
+    val hostOrder: WorkspaceOrder? = null, val renewedFrom: String? = null)
+@Serializable private data class Challenge(val nonce: String, val host: String, val renewal: String? = null)
 
 class Workspace(private val store: DeviceStore) {
     val transfer = WorkspaceTransfer(store)
@@ -112,6 +115,7 @@ class Workspace(private val store: DeviceStore) {
     private var repeatSync = false
     private var requestEnrollment = false
     val owner get() = roster?.root == localKey
+    internal val localDeviceKind get() = store.workspaceDeviceKind
     val hasIdentity get() = identity != null
     val serviceReady get() = roster?.hosts?.any { !it.removed && confirmed[it.id] != null } == true
 
@@ -138,7 +142,8 @@ class Workspace(private val store: DeviceStore) {
         if (!store.loaded || hasIdentity || store.devices.isEmpty()) return
         val key = Ed25519PrivateKeyParameters(SecureRandom())
         val secret = key.encoded.base64()
-        val r = SpaceRoster(key.generatePublicKey().encoded.base64(), 1, emptyList(), emptyList())
+        val r = SpaceRoster(key.generatePublicKey().encoded.base64(), 1, emptyList(), emptyList(),
+            ownerDeviceKind = localDeviceKind)
         install(SpaceIdentity(secret, SignedRoster.signed(r, secret)))
         schedule(enroll = true)
     }
@@ -160,6 +165,7 @@ class Workspace(private val store: DeviceStore) {
             store.remove(it, "已退出工作空间")
             if (it.isPaired) fail("无法移除本机配对，请重试。")
         }
+        store.forgetSuspended { true }
         store.vault.delete(vaultKey)
         identity = null
         roster = null
@@ -179,13 +185,13 @@ class Workspace(private val store: DeviceStore) {
             if (!consume.valid || consume.id in used) throw JoinLink.invalid
             next = next.copy(usedLinks = used + (consume.id to consume.expires))
         }
-        val updated = change(r).copy(revision = r.revision + 1)
+        val updated = change(r).copy(revision = r.revision + 1, ownerDeviceKind = localDeviceKind)
         val signed = SignedRoster.signed(updated, next.secret)
         install(next.copy(envelope = signed, order = order ?: next.order))
         return signed
     }
     fun authorize(link: JoinLink, prompt: Boolean): SignedRoster {
-        val member = SpaceMember(link.id, link.name, prompt)
+        val member = SpaceMember(link.id, link.name, prompt, deviceKind = WorkspaceDevice.reported(link.deviceKind)?.kind)
         val result = edit(consume = link) { r ->
             if (r.clients.size >= 64 || r.clients.any { it.key == member.key } || member.key == r.root)
                 fail("设备已存在或客户端数量已达上限。")
@@ -228,7 +234,7 @@ class Workspace(private val store: DeviceStore) {
     fun pause(id: String, paused: Boolean) {
         val state = identity ?: return
         install(state.copy(disconnected = if (paused) state.disconnected + id else state.disconnected - id))
-        if (!paused) schedule()
+        if (paused) store.forgetSuspended { it.workspaceHost == id } else schedule()
     }
     fun paused(id: String) = identity?.disconnected?.contains(id) == true
     fun computer(device: Connection): SpaceHost? {
@@ -373,6 +379,7 @@ class Workspace(private val store: DeviceStore) {
                     permissions.remove(host.id)
                     if (e is OrbitFailure && e.code == "workspace_denied" && !owner) {
                         status[host.id] = "禁止访问"
+                        try { store.forgetSuspended { it.workspaceHost == host.id } } catch (failure: Exception) { error = failure.reason() }
                         store.devices.find { it.record.workspaceHost == host.id }?.let { store.remove(it, "此电脑已禁止访问") }
                     } else status[host.id] = e.reason()
                 }
@@ -392,7 +399,7 @@ class Workspace(private val store: DeviceStore) {
         val host = SpaceHost(id, rec.credentials.origin, rec.name, nickname, rec.os, rec.policy,
             rec.lan?.copy(lastAddress = null), ssh)
         val old = r.hosts.find { it.id == id }
-        if (old?.removed == true || old == host) return
+        if (old?.removed == true || (old == host && r.ownerDeviceKind != null)) return
         edit { draft ->
             if (old == null && draft.hosts.size >= 64) fail("电脑数量已达上限。")
             draft.copy(hosts = if (old == null) draft.hosts + host else draft.hosts.map { if (it.id == id) host else it })
@@ -403,12 +410,23 @@ class Workspace(private val store: DeviceStore) {
         val current = roster ?: throw CancellationException()
         val r = envelope.verified(current.root)
         if (r.revision > current.revision) {
+            val member = r.clients.find { it.key == localKey }
+            if (!owner && member == null) {
+                store.forgetSuspended { true }
+                store.devices.filter { it.record.workspaceHost != null }.forEach { store.remove(it, "此客户端已被移除。") }
+                fail("此客户端已被移除。")
+            }
             install(next.copy(envelope = envelope))
             repeatSync = true
+            val identity = PairedHost.Renewal(r.root, localKey)
+            store.forgetSuspended { record ->
+                val host = r.hosts.find { it.id == record.workspaceHost }
+                host == null || !record.matches(host, identity) || member?.effective(host.id) != HostAccess.prompt
+            }
             for (device in store.devices) {
                 val id = device.record.workspaceHost ?: continue
                 val host = r.hosts.find { it.id == id && !it.removed }
-                if (host == null || host.origin != device.record.credentials.origin) {
+                if (host == null || host.origin != device.record.credentials.origin || member?.effective(id) == HostAccess.deny) {
                     store.remove(device, "已取消共享这台电脑。")
                     continue
                 }
@@ -419,6 +437,9 @@ class Workspace(private val store: DeviceStore) {
                         nickname = host.nickname, lan = host.lan ?: rec.lan))
                     if (previous?.policy != host.policy) device.setPolicy(host.policy)
                 }
+                // A signed downgrade may arrive through another computer while this one is offline.
+                if (member?.effective(id) == HostAccess.read)
+                    store.update(device, device.record.withWriteScope("read"))
             }
             applyOrder()
         }
@@ -492,7 +513,7 @@ class Workspace(private val store: DeviceStore) {
                 if (e.code == "workspace_denied" && adopt && device.isPaired) store.remove(device, "此电脑已禁止访问")
                 throw e
             }
-        } else result = claim(host, state)
+        } else result = claim(host, state, store.previousPairing(host))
         if (result.pending == true) {
             confirmed.remove(host.id)
             status[host.id] = "配对时未授权共享，请在电脑管理页确认"
@@ -509,7 +530,9 @@ class Workspace(private val store: DeviceStore) {
             runCatching { device.refreshHost(true) }
         }
         if (result.ticket != null && !current.removed && !paused(host.id) && current.origin == host.origin &&
-            store.devices.none { it.record.originKey == current.record("").originKey }) store.add(current.record(result.ticket))
+            roster?.clients?.find { it.key == localKey }?.effective(host.id) in listOf(HostAccess.read, HostAccess.prompt) &&
+            store.devices.none { it.record.originKey == current.record("").originKey })
+            store.add(current.record(result.ticket), result.renewedFrom)
         confirmed[host.id] = remote.revision
         receiveName(result.computerName, current, sentName)
         receiveOrder(result.hostOrder, sentOrder)
@@ -521,15 +544,15 @@ class Workspace(private val store: DeviceStore) {
             else -> "已同步"
         }
     }
-    private suspend fun claim(host: SpaceHost, state: SpaceIdentity): SpaceResponse {
+    private suspend fun claim(host: SpaceHost, state: SpaceIdentity, previous: PairedHost?): SpaceResponse {
         val router = HostRouter(store.app, store.scope)
         try {
-            val record = host.record("")
+            val record = host.record("").let { if (previous == null) it else it.withRouteFrom(previous) }
             // No claim has been sent yet. A slow Tailscale connection may have
             // exceeded the initial Wi-Fi discovery deadline after joining.
             val sessions = try { router.sessions(record) } catch (e: IOException) {
                 currentCoroutineContext().ensureActive()
-                if (host.policy != ConnectionPolicy.automatic) throw e
+                if (record.policy != ConnectionPolicy.automatic) throw e
                 router.reset()
                 router.sessions(record.copy(policy = ConnectionPolicy.tailscaleOnly))
             }
@@ -539,8 +562,11 @@ class Workspace(private val store: DeviceStore) {
             val root = roster?.root
             if (challenge.host != host.id || root == null) fail("电脑身份已改变，请在管理端核对。")
             val proof = sign(state.secret, "orbit-claim-v1:${host.id}:$root:${challenge.nonce}".toByteArray())
-            return json.decodeFromString(post(fields("key" to localKey, "nonce" to challenge.nonce,
-                "proof" to proof, "envelope" to state.envelope.wire())))
+            val binding = if (challenge.renewal == "1" && previous != null && previous == store.previousPairing(host))
+                previous.credentials.ticket.digest() else null
+            val result = json.decodeFromString<SpaceResponse>(post(fields("key" to localKey, "nonce" to challenge.nonce,
+                "proof" to proof, "envelope" to state.envelope.wire(), "previousBinding" to binding)))
+            return result.copy(renewedFrom = result.renewedFrom?.takeIf { it == binding })
         } finally { router.reset() }
     }
 }

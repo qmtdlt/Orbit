@@ -62,7 +62,7 @@ class QueuedAttachments(val images: List<DraftImage>, val files: List<DraftFile>
     }
 }
 
-@Composable fun queueView(chat: Chat, compact: Boolean, focus: () -> Unit) {
+@Composable fun queueView(chat: Chat, compact: Boolean, attachedToComposer: Boolean = true, focus: () -> Unit) {
     val items = chat.visibleQueue
     if (items.isEmpty()) return
     val scope = rememberCoroutineScope()
@@ -71,7 +71,7 @@ class QueuedAttachments(val images: List<DraftImage>, val files: List<DraftFile>
         scope.launch { if (chat.updateQueue(action, item.id) && action == QueueAction.edit) focus() }
     }
     val limit = if (compact || LocalDensity.current.fontScale > 1.4f) 1 else if (chat.hasAttachments) 2 else 4
-    ChatQueueView(chat, items, limit) { action, item ->
+    ChatQueueView(chat, items, limit, attachedToComposer) { action, item ->
         if (action == QueueAction.edit && chat.hasDraft) replacement = item else applyQueueAction(action, item)
     }
     replacement?.let { item ->
@@ -80,16 +80,18 @@ class QueuedAttachments(val images: List<DraftImage>, val files: List<DraftFile>
         }
     }
 }
-@Composable private fun ChatQueueView(chat: Chat, items: List<QueuedMessage>, limit: Int, select: (QueueAction, QueuedMessage) -> Unit) {
+@Composable private fun ChatQueueView(chat: Chat, items: List<QueuedMessage>, limit: Int, attachedToComposer: Boolean,
+                                      select: (QueueAction, QueuedMessage) -> Unit) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (items.size - limit).coerceAtLeast(0))
     val rowHeight = 44.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     LaunchedEffect(items.size, limit) { state.scrollToItem(items.lastIndex) }
     LaunchedEffect(chat) { if (!chat.core.outboxSendNow) runCatching { chat.core.refreshHost() } }
     val background = if (isSystemInDarkTheme()) Panel else Group
-    // The bottom 22 dp sit behind the composer's rounded top corners.
+    // When directly above the composer, extend 26 dp behind its rounded top corners.
+    val extraBottom = if (attachedToComposer) 26.dp else 0.dp
     LazyColumn(Modifier.testTag("chat-queue").padding(horizontal = 7.dp).fillMaxWidth().drawBehind {
-        drawRoundRect(background, size = Size(size.width, size.height + 26.dp.toPx()), cornerRadius = CornerRadius(18.dp.toPx()))
-    }.padding(top = 3.dp).height(rowHeight * minOf(limit, items.size)), state = state) {
+        drawRoundRect(background, size = Size(size.width, size.height + extraBottom.toPx()), cornerRadius = CornerRadius(18.dp.toPx()))
+    }.padding(top = 3.dp, bottom = if (attachedToComposer) 0.dp else 3.dp).height(rowHeight * minOf(limit, items.size)), state = state) {
         items(items, key = { it.id }) { item ->
             row(chat, item, rowHeight) { action -> select(action, item) }
         }
@@ -123,7 +125,7 @@ class QueuedAttachments(val images: List<DraftImage>, val files: List<DraftFile>
             chat.core.outboxSendNow && !chat.writer.serialDelivery && item.settings == null && !ChatSendMode.requiresIdle(item.text) ->
                 LinkText("↳ 引导", Muted, enabled, 14) { select(QueueAction.sendNow) }
         }
-        ActionIcon(Icons.Rounded.DeleteOutline, "删除排队消息", enabled, Muted, 18) { select(QueueAction.remove) }
-        ActionIcon(Icons.Rounded.Edit, "编辑排队消息", enabled, Muted, 17) { select(QueueAction.edit) }
+        ActionIcon(Icons.Rounded.DeleteOutline, "删除排队消息", enabled, Danger.copy(.85f), 18) { select(QueueAction.remove) }
+        ActionIcon(Icons.Rounded.Edit, "编辑排队消息", enabled, Muted, 18) { select(QueueAction.edit) }
     }
 }

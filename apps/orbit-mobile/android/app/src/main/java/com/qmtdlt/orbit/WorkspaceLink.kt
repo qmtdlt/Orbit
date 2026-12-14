@@ -37,7 +37,8 @@ private fun box(encrypt: Boolean, content: ByteArray, key: ByteArray, aad: ByteA
     return if (encrypt) nonce + output else output
 }
 
-@Serializable data class JoinLink(val key: String, val transport: String, val name: String, val expires: Long) {
+@Serializable data class JoinLink(val key: String, val transport: String, val name: String, val expires: Long,
+                                 val deviceKind: String? = null) {
     val id get() = key
     val code get() = (key.unbase64() + transport.unbase64()).sha256().hex().take(8).uppercase()
     val service get() = "Orbit-" + transport.unbase64().hex().take(20)
@@ -107,7 +108,7 @@ class WorkspaceTransfer(private val store: DeviceStore) {
         val signer = Ed25519PrivateKeyParameters(random)
         val ephemeral = X25519PrivateKeyParameters(random)
         val join = JoinLink(signer.generatePublicKey().encoded.base64(), ephemeral.generatePublicKey().encoded.base64(),
-            name.trim(), epochNow() + 120)
+            name.trim(), epochNow() + 120, deviceKind = store.workspaceDeviceKind)
         if (!join.valid) fail("请填写 1 到 48 个字符的设备名称。")
         signing = signer
         transport = ephemeral
@@ -417,7 +418,7 @@ class WorkspaceInvitation(private val store: DeviceStore) {
             val signing = Ed25519PrivateKeyParameters(random)
             val ephemeral = X25519PrivateKeyParameters(random)
             val join = JoinLink(signing.generatePublicKey().encoded.base64(), ephemeral.generatePublicKey().encoded.base64(),
-                name.trim(), invitation.expires)
+                name.trim(), invitation.expires, deviceKind = store.workspaceDeviceKind)
             if (!invitation.valid) throw SpaceInvite.invalid
             if (!join.valid) fail("请填写 1 到 48 个字符的设备名称。")
             val body = fields("id" to id, "request" to invitation.seal(join, id).base64())
@@ -429,7 +430,8 @@ class WorkspaceInvitation(private val store: DeviceStore) {
             try {
                 val envelope = join.open(reply.unbase64(), ephemeral)
                 val roster = envelope.verified(invitation.root)
-                if (SpaceMember(join.id, join.name, invitation.prompt) !in roster.clients ||
+                val member = roster.clients.find { it.key == join.id } ?: throw SpaceInvite.invalid
+                if (member.name != join.name || member.prompt != invitation.prompt || member.access != null ||
                     roster.hosts.none { it.id == invitation.host && !it.removed && it.origin == invitation.origin })
                     throw SpaceInvite.invalid
                 store.workspace.join(envelope, signing.encoded.base64())
@@ -493,7 +495,7 @@ class WorkspaceInvitation(private val store: DeviceStore) {
                 if (!waiting || notice != null) report.record("$route · 电脑已收到申请，等待管理端回复")
                 waiting = true
                 notice = null
-                joinStep = "电脑已收到申请，请保持管理端邀请页打开"
+                joinStep = "电脑已收到申请，请在管理端邀请页确认"
                 delay(1000)
             }
             val detail = if (waiting) "申请已送达，但未收到授权回复" else "未能确认申请送达"

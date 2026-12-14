@@ -10,6 +10,7 @@ struct JoinLink: Codable, Identifiable {
     let transport: Data
     let name: String
     let expires: Int64
+    var deviceKind: String?
     var id: String { key.base64EncodedString() }
     var code: String { SHA256.hash(data: key + transport).prefix(4).map { String(format: "%02X", $0) }.joined() }
     var service: String { "Orbit-" + transport.prefix(10).map { String(format: "%02x", $0) }.joined() }
@@ -78,7 +79,7 @@ struct JoinLink: Codable, Identifiable {
         let ephemeral = Curve25519.KeyAgreement.PrivateKey()
         let join = JoinLink(key: signer.publicKey.rawRepresentation, transport: ephemeral.publicKey.rawRepresentation,
                             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                            expires: Int64(Date().timeIntervalSince1970) + 120)
+                            expires: Int64(Date().timeIntervalSince1970) + 120, deviceKind: WorkspaceDeviceKind.current.rawValue)
         guard join.valid else { throw OrbitFailure(message: "请填写 1 到 48 个字符的设备名称。") }
         signing = signer
         transport = ephemeral
@@ -276,6 +277,20 @@ struct SpaceInvite: Codable {
         let request: Data?
         let reply: Data?
     }
+    struct Approval: Identifiable {
+        enum Decision: Sendable, Equatable { case allow, reject }
+
+        let id = UUID()
+        let name: String
+        let prompt: Bool
+        fileprivate let response: AsyncStream<Decision>.Continuation
+
+        func decide(_ decision: Decision) {
+            response.yield(decision)
+            response.finish()
+        }
+    }
+    private(set) var approval: Approval?
     private(set) var link = ""
     private(set) var offered: SpaceInvite?
     private(set) var busy = false
@@ -287,6 +302,8 @@ struct SpaceInvite: Codable {
     func cancel() {
         exchange?.cancel()
         exchange = nil
+        approval?.response.finish()
+        approval = nil
         link = ""
         offered = nil
         offerID = ""
@@ -323,6 +340,61 @@ struct SpaceInvite: Codable {
         }
     }
 
+    // Each alert owns a one-shot response. A late tap cannot answer a later invitation.
+    func review(_ join: JoinLink, prompt: Bool) async throws -> Approval.Decision {
+        try Task.checkCancellation()
+        guard join.valid, approval == nil else { throw SpaceInvite.invalid }
+        let name = join.name.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { throw SpaceInvite.invalid }
+        let (choices, response) = AsyncStream<Approval.Decision>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let request = Approval(name: name, prompt: prompt, response: response)
+        link = ""
+        approval = request
+        let timeout = Task {
+            let remaining = Double(join.expires) - Date().timeIntervalSince1970
+            try await Task.sleep(for: .seconds(max(0, remaining)))
+            response.finish()
+        }
+        defer {
+            timeout.cancel()
+            if approval?.id == request.id { approval = nil }
+        }
+        var iterator = choices.makeAsyncIterator()
+        let decision = await iterator.next()
+        try Task.checkCancellation()
+        guard approval?.id == request.id else { throw CancellationError() }
+        guard let decision, join.valid else { throw OrbitFailure(message: "邀请已过期，请重新生成。") }
+        return decision
+    }
+
+    private func poll(_ invitation: SpaceInvite, id: String, device: Connection, store: DeviceStore) async throws -> Data {
+        let space = store.workspace
+        while invitation.valid {
+            try Task.checkCancellation()
+            // The owner may temporarily switch apps to send the URL.
+            if !store.backgrounded {
+                do {
+                    let packet: Packet = try await device.request("v1/workspace/invite", ["action": "poll", "id": id])
+                    try Task.checkCancellation()
+                    if !store.backgrounded, let request = packet.request {
+                        guard invitation.valid, space.visible, space.owner, space.roster?.root == invitation.root,
+                              device.isPaired, space.roster?.hosts.contains(where: {
+                                  $0.id == invitation.host && $0.origin == invitation.origin && !$0.removed
+                              }) == true else { throw SpaceInvite.invalid }
+                        return request
+                    }
+                } catch is URLError {
+                    // Retry the read after a transient connection failure.
+                } catch is CancellationError where !Task.isCancelled && device.isPaired {
+                    // Switching networks can retire the current connection.
+                }
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+        throw OrbitFailure(message: "邀请已过期，请重新生成。")
+    }
+
     func invite(store: DeviceStore, prompt: Bool) {
         guard !busy else { return }
         run {
@@ -349,46 +421,42 @@ struct SpaceInvite: Codable {
                 }
                 try Task.checkCancellation()
                 self.link = url
-                while invitation.valid {
-                    try await Task.sleep(for: .seconds(1))
-                    // The owner may temporarily switch apps to send the URL.
-                    if store.backgrounded { continue }
-                    let poll: Packet
+                let packet = try await self.poll(invitation, id: id, device: device, store: store)
+                let join = try invitation.open(packet, id: id)
+                guard try await self.review(join, prompt: invitation.prompt) == .allow else {
                     do {
-                        poll = try await device.request("v1/workspace/invite", ["action": "poll", "id": id])
-                    } catch is URLError { continue }
-                    catch is CancellationError where !Task.isCancelled && device.isPaired { continue }
-                    try Task.checkCancellation()
-                    guard let packet = poll.request else { continue }
-                    let join = try invitation.open(packet, id: id)
-                    guard space.owner, space.roster?.root == invitation.root,
-                          space.roster?.hosts.contains(where: { $0.id == relay.id && !$0.removed }) == true else {
-                        throw SpaceInvite.invalid
+                        let _: Packet = try await device.request("v1/workspace/invite", ["action": "reject", "id": id])
+                        return "已拒绝加入申请。"
+                    } catch {
+                        try Task.checkCancellation()
+                        return "已拒绝加入申请。未能通知对方，对方可能需要等到邀请过期。"
                     }
-                    let ephemeral = Curve25519.KeyAgreement.PrivateKey()
-                    let key = try join.secret(ephemeral, remote: join.transport)
-                    let signed = try space.authorize(join, prompt: prompt, store: store)
-                    let reply = try join.seal(signed, using: key, sender: ephemeral.publicKey)
-                    self.link = ""
-                    // Retry delivery of this exact reply, never sign twice.
-                    while invitation.valid {
-                        if store.backgrounded {
-                            try await Task.sleep(for: .seconds(1))
-                            continue
-                        }
-                        do {
-                            let _: Packet = try await device.request("v1/workspace/invite",
-                                ["action": "reply", "id": id, "reply": reply.base64EncodedString()])
-                            return "已授权「\(join.name)」"
-                        } catch is URLError {
-                            try await Task.sleep(for: .seconds(1))
-                        } catch is CancellationError where !Task.isCancelled && device.isPaired {
-                            try await Task.sleep(for: .seconds(1))
-                        } catch { break }
-                    }
-                    throw OrbitFailure(message: "已授权「\(join.name)」，但未确认送达。若加入失败，请移除该客户端后再邀请。")
                 }
-                throw OrbitFailure(message: "邀请已过期，请重新生成。")
+                // Check that the relay still holds the exact request the owner approved.
+                let current = try await self.poll(invitation, id: id, device: device, store: store)
+                try Task.checkCancellation()
+                guard current == packet, join.valid else { throw SpaceInvite.invalid }
+                let ephemeral = Curve25519.KeyAgreement.PrivateKey()
+                let key = try join.secret(ephemeral, remote: join.transport)
+                let signed = try space.authorize(join, prompt: invitation.prompt, store: store)
+                let reply = try join.seal(signed, using: key, sender: ephemeral.publicKey)
+                // Retry delivery of this exact reply, never sign twice.
+                while invitation.valid {
+                    if store.backgrounded {
+                        try await Task.sleep(for: .seconds(1))
+                        continue
+                    }
+                    do {
+                        let _: Packet = try await device.request("v1/workspace/invite",
+                            ["action": "reply", "id": id, "reply": reply.base64EncodedString()])
+                        return "已授权「\(join.name)」"
+                    } catch is URLError {
+                        try await Task.sleep(for: .seconds(1))
+                    } catch is CancellationError where !Task.isCancelled && device.isPaired {
+                        try await Task.sleep(for: .seconds(1))
+                    } catch { break }
+                }
+                throw OrbitFailure(message: "已授权「\(join.name)」，但未确认送达。若加入失败，请移除该客户端后再邀请。")
             }
             if let lastError { throw lastError }
             throw OrbitFailure(message: "请至少连接一台支持邀请的新版 Orbit Core，或使用旧版加入方式。")
@@ -402,7 +470,8 @@ struct SpaceInvite: Codable {
             let signing = Curve25519.Signing.PrivateKey()
             let ephemeral = Curve25519.KeyAgreement.PrivateKey()
             let join = JoinLink(key: signing.publicKey.rawRepresentation, transport: ephemeral.publicKey.rawRepresentation,
-                                name: name.trimmingCharacters(in: .whitespacesAndNewlines), expires: invitation.expires)
+                                name: name.trimmingCharacters(in: .whitespacesAndNewlines), expires: invitation.expires,
+                                deviceKind: WorkspaceDeviceKind.current.rawValue)
             guard invitation.valid else { throw SpaceInvite.invalid }
             guard join.valid else { throw OrbitFailure(message: "请填写 1 到 48 个字符的设备名称。") }
             let sealed = try invitation.seal(join, id: id)
@@ -436,7 +505,8 @@ struct SpaceInvite: Codable {
                 let box = try ChaChaPoly.SealedBox(combined: Data(reply.dropFirst(32)))
                 let envelope = try JSONDecoder().decode(SignedRoster.self, from: ChaChaPoly.open(box, using: secret))
                 let roster = try envelope.verified(root: invitation.root)
-                guard roster.clients.contains(SpaceMember(key: join.id, name: join.name, prompt: invitation.prompt)),
+                guard let member = roster.clients.first(where: { $0.key == join.id }),
+                      member.name == join.name, member.prompt == invitation.prompt, member.access == nil,
                       roster.hosts.contains(where: { $0.id == invitation.host && !$0.removed && $0.origin == invitation.origin })
                 else { throw SpaceInvite.invalid }
                 try store.workspace.join(envelope, secret: signing.rawRepresentation, store: store)

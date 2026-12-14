@@ -208,7 +208,9 @@ class OrbitScannerActivity : com.journeyapps.barcodescanner.CaptureActivity()
             else ConnectionAction(if (sending) "正在申请…" else if (link.startsWith(SpaceInvite.prefix)) "查看邀请" else "申请配对",
                 enabled = !sending && name.isNotBlank()) { scope.launch { claim() } }
         }
-        Hint(error, Danger)
+        error?.takeIf { it.isNotBlank() }?.let { message ->
+            Section { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp) }
+        }
     }
     LaunchedEffect(pending, store.backgrounded) {
         if (store.backgrounded) return@LaunchedEffect

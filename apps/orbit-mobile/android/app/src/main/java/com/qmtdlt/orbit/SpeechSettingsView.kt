@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import java.util.Locale
 import kotlinx.coroutines.*
@@ -59,9 +60,9 @@ import kotlinx.coroutines.*
         when (settings.provider) {
             SpeechPreferences.Provider.microsoft -> {
                 Section("Azure 语音资源", footer = "区域和密钥来自 Azure 语音资源的「密钥和终结点」。密钥保存在本机。朗读时，播报文本会发送给微软。") {
-                    Field(settings.region, "区域标识，例如 eastasia", Modifier.testTag("speech-region").padding(14.dp)) { settings = settings.copy(region = it) }
+                    InputRow("区域", settings.region, "例如 eastasia", fieldModifier = Modifier.testTag("speech-region")) { settings = settings.copy(region = it) }
                     Separator()
-                    Field(settings.key, "Azure 语音密钥", Modifier.testTag("speech-key").padding(14.dp), secret = true) { settings = settings.copy(key = it) }
+                    InputRow("密钥", settings.key, "Azure 语音密钥", secret = true, fieldModifier = Modifier.testTag("speech-key")) { settings = settings.copy(key = it) }
                 }
                 Section {
                     val available = settings.region.isNotBlank() && settings.key.isNotBlank()
@@ -94,7 +95,9 @@ import kotlinx.coroutines.*
             }
             SpeechPreferences.Provider.system -> Unit
         }
-        Hint(reader.error ?: error, Danger)
+        (reader.error ?: error)?.takeIf { it.isNotBlank() }?.let { message ->
+            Section { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp) }
+        }
     }
     if (showing) Sheet({ showing = false }) {
         SpeechVoiceList(store, settings, { showing = false }) { settings = settings.copy(voice = it); showing = false }
@@ -148,7 +151,11 @@ data class VoiceFilters(val query: String = "", val language: String = "", val r
     Column(Modifier.fillMaxWidth()) {
         TopBar("选择音色", close, true) { LinkText("完成", enabled = valid) { select(draft) } }
         if (error != null) EmptyView("无法获取音色", error.orEmpty(), Icons.AutoMirrored.Rounded.VolumeOff) { LinkText("重新获取音色") { attempt++ } }
-        else if (voices.isEmpty()) Loading("正在获取该区域的音色…")
+        else if (voices.isEmpty()) Row(Modifier.fillMaxWidth().padding(24.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            Spinner(16); Hint("正在获取该区域的音色…")
+        }
         else Column(Modifier.padding(horizontal = 18.dp)) {
             val matches = remember(filters, voices) { voices.filter(filters::matches) }
             Row(Modifier.fillMaxWidth().height(46.dp).background(Panel, RoundedCornerShape(15.dp)).padding(horizontal = 10.dp),
@@ -197,9 +204,9 @@ data class VoiceFilters(val query: String = "", val language: String = "", val r
     var open by remember { mutableStateOf(false) }
     Box(Modifier.padding(top = 12.dp)) {
         Row(Modifier.clip(CircleShape).background(if (value.isEmpty()) Panel else Ink).clickable { open = true }
-            .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            .heightIn(min = 44.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             val color = if (value.isEmpty()) Ink else Paper
-            Text(value.ifEmpty { title }, fontSize = 14.sp, color = color)
+            Text(value.ifEmpty { title }, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = color)
             Glyph(Icons.Rounded.KeyboardArrowDown, size = 16, color = color)
         }
         DropdownMenu(open, { open = false }) {
