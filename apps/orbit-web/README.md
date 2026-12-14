@@ -48,7 +48,7 @@ Mac、Windows、Linux 三台示例主机的名称、系统图标和 Codex、Anti
 
 末幕的轮盘展示四条自定义提示词，分别用于部署到 iPhone、部署到 iPad、提交推送代码和发布安卓版本。轮盘滑到「帮我提交推送代码」后，输入框和最近截图镜头都显示这条草稿。更改示例文字时，修改 index.html 中的 `#dial-shot` 即可。
 
-“开始使用”目前为已安装用户打开配对指南。首次连接步骤依据 [iPhone 与 iPad 配对说明](../../docs/development/orbit-ios.md) 和 [桌面端说明](../orbit-desktop/README.md)。公开发布安装包后可在这里添加下载入口。
+[下载区](https://qmtdlt.github.io/Orbit/#downloads) 分客户端和 Core 主机端。所有安装包及校验文件使用 GitHub 的 `releases/latest/download/文件名` 固定链接，无须 API、Token 或重新部署官网。发布时保持[附件名称](../../docs/development/release.md#产物和官网)不变，修改名称时同时更新 index.html。iPhone 和 iPad 只提供源码构建说明。首次连接步骤依据 [iPhone 与 iPad 配对说明](../../docs/development/orbit-ios.md) 和 [桌面端说明](../orbit-desktop/README.md)。
 
 ## 背景素材
 

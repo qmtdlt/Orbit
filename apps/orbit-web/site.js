@@ -20,7 +20,8 @@ document.addEventListener('keydown', (event) => {
   }
 })
 
-const links = $$('nav a')
+const links = $$('nav a, .nav-actions .start').sort((a, b) =>
+  $(a.hash).compareDocumentPosition($(b.hash)) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
 const sections = links.map(link => $(link.hash))
 function updateNavigation() {
   // At the bottom the FAQ can be shorter than the viewport.
