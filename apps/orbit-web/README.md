@@ -32,6 +32,8 @@ gh run list --workflow pages.yml --branch main --event workflow_dispatch --limit
 
 ## 内容维护
 
+官网的 X 大图卡片和 Open Graph 分享预览共用 [orbit-share.png](assets/orbit-share.png)（1200 × 630）。封面沿用首屏背景、品牌标志和三端界面，底部为平台的标题留白。分享标签直接写在 index.html 的 `<head>` 内。更换域名或部署路径时，同步更新 `og:url`、`og:image` 和 `twitter:image` 的绝对地址。
+
 首屏和多端演示用 PC、平板、手机代表三种屏幕尺寸。操作系统支持范围单独列在首屏下方和常见问题中。演示使用示例数据，不请求 Orbit Core，也不会真的运行命令或提交消息。
 
 Mac、Windows、Linux 三台示例主机的名称、系统图标和 Codex、Antigravity、SSH 入口统一写在 index.html 的 `.machine-list` 中。site.js 将它们复用到 PC 设备列表、平板侧栏和手机首页。Windows 四格窗和 Linux 企鹅分别取自桌面客户端的 [DeviceIcon.vue](../orbit-desktop/src/DeviceIcon.vue) 和 [linux.svg](../orbit-desktop/src/assets/linux.svg)。
