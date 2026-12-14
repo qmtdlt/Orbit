@@ -2,6 +2,39 @@ import XCTest
 @testable import Orbit
 
 final class OfflineCacheTests: XCTestCase {
+    func testPromptPreparationPreservesLegacyImageAndAttachmentBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appending(path: "pending")
+        let legacy = Data(#"{"requestId":"same","text":"hello","mode":"queue","settings":{"model":"A"},"image":{"jpeg":"AAH/"}}"#.utf8)
+        var prompt = try JSONDecoder().decode(PendingPrompt.self, from: legacy)
+        prompt.files = [DraftFile(name: "附件.bin", data: Data([255, 0, 1]))]
+        let upload = try await prompt.prepare(savingTo: target)
+        let fields = upload.body.fields(lease: "lease", mode: prompt.mode)
+        let image = try XCTUnwrap(fields["image"] as? [String: String])
+        XCTAssertEqual(image, ["type": "image", "mimeType": "image/jpeg", "data": "AAH/"])
+        XCTAssertNil(fields["images"])
+        XCTAssertEqual(fields["files"] as? [[String: String]], [["name": "附件.bin", "data": "/wAB"]])
+        XCTAssertEqual(upload.imageIDs.count, 1)
+        let saved = await PendingPrompt.read(target)
+        let restored = try XCTUnwrap(saved)
+        XCTAssertEqual(restored.requestId, prompt.requestId)
+        XCTAssertEqual(restored.text, prompt.text)
+        XCTAssertEqual(restored.settings, prompt.settings)
+        XCTAssertEqual(restored.mode, prompt.mode)
+        XCTAssertEqual(restored.pictures.first?.data, Data([0, 1, 255]))
+        XCTAssertEqual(restored.files?.first?.data, prompt.files?.first?.data)
+
+        prompt.images = restored.pictures + restored.pictures
+        let retry = try await prompt.prepare(savingTo: nil)
+        let blocks = retry.body.fields(lease: "next", mode: nil)
+        XCTAssertNil(blocks["image"])
+        XCTAssertNil(blocks["mode"])
+        XCTAssertEqual(blocks["images"] as? [[String: String]], [image, image])
+        let unchanged = await PendingPrompt.read(target)
+        XCTAssertEqual(unchanged?.pictures.count, 1)
+    }
+
     func testPartialHistoryNeedsReplayAndNewPairingCannotReadOldMessages() async {
         let origin = URL(string: "https://orbit.example")!
         let old = OfflineCache(PairedHost(credentials: Credentials(origin: origin, ticket: UUID().uuidString)))

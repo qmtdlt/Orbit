@@ -35,6 +35,9 @@ type Catalog struct {
 	Projects          []Project
 	Sessions          map[string]Session
 	UnavailableAgents []string
+	// Published together so display fallbacks can check the project set
+	// without waiting for a slow reader holding the catalog gate.
+	source            catalogSource
 }
 type Message struct {
 	Role   string   `json:"role"`
@@ -45,7 +48,7 @@ type Message struct {
 
 type Reader struct {
 	Projects        *ProjectStore
-	projectRevision uint64
+	display         displayRefresh
 	antigravity     bool
 	Media           media.Store
 	Command         []string
@@ -259,7 +262,8 @@ func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalo
 	}
 	saved, revision := r.Projects.snapshot()
 	now := time.Now()
-	if cat := r.catalog.Load(); cat != nil && revision == r.projectRevision && now.Before(r.expires) {
+	source := catalogSource{r.Projects, revision}
+	if cat := r.catalog.Load(); cat != nil && cat.source == source && now.Before(r.expires) {
 		_, listed := cat.Sessions[missingID]
 		if missingID == "" || listed || now.Before(r.nextMissRefresh) {
 			return cat, nil
@@ -273,7 +277,7 @@ func (r *Reader) catalogSnapshot(ctx context.Context, missingID string) (*Catalo
 	if err != nil {
 		return nil, err
 	}
-	r.projectRevision = revision
+	catalog.source = source
 	r.catalog.Store(catalog)
 	r.expires = time.Now().Add(30 * time.Second)
 	if missingID != "" {

@@ -19,7 +19,7 @@ var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 type writeSession struct {
 	box                        outbox
-	boxRevision uint64
+	boxRevision                uint64
 	delivering                 string
 	deliverySince              time.Time
 	owner, lease               string
@@ -36,7 +36,7 @@ type writerStatus struct {
 	Permissions         []acp.Permission      `json:"permissions,omitempty"`
 	Suggestion          *acp.PromptSuggestion `json:"suggestion,omitempty"`
 	SerialDelivery      bool                  `json:"serialDelivery,omitempty"`
-	OutboxVersion string `json:"outboxVersion,omitempty"`
+	OutboxVersion       string                `json:"outboxVersion,omitempty"`
 	Outbox              []queuedMessage       `json:"outbox,omitempty"`
 	Receipts            map[string]string     `json:"receipts"`
 	Delivering          string                `json:"delivering,omitempty"`

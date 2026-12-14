@@ -86,28 +86,52 @@ func (a *Agents) Catalog(ctx context.Context) (*Catalog, error) {
 	}()
 	primary, err := a.primary.Catalog(ctx)
 	other := <-ag
-	if other.err != nil && err != nil {
-		return nil, errors.Join(err, other.err)
+	return a.combineCatalogs(primary, err, other.cat, other.err, false)
+}
+
+// A project belongs to exactly one provider. The sessions endpoint needs no
+// data from the other one, even when both list the same directory.
+func (a *Agents) ProjectCatalog(ctx context.Context, projectID string) (*Catalog, error) {
+	if !strings.HasPrefix(projectID, agyPrefix) {
+		return a.primary.Catalog(ctx)
 	}
-	out := &Catalog{Projects: []Project{}, Sessions: map[string]Session{}}
+	cat, err := a.antigravityCatalog(ctx)
 	if err != nil {
-		primary = a.primary.savedCatalog()
-		out.UnavailableAgents = append(out.UnavailableAgents, "Codex")
+		return nil, err
 	}
-	if other.err != nil {
-		other.cat = a.agy.savedCatalog()
-		out.UnavailableAgents = append(out.UnavailableAgents, "Antigravity")
+	return mergeCatalogs(&Catalog{}, cat), nil
+}
+
+func (a *Agents) combineCatalogs(primary *Catalog, primaryErr error, other *Catalog, otherErr error, display bool) (*Catalog, error) {
+	if primaryErr != nil && otherErr != nil {
+		return nil, errors.Join(primaryErr, otherErr)
 	}
+	var unavailable []string
+	if primaryErr != nil {
+		primary = a.primary.fallbackCatalog(display)
+		unavailable = append(unavailable, "Codex")
+	}
+	if otherErr != nil {
+		other = a.agy.fallbackCatalog(display)
+		unavailable = append(unavailable, "Antigravity")
+	}
+	out := mergeCatalogs(primary, other)
+	out.UnavailableAgents = unavailable
+	return out, nil
+}
+
+func mergeCatalogs(primary, other *Catalog) *Catalog {
+	out := &Catalog{Projects: []Project{}, Sessions: make(map[string]Session, len(primary.Sessions)+len(other.Sessions))}
 	out.Projects = append(out.Projects, primary.Projects...)
 	for id, s := range primary.Sessions {
 		out.Sessions[id] = s
 	}
-	for _, p := range other.cat.Projects {
+	for _, p := range other.Projects {
 		p.ID = agyPrefix + p.ID
 		p.Name += " · Antigravity"
 		out.Projects = append(out.Projects, p)
 	}
-	for _, s := range other.cat.Sessions {
+	for _, s := range other.Sessions {
 		s.ID = agyPrefix + s.ID
 		s.Project = agyPrefix + s.Project
 		out.Sessions[s.ID] = s
@@ -119,7 +143,7 @@ func (a *Agents) Catalog(ctx context.Context) (*Catalog, error) {
 		}
 		return l.Path < r.Path
 	})
-	return out, nil
+	return out
 }
 func (a *Agents) NewWriter(ctx context.Context, project string) (string, Writer, error) {
 	native, ok := strings.CutPrefix(project, agyPrefix)

@@ -55,7 +55,7 @@ type Server struct {
 	slots        chan struct{}
 	catalogSlots chan struct{}
 	archiveSlots chan struct{}
-	saving map[string]chan struct{} // in-flight outbox commits, guarded by writeMu
+	saving       map[string]chan struct{} // in-flight outbox commits, guarded by writeMu
 	createSlots  chan struct{}
 	writeMu      sync.Mutex
 	writers      map[string]*writeSession

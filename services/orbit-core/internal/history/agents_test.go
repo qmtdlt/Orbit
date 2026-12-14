@@ -186,11 +186,12 @@ func TestPartialCatalogRetainsSavedFolders(t *testing.T) {
 			// Both providers use the same folder. Only the healthy one has a session.
 			p := folderProject(saved.Path)
 			p.Count = 1
+			_, revision := store.snapshot()
 			healthy.catalog.Store(&Catalog{
+				source: catalogSource{store, revision},
 				Projects: []Project{p},
 				Sessions: map[string]Session{"live": {ID: "live", Project: p.ID}},
 			})
-			_, healthy.projectRevision = store.snapshot()
 			healthy.expires = time.Now().Add(time.Minute)
 			cat, err := agents.Catalog(t.Context())
 			if err != nil {

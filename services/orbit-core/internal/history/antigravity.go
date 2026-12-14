@@ -423,9 +423,13 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 	return Batch{Reset: true, Cursor: key, Changes: rows}, nil
 }
 func (w *agySession) Snapshot() (acp.Live, <-chan struct{}) {
+	return w.SnapshotSince(acp.LiveVersions{})
+}
+
+func (w *agySession) SnapshotSince(known acp.LiveVersions) (acp.Live, <-chan struct{}) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	data, changed := w.live.Snapshot()
+	data, changed := w.live.SnapshotSince(known)
 	data.Options = w.options
 	data.Permissions = w.PendingPermissions()
 	return data, changed

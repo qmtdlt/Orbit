@@ -194,7 +194,7 @@ struct Live: Decodable {
     var plan: [PlanStep]?
     var planVersion: UInt64?
 }
-private struct Pending: Codable, Sendable {
+struct PendingPrompt: Decodable, Sendable {
     let requestId, text: String
     var mode: String?
     var settings: [String: String]?
@@ -204,21 +204,57 @@ private struct Pending: Codable, Sendable {
     var pictures: [DraftImage] { images ?? image.map { [$0] } ?? [] }
 
     static func read(_ url: URL) async -> Self? {
-        await Task.detached(priority: .userInitiated) { () -> Pending? in
+        await Task.detached(priority: .userInitiated) { () -> PendingPrompt? in
             guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(Pending.self, from: data)
+            return try? JSONDecoder().decode(PendingPrompt.self, from: data)
         }.value
     }
 
-    func write(to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
+    // Reuse the same Base64 strings for the protected file and the HTTP body.
+    // The on-disk names match DraftImage and DraftFile, including the legacy jpeg key.
+    struct Encoded: Encodable, Sendable {
+        struct Picture: Encodable, Sendable {
+            let jpeg, originalMIME: String
+            var block: [String: String] { ["type": "image", "mimeType": originalMIME, "data": jpeg] }
+        }
+
+        let requestId, text: String
+        let mode: String?
+        let settings: [String: String]?
+        let images: [Picture]
+        let files: [[String: String]]
+
+        func fields(lease: String, mode: String?) -> [String: Any] {
+            var fields: [String: Any] = ["lease": lease, "text": text, "requestId": requestId]
+            fields["mode"] = mode
+            fields["settings"] = settings
+            if images.count == 1 { fields["image"] = images[0].block }
+            if images.count > 1 { fields["images"] = images.map(\.block) }
+            if !files.isEmpty { fields["files"] = files }
+            return fields
+        }
     }
 
-    func save(to url: URL) async throws {
-        try await Task.detached(priority: .userInitiated) { try write(to: url) }.value
+    func prepare(savingTo url: URL?, forUpload: Bool = true) async throws -> (body: Encoded, imageIDs: [String]) {
+        try await Task.detached(priority: .userInitiated) {
+            let encoded = Encoded(requestId: requestId, text: text, mode: mode, settings: settings,
+                                  images: pictures.map { .init(jpeg: $0.data.base64EncodedString(), originalMIME: $0.mimeType) },
+                                  files: (files ?? []).map { ["name": $0.name, "data": $0.data.base64EncodedString()] })
+            if let url {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .withoutEscapingSlashes
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try encoder.encode(encoded).write(to: url, options: [.atomic, .completeFileProtection])
+            }
+            let ids = forUpload ? pictures.map { image in
+                SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
+            } : []
+            return (encoded, ids)
+        }.value
     }
 }
+
+private typealias Pending = PendingPrompt
 
 private struct OutgoingMessage {
     let requestID: String
@@ -462,6 +498,7 @@ private struct OutgoingMessage {
         // A late response from a dismissed view must not erase a newer send.
         if let current = core.pendingRequestIDs[sessionID], current != pending?.requestId { return }
         core.pendingRequestIDs[sessionID] = nil
+        core.unsavedPrompts[sessionID] = nil
         // A 202 only means Core queued the first prompt. Keep a draft until
         // the adapter actually publishes a user row, even across Core restarts.
         if accepted, history.isEmpty {
@@ -490,7 +527,13 @@ private struct OutgoingMessage {
             if let saved { await layouts.prepare(saved.messages) }
             guard !Task.isCancelled, core.isPaired else { return }
             restoredHistory = true
-            pending = savedPending ?? Vault.load(pendingKey)
+            if let unsaved = core.unsavedPrompts[sessionID] {
+                pending = unsaved
+                rejected = true
+                notice = Self.saveFailure
+            } else {
+                pending = savedPending ?? Vault.load(pendingKey)
+            }
             if let saved {
                 history = saved.messages
                 replyUpdates.send((true, saved.messages))
@@ -1017,7 +1060,7 @@ private struct OutgoingMessage {
                 let backup = Pending(requestId: id, text: item.text, images: restored.images, files: restored.files)
                 edit = backup
                 queuedEditID = nil
-                try await backup.save(to: editFile)
+                _ = try await backup.prepare(savingTo: editFile, forUpload: false)
                 guard core.isPaired else {
                     discardEdit()
                     throw CancellationError()
@@ -1096,10 +1139,8 @@ private struct OutgoingMessage {
         let item = Pending(requestId: UUID().uuidString, text: text,
                            mode: core.chatDelivery || core.hostInfo.isEmpty ? mode.rawValue : nil,
                            settings: settings, images: images, files: files)
-        do {
-            try item.write(to: pendingFile)
-        } catch {
-            notice = "无法在设备上保存待发送消息，请检查可用空间。"
+        guard core.pendingRequestIDs[sessionID] == nil else {
+            notice = "上一条消息还在确认，请稍后重试。"
             return false
         }
         pending = item
@@ -1113,6 +1154,7 @@ private struct OutgoingMessage {
 
     func retry(_ id: String) {
         guard !action, core.isPaired, writer.allowsSubmission(chatDelivery: core.chatDelivery),
+              core.pendingRequestIDs[sessionID] == nil || core.pendingRequestIDs[sessionID] == id,
               let item = pending, item.requestId == id else { return }
         beginSending(item, original: nil)
     }
@@ -1131,8 +1173,40 @@ private struct OutgoingMessage {
         writeTask = Task { await deliver(item, original: original) }
     }
 
+    private static let saveFailure = "待发送消息尚未保存，请检查可用空间后重试。"
+
     private func deliver(_ item: Pending, original: String?) async {
         defer { sending = false }
+        // close() waits for this task before releasing the lease. No network
+        // request may start until a new (or previously unsaved) prompt is durable.
+        let needsSave = original != nil || core.unsavedPrompts[sessionID]?.requestId == item.requestId
+        let prepared: (body: Pending.Encoded, imageIDs: [String])
+        do {
+            prepared = try await item.prepare(savingTo: needsSave ? pendingFile : nil)
+        } catch {
+            guard core.isPaired, core.pendingRequestIDs[sessionID] == item.requestId else { return }
+            if !closed && draft.isEmpty && !hasAttachments && !loadingAttachment {
+                draft = original ?? item.text
+                images = item.pictures
+                files = item.files ?? []
+                core.pendingRequestIDs[sessionID] = nil
+                core.unsavedPrompts[sessionID] = nil
+                pending = nil
+            } else {
+                // Keep a separate retryable copy, including across a quick close/reopen.
+                core.unsavedPrompts[sessionID] = item
+                rejected = true
+            }
+            notice = Self.saveFailure
+            return
+        }
+        guard core.isPaired else {
+            // Unpairing may have removed the directory during background encoding.
+            if needsSave { try? FileManager.default.removeItem(at: pendingFile) }
+            return
+        }
+        guard core.pendingRequestIDs[sessionID] == item.requestId else { return }
+        core.unsavedPrompts[sessionID] = nil
         var submitted = false
         do {
             // A cold-start chat can acquire its lease before /host returns.
@@ -1140,26 +1214,15 @@ private struct OutgoingMessage {
             let lease = try await acquireWriter()
             guard writer.lease == lease, core.isPaired else { requestHistory(); return }
             let mode = core.chatDelivery ? item.mode : nil
-            var fields: [String: Any] = ["lease": lease]
             let showInTranscript = mode != "queue" || (writer.state == "ready" && live?.running != true)
             if showInTranscript {
                 if live?.running != true {
                     awaitingStart = item.requestId
                     turn = TurnStatus()
                 }
-                let imageIDs = item.pictures.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() }
-                showOutgoing(item.requestId, text: item.text, images: imageIDs, files: item.files?.map(\.name) ?? [])
+                showOutgoing(item.requestId, text: item.text, images: prepared.imageIDs, files: item.files?.map(\.name) ?? [])
             }
-            fields["text"] = item.text
-            fields["requestId"] = item.requestId
-            fields["mode"] = mode
-            fields["settings"] = item.settings
-            let blocks = item.pictures.map { ["type": "image", "mimeType": $0.mimeType, "data": $0.data.base64EncodedString()] }
-            if blocks.count == 1 { fields["image"] = blocks[0] }
-            if blocks.count > 1 { fields["images"] = blocks }
-            if let files = item.files, !files.isEmpty {
-                fields["files"] = files.map { ["name": $0.name, "data": $0.data.base64EncodedString()] }
-            }
+            let fields = prepared.body.fields(lease: lease, mode: mode)
             struct Receipt: Decodable { let messageId, id, image: String?; let images: [String]?; let files: [QueuedMessage.FileRef]? }
             submitted = true
             let ack: Receipt = try await core.request(base + "prompts", fields)
