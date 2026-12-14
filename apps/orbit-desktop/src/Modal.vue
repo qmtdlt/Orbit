@@ -22,7 +22,9 @@ onMounted(() => {
         <slot name="tools" />
         <button class="icon modal-close" title="关闭" :disabled="busy" @click="emit('close')"><IconX /></button>
       </h2>
-      <slot />
+      <div class="modal-body">
+        <slot />
+      </div>
     </section>
   </dialog>
 </template>

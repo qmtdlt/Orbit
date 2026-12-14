@@ -4,6 +4,7 @@ package com.qmtdlt.orbit
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,9 +17,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +48,11 @@ val Blue: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xff0a84ff)
 val Danger = Color(0xffff453a)
 val Success = Color(0xff34c759)
 val Orange = Color(0xffff9500)
+
+internal val HomeBarHeight = 58.dp
+private val LocalInSheet = staticCompositionLocalOf { false }
+
+@Composable internal fun Modifier.pageSize() = if (LocalInSheet.current) fillMaxWidth() else fillMaxSize()
 
 @Composable fun OrbitTheme(content: @Composable () -> Unit) {
     val dark = isSystemInDarkTheme()
@@ -90,7 +101,7 @@ val Orange = Color(0xffff9500)
     }
 }
 @Composable fun Form(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp),
+    Column(modifier.pageSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp), content = content)
 }
 @Composable fun Section(title: String? = null, icon: ImageVector? = null, footer: String? = null,
@@ -203,12 +214,17 @@ object OrbitProminentButtonStyle {
 }
 @Composable fun EmptyView(title: String, detail: String, icon: ImageVector = Icons.Rounded.DesktopWindows,
                          action: @Composable () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 64.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Glyph(icon, size = 54, color = Muted)
-        Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-        Text(detail, fontSize = 15.sp, color = Muted, textAlign = TextAlign.Center)
-        action()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Empty states inside a lazy list already scroll with their parent.
+        val scroll = if (LocalInSheet.current && constraints.hasBoundedHeight)
+            Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Column(scroll.fillMaxWidth().padding(horizontal = 24.dp, vertical = 64.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Glyph(icon, size = 54, color = Muted)
+            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(detail, fontSize = 15.sp, color = Muted, textAlign = TextAlign.Center)
+            action()
+        }
     }
 }
 @Composable fun Spinner(size: Int = 20) = CircularProgressIndicator(Modifier.size(size.dp), color = Muted, strokeWidth = 2.dp)
@@ -234,17 +250,39 @@ object OrbitProminentButtonStyle {
     var refreshing by remember { mutableStateOf(false) }
     PullToRefreshBox(refreshing, {
         if (!refreshing) scope.launch { refreshing = true; try { load() } finally { refreshing = false } }
-    }, Modifier.fillMaxSize(), content = content)
+    }, Modifier.pageSize(), content = content)
 }
 @Composable fun FullScreen(close: () -> Unit, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Paper).systemBarsPadding().imePadding()) { content() }
     }
 }
+// Let lists and pull-to-refresh consume the gesture first. A downward fling that
+// reaches the start of a list must not continue into the sheet's dismiss gesture.
+private object SheetContentScroll : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(0f, available.y.coerceAtLeast(0f))
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        Velocity(0f, available.y.coerceAtLeast(0f))
+}
+
 @Composable fun Sheet(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ModalBottomSheet(
+        onDismissRequest = close,
+        // Reserve the whole home bar before Material measures the sheet and its handle.
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .padding(top = HomeBarHeight),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Group, contentColor = Ink, dragHandle = {
             Box(Modifier.padding(vertical = 8.dp).size(36.dp, 4.dp).background(Ink.copy(.18f), CircleShape))
-        },
-        content = content)
+        }
+    ) {
+        CompositionLocalProvider(LocalInSheet provides true) {
+            // Keep direct drags on non-scrolling content local, leaving the handle draggable.
+            Column(Modifier.fillMaxWidth().nestedScroll(SheetContentScroll).pointerInput(Unit) {
+                detectVerticalDragGestures { change, _ -> change.consume() }
+            }, content = content)
+        }
+    }
 }

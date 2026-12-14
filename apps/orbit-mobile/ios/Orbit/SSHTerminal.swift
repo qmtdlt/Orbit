@@ -162,7 +162,7 @@ struct SSHTerminalScreen: View {
                         attemptID = UUID()
                         destinations.removeFirst()
                     } else {
-                        ended = "无法通过\(destination.label)连接，请检查网络、端口和电脑的 SSH 服务。"
+                        ended = "无法通过 \(destination.label) 连接，请检查网络、端口和电脑的 SSH 服务。"
                     }
                 case .connected:
                     connected = true
@@ -180,12 +180,15 @@ struct SSHTerminalScreen: View {
             .allowsHitTesting(connected)
             .overlay {
                 if !connected, ended == nil {
-                    ProgressView("正在通过\(destination.label)连接…").tint(.white).foregroundStyle(.white)
+                    ProgressView("正在通过 \(destination.label) 连接…").tint(.white).foregroundStyle(.white)
                 }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(.black)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(Color(white: 0.08), for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
@@ -207,8 +210,11 @@ struct SSHTerminalScreen: View {
                 .tint(.primary)
                 .padding(16)
                 .frame(maxWidth: .infinity)
+                .background(Color(white: 0.08))
             }
         }
+        .background(.black)
+        .preferredColorScheme(.dark)
     }
 }
 

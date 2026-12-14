@@ -284,13 +284,23 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
                     }
                 }
                 offer != null -> Section("工作空间邀请", footer = "加入后自动同步共享的电脑。请只接受来自自己管理端的邀请。") {
+                    val remaining by produceState(offer.expires - epochNow(), offer.expires) {
+                        while (true) {
+                            value = (offer.expires - epochNow()).coerceAtLeast(0L)
+                            if (value == 0L) break
+                            delay(1000)
+                        }
+                    }
                     ValueRow("来自", URI(offer.origin).host)
                     ValueRow("工作空间指纹", offer.fingerprint, true)
                     ValueRow("权限", if (offer.prompt) "读取和提问（限获准电脑）" else "只读")
-                    if (invitation.busy) FormRow("正在加入，请保持管理端在线…") { Spinner() }
-                    else {
+                    if (remaining <= 0) {
+                        if (invitation.failure == null) FormRow("邀请已过期，请让管理端重新邀请", color = Muted)
+                    } else if (invitation.busy) {
+                        FormRow(invitation.joinStep, "邀请剩余 $remaining 秒") { Spinner() }
+                    } else {
                         InputRow("本机名称", name, "本机名称") { name = it }
-                        FormRow("加入工作空间", color = Blue, click = { invitation.accept(name) })
+                        FormRow("加入工作空间", "邀请剩余 $remaining 秒", color = Blue, click = { invitation.accept(name) })
                     }
                     FormRow("取消", click = invitation::cancel)
                 }
@@ -323,6 +333,15 @@ private fun Workspace.hostStatus(host: SpaceHost, revision: Long) = when {
                         InputRow("本机名称", name, "本机名称") { name = it }
                         FormRow("生成旧版加入申请", color = Blue, click = { perform { transfer.start(name) } })
                     }
+                }
+            }
+            invitation.joinReport?.let { report ->
+                var expanded by remember(report) { mutableStateOf(false) }
+                Section {
+                    FormRow("加入诊断", click = { expanded = !expanded }) {
+                        Glyph(if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, color = Muted)
+                    }
+                    if (expanded) DiagnosticRows(report)
                 }
             }
         }

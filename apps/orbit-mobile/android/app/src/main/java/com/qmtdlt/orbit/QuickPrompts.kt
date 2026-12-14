@@ -58,7 +58,7 @@ class QuickPromptStore(private val vault: Vault) {
         if (save(if (id == null) store.items + item else store.items.map { if (it.id == id) item else it })) clearEditor()
     }
     TopBar("快捷提示词") { LinkText("完成", click = close) }
-    Form(Modifier.fillMaxHeight(.83f)) {
+    Form {
         if (store.items.isNotEmpty()) Section {
             store.items.forEachIndexed { index, item ->
                 key(item.id) {

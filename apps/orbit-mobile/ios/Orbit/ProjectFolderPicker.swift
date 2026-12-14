@@ -28,7 +28,7 @@ struct ProjectFolderPicker: View {
             List {
                 if let error {
                     Section {
-                        Text(error).foregroundStyle(.secondary)
+                        Text(error).foregroundStyle(.red)
                         if page == nil {
                             Button("重试") { Task { await browse() } }
                         }
@@ -64,14 +64,19 @@ struct ProjectFolderPicker: View {
             .overlay { if loading || saving { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
             .safeAreaInset(edge: .bottom) {
                 if let page, !page.path.isEmpty {
-                    Button("添加此文件夹") { Task { await add(page.path) } }
-                        .buttonStyle(OrbitProminentButtonStyle())
-                        .disabled(loading || saving)
-                        .frame(maxWidth: .infinity)
-                        .padding().background(.bar)
+                    Button { Task { await add(page.path) } } label: {
+                        Text("添加此文件夹")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                    }
+                    .buttonStyle(OrbitProminentButtonStyle())
+                    .buttonBorderShape(.roundedRectangle(radius: 14))
+                    .disabled(loading || saving)
+                    .padding()
+                    .background(.bar)
                 }
             }
-            .navigationTitle(core.name + "上的文件夹")
+            .navigationTitle("\(core.name) 上的文件夹")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

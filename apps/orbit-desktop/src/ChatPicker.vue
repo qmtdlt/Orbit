@@ -243,17 +243,20 @@ const groups = computed(() => {
 
 <style scoped>
 .add-picker {
+  position: relative;
   display: flex;
   flex: none;
   font-size: 13px;
 }
 .picker-panel {
-  inset-inline: -1px;
-  bottom: calc(100% + 5px);
+  left: -1px;
+  right: auto;
+  width: min(340px, calc(100vw - 32px));
+  bottom: calc(100% + 7px);
   max-height: 320px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 5px 7px 8px;
+  padding: 6px 7px 8px;
   user-select: none;
 }
 .menu-heading {
@@ -271,8 +274,8 @@ const groups = computed(() => {
 .picker-panel button {
   display: flex;
   width: 100%;
-  height: 29px;
-  border-radius: 13px;
+  height: 30px;
+  border-radius: 9px;
   padding: 0 8px;
   justify-content: flex-start;
   outline-offset: -2px;

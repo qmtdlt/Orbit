@@ -312,7 +312,7 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
 @Composable private fun optionsPopover(chat: Chat, origin: OptionsOrigin, tablet: Boolean, close: () -> Unit) {
     val content: @Composable () -> Unit = {
         var approval by remember { mutableStateOf(origin == OptionsOrigin.approval) }
-        Column(Modifier.fillMaxWidth().heightIn(max = 550.dp).background(Group)) {
+        Column(Modifier.fillMaxWidth().background(Group)) {
             TopBar(if (approval) "操作批准" else "会话设置",
                 if (approval && origin != OptionsOrigin.approval) ({ approval = false }) else null) { LinkText("完成", Accent, click = close) }
             Form {
@@ -345,6 +345,6 @@ private enum class OptionsOrigin { toolbar, model, speed, approval }
         }
     }
     if (tablet) Popup(Alignment.Center, onDismissRequest = close, properties = PopupProperties(focusable = true)) {
-        Surface(Modifier.width(360.dp), shape = RoundedCornerShape(24.dp), shadowElevation = 12.dp) { content() }
+        Surface(Modifier.width(360.dp).heightIn(max = 550.dp), shape = RoundedCornerShape(24.dp), shadowElevation = 12.dp) { content() }
     } else Sheet(close) { content() }
 }

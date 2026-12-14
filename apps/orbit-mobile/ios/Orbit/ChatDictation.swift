@@ -243,7 +243,7 @@ struct ChatDictationBar: View {
     var body: some View {
         VStack(spacing: 0) {
             if case let .failed(message) = dictation.phase {
-                Text(message).font(.footnote).foregroundStyle(.secondary)
+                Text(message).font(.footnote).foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.top, 6)
             }
@@ -256,7 +256,7 @@ struct ChatDictationBar: View {
                 .accessibilityLabel("取消语音输入")
                 switch dictation.phase {
                 case .recording:
-                    RecordingWaveform(dictation: dictation)
+                    RecordingWaveform(dictation: dictation, accent: accent)
                     Button(action: stop) {
                         Image(systemName: "stop.fill").font(.subheadline)
                             .frame(width: 32, height: 32).background(.quaternary, in: Circle())
@@ -306,6 +306,7 @@ struct ChatDictationBar: View {
 
 private struct RecordingWaveform: View {
     let dictation: ChatDictation
+    let accent: Color
 
     var body: some View {
         let levels = dictation.levels
@@ -324,7 +325,7 @@ private struct RecordingWaveform: View {
             context.fill(bars, with: .foreground)
         }
         .frame(maxWidth: .infinity).frame(height: 28)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(accent.opacity(0.85))
         .accessibilityLabel("正在录音")
     }
 }

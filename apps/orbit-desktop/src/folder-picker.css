@@ -14,9 +14,16 @@ dialog.project-dialog > section {
 }
 dialog.project-dialog .modal-head {
   flex: none;
+  flex-wrap: wrap;
+  row-gap: 8px;
   padding: 13px 16px 13px 21px;
   border-bottom: 1px solid var(--line);
   margin: 0;
+}
+dialog.project-dialog .modal-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .project-dialog .modal-badge {
   max-width: 55%;
@@ -32,7 +39,7 @@ dialog.project-dialog .modal-head {
   margin: 0 8px 0 0;
   font-size: 13px;
   color: var(--second);
-  font-weight: 480;
+  font-weight: 400;
   white-space: nowrap;
 }
 .project-dialog .project-host select {
@@ -64,7 +71,7 @@ dialog.project-dialog .modal-head {
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
-.project-dialog > section > .alert {
+.project-dialog .modal-body > .alert {
   margin: 0 12px 12px;
   max-height: 20vh;
   overflow: auto;
@@ -110,12 +117,12 @@ dialog.project-dialog .modal-head {
   font-family: Ubuntu, Cantarell, var(--font);
 }
 .dark .folder-picker.finder {
-  --rail: #302f30;
-  --bg: #252424;
-  --line: #403f3f;
-  --control: #363535;
+  --rail: var(--side);
+  --bg: #1e1f24;
+  --line: #32343e;
+  --control: #2b2d36;
   --folder: #66c6f7;
-  --accent: #075fcf;
+  --accent: #7364e4;
 }
 .dark .folder-picker.explorer {
   --highlight: #204f76;
@@ -171,7 +178,7 @@ dialog.project-dialog .modal-head {
   justify-content: flex-start;
   height: 31px;
   font-size: 13.5px;
-  font-weight: 480;
+  font-weight: 400;
   border-radius: var(--radius);
 }
 .folder-picker .folder-sidebar button:hover,
@@ -291,7 +298,7 @@ dialog.project-dialog .modal-head {
   border-radius: var(--radius);
 }
 .ubuntu .trail-items button:last-child {
-  font-weight: 650;
+  font-weight: 600;
 }
 .folder-picker .folder-search {
   flex: 0 1 172px;
@@ -300,7 +307,7 @@ dialog.project-dialog .modal-head {
   color: var(--dim);
 }
 .dark .finder .folder-search {
-  background: #1b1a1a;
+  background: var(--side);
 }
 .folder-picker .folder-address {
   padding-left: 9px;
@@ -407,7 +414,7 @@ dialog.project-dialog .modal-head {
 .folder-picker .columns .folder-entry {
   height: 24px;
   font-size: 13px;
-  font-weight: 470;
+  font-weight: 400;
   gap: 5px;
   padding: 0 5px 0 7px;
 }
@@ -486,6 +493,7 @@ dialog.project-dialog .modal-head {
 }
 .folder-selection svg:last-child {
   width: 15px;
+  height: 15px;
   color: var(--dim);
 }
 .folder-actions button.primary {

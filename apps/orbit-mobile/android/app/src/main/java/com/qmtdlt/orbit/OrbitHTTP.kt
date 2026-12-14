@@ -59,6 +59,7 @@ object OrbitHTTP {
         if (route(path) == "v1/sessions/{id}/live" && body != null) JsonObject(body + ("after" to JsonPrimitive(0))) else body
 
     fun connectionMessage(error: IOException) = when (error) {
+        is LANNotFound -> "局域网内未找到这台电脑。"
         is SSLPeerUnverifiedException -> "无法验证电脑的 HTTPS 证书，请检查 Tailscale 和电脑端口。"
         is SSLHandshakeException -> if (error.cause is java.security.cert.CertificateException)
             "无法验证电脑的 HTTPS 证书，请检查配对和公钥指纹。" else "与电脑建立 TLS 连接失败。"

@@ -11,9 +11,10 @@
   --text-muted: #848696;
   --hairline: #e4e4ec;
   --divider: #ededf4;
-  --accent: #4c43bc;
-  --accent-hover: #3f36ab;
+  --accent: #5b4dd6;
+  --accent-hover: #4d3fc7;
   --accent-soft: #efedfd;
+  --accent-soft-hover: #e3dffc;
   --accent-text: #453ab5;
   --accent-ring: rgba(94, 80, 214, 0.28);
   --green: #198754;
@@ -48,9 +49,10 @@
     --text-muted: #7e8091;
     --hairline: #2d2f3b;
     --divider: #292b36;
-    --accent: #7468eb;
-    --accent-hover: #8378f0;
-    --accent-soft: rgba(116, 104, 235, 0.18);
+    --accent: #786cef;
+    --accent-hover: #887df4;
+    --accent-soft: rgba(120, 108, 239, 0.18);
+    --accent-soft-hover: rgba(120, 108, 239, 0.28);
     --accent-text: #c3bcff;
     --accent-ring: rgba(131, 120, 240, 0.36);
     --green: #2ca86c;
@@ -88,6 +90,14 @@ body {
   font: 14px/1.55 var(--font);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+}
+#who,
+#workspace-code,
+.device-title strong,
+.device-summary,
+.link-field,
+.status-banner,
+.muted {
   overflow-wrap: anywhere;
 }
 
@@ -132,7 +142,7 @@ h1, h2, h3, p {
 
 .brand-name {
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 
@@ -213,7 +223,7 @@ main {
 
 .section-head h2 {
   font-size: 15px;
-  font-weight: 620;
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -297,7 +307,7 @@ a.btn {
   justify-content: center;
   gap: 7px;
   font: inherit;
-  font-weight: 560;
+  font-weight: 500;
   text-decoration: none;
   cursor: pointer;
   border: 1px solid transparent;
@@ -345,7 +355,7 @@ button:disabled {
 }
 
 .btn-tonal:hover:not(:disabled) {
-  filter: brightness(0.96);
+  background: var(--accent-soft-hover);
 }
 
 .btn-ghost {
@@ -421,7 +431,7 @@ button:disabled {
 
 #pair-title {
   font-size: 17px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.015em;
   margin-bottom: 3px;
 }
@@ -516,7 +526,7 @@ button:disabled {
 
 .qr-head h3 {
   font-size: 15px;
-  font-weight: 620;
+  font-weight: 600;
 }
 
 .qr-actions {
@@ -552,7 +562,7 @@ button:disabled {
 
 .approval-head h3 {
   font-size: 15.5px;
-  font-weight: 640;
+  font-weight: 600;
 }
 
 .approval-summary {
@@ -581,7 +591,7 @@ button:disabled {
 
 #who {
   font-size: 16px;
-  font-weight: 640;
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -638,7 +648,7 @@ button:disabled {
 
 .perm-copy strong {
   font-size: 13.5px;
-  font-weight: 560;
+  font-weight: 500;
   color: var(--text);
 }
 
@@ -900,7 +910,7 @@ input.switch:disabled {
   border: 1px solid var(--hairline);
   color: var(--text-secondary);
   font-size: 12.5px;
-  font-weight: 520;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -960,7 +970,7 @@ input.switch:disabled {
   border-color: transparent;
   color: var(--danger);
   font-size: 12.5px;
-  font-weight: 560;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -1036,6 +1046,11 @@ input.switch:disabled {
     display: none;
   }
 
+  .toggle-chip,
+  .btn-revoke {
+    height: 40px;
+  }
+
   .btn-revoke {
     margin-left: auto;
   }
@@ -1050,9 +1065,15 @@ input.switch:disabled {
     width: calc(100% - 24px);
   }
 
-  .brand-sep,
+  .brand {
+    gap: 6px;
+  }
+
   .topbar h1 {
-    display: none;
+    font-size: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .approval-actions .btn,

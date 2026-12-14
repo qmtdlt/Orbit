@@ -54,6 +54,8 @@ type Server struct {
 	adminHost    string
 	slots        chan struct{}
 	catalogSlots chan struct{}
+	archiveSlots chan struct{}
+	saving map[string]chan struct{} // in-flight outbox commits, guarded by writeMu
 	createSlots  chan struct{}
 	writeMu      sync.Mutex
 	writers      map[string]*writeSession
@@ -91,7 +93,7 @@ func New(archive Archive, stateFile, public, adminHost string) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), createSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
+	return &Server{usageSlots: make(chan struct{}, 2), projects: projects, push: push, media: images, outboxDir: filepath.Join(dir, "outbox"), archive: archive, p: p, public: public, adminHost: adminHost, slots: make(chan struct{}, 2), catalogSlots: make(chan struct{}, 2), archiveSlots: make(chan struct{}, 2), createSlots: make(chan struct{}, 2), writers: make(map[string]*writeSession), creates: make(map[string]*creation)}, nil
 }
 
 func send(w http.ResponseWriter, status int, v any) {
@@ -372,7 +374,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if r.Method == http.MethodPost {
-			var request struct{ Cursor string }
+			var request struct{ Cursor, OutboxVersion string }
 			if !readBody(w, r, &request, 1<<20) {
 				return
 			}
@@ -395,7 +397,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			send(w, 200, struct {
 				history.Batch
 				Writer writerStatus `json:"writer"`
-			}{batch, s.writerState(id, d)})
+			}{batch, s.writerStateSince(id, d, request.OutboxVersion)})
 			return
 		}
 		msgs, err := s.archive.Read(ctx, id)
@@ -406,7 +408,15 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, msgs)
 		return
 	}
-	cat, err := s.archive.Catalog(ctx)
+	var cat *history.Catalog
+	var err error
+	if dual, ok := s.archive.(*history.Agents); ok && r.URL.Path == "/v1/conversations" {
+		cat, err = dual.DisplayCatalog(ctx)
+	} else if ok && r.PathValue("id") != "" {
+		cat, err = dual.ProjectCatalog(ctx, r.PathValue("id"))
+	} else {
+		cat, err = s.archive.Catalog(ctx)
+	}
 	if err != nil {
 		archiveProblem(w, ctx, "catalog", err, "项目读取失败，请检查本机适配器和登录状态")
 		return

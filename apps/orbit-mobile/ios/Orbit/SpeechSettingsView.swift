@@ -31,11 +31,17 @@ struct SpeechSettingsView: View {
             }
             if settings.provider == .microsoft {
                 Section {
-                    TextField("区域标识，例如 eastasia", text: $settings.region)
-                        .accessibilityLabel("Azure 区域")
-                        .accessibilityIdentifier("speech-region")
-                    SecureField("Azure 语音密钥", text: $settings.key)
-                        .accessibilityIdentifier("speech-key")
+                    LabeledContent("区域") {
+                        TextField("例如 eastasia", text: $settings.region)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityLabel("Azure 区域")
+                            .accessibilityIdentifier("speech-region")
+                    }
+                    LabeledContent("密钥") {
+                        SecureField("Azure 语音密钥", text: $settings.key)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("speech-key")
+                    }
                 } header: {
                     Text("Azure 语音资源")
                 } footer: {
@@ -71,8 +77,12 @@ struct SpeechSettingsView: View {
             } else if settings.provider == .openAI {
                 openAISection
             }
-            if let note = reader.error { Text(note).foregroundStyle(.red) }
-            if let error { Text(error).foregroundStyle(.red) }
+            if reader.error != nil || error != nil {
+                Section {
+                    if let note = reader.error { Text(note).font(.callout).foregroundStyle(.red) }
+                    if let error { Text(error).font(.callout).foregroundStyle(.red) }
+                }
+            }
         }
         .navigationTitle("语音朗读")
         .navigationBarTitleDisplayMode(.inline)
@@ -388,7 +398,7 @@ private struct SpeechVoiceList: View {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(active ? Color(uiColor: .systemBackground) : Color.primary)
             .padding(.horizontal, 14)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .background(active ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
         }
         .accessibilityLabel(title)

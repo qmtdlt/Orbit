@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f4f8" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#14151a" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#131419" media="(prefers-color-scheme: dark)">
   <title>设备管理 · Orbit</title>
   <link rel="icon" href="/orbit-mark.png">
   <link rel="stylesheet" href="/admin.css">
@@ -47,7 +47,7 @@
 
       <section id="qr" class="panel qr-panel" hidden>
         <div class="qr-frame">
-          <img id="image" width="196" height="196" alt="Orbit 手机配对二维码">
+          <img id="image" width="184" height="184" alt="Orbit 手机配对二维码">
         </div>
         <div class="qr-body">
           <div class="qr-head">
@@ -57,7 +57,7 @@
           <p class="muted">邀请 5 分钟内有效，仅可使用一次。生成新链接会使旧链接失效。</p>
           <div class="qr-actions">
             <button id="copy-link" class="btn btn-tonal" type="button">复制配对链接</button>
-            <a id="link" class="btn btn-ghost">打开手机配对页</a>
+            <a id="link" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">打开手机配对页</a>
           </div>
           <input id="link-text" class="link-field" type="text" readonly hidden aria-label="配对链接">
         </div>

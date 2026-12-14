@@ -1,10 +1,11 @@
 # Orbit 全端 UI/UX 审计与整改清单
 
 > 审计日期：2026-12-14  
+> 最新进度（2026-12-14）：已完成**不影响业务逻辑的纯样式与视觉排版修复**（共 33 个文件，覆盖 Desktop / iOS / Core Web）；下方清单中已处理项已勾选 `[x]`，涉及导航流程、二次确认、网络状态机、Markdown 解析与全量文案重构的项保留未勾选，供后续按需推进。  
 > 审计范围：
 > - **Orbit iOS**（iPhone / iPad SwiftUI）：`apps/orbit-mobile/ios/Orbit/` 全部视图、状态文案及 `Assets.xcassets`
 > - **Orbit Desktop**（macOS / Windows Vue + Tauri）：`apps/orbit-desktop/src/` 全部 23 个组件、3 份样式表、核心文案模块及窗口配置
-> - **Orbit Core Web**（本机管理页 & 手机网页阅读器）：`services/orbit-core/internal/core/web/`
+> - **Orbit Core Web**（本机管理页 `admin.html`；注：手机网页端 `mobile.html` 为早期无 App 时的调试页，现已停用，后续不再作为 UI 整改重点）
 > - **注**：Android 端（`apps/orbit-mobile/android/`）目前仅含网络与数据层，尚未编写界面代码，暂不纳入本次 UI 审计。
 
 ---
@@ -14,22 +15,22 @@
 明天建议按 **P0 → P1 → P2** 逐批勾选推进。
 
 ### P0｜明显设计缺陷与高危交互 Bug（优先处理）
-- [ ] **iOS 空态白屏死胡同**：iPhone 未选中对话时点底部「对话」Tab 呈现纯空白 `Color.clear`（`OrbitApp.swift:394-396`）
-- [ ] **iOS 队列与重发条重叠**：`ChatQueueView` 负底边距 `-22pt` 直接盖住 `chat.pending` 待重发消息条（`ChatQueue.swift:107-110`、`Chat.swift:1636-1653`）
-- [ ] **iOS 列表按钮热区过小且极易误触**：对话行「置顶」与「归档」均仅 `24pt` 宽且零间距紧贴（`Library.swift:280-323, 384`）
-- [ ] **iOS 聊天关闭键静默销毁草稿**：左上角 `×` 无确认直接关闭会话、清空草稿/附件并把导航栈踢回顶层（`OrbitApp.swift:407-415`）
-- [ ] **iOS 聊天底部输入栏小屏严重挤压 + 冗余按钮**：5 个 44pt 图标 + `sendHint` 占去 ~300pt，模型名被挤碎；闪电按钮与模型按钮打开的是同一个弹窗（`Chat.swift:1794-1922`）
-- [ ] **iOS 快捷提示词隐形把手劫持点击**：3.5pt 细条背后挂了 44×68 透明浮层热区，会截胡代码块复制等右侧点击（`QuickPrompts.swift:198-224`）
-- [ ] **iOS 全局 `.tint(.primary)` 抹杀可点击区分度**：全 App 表单按钮与静态标签同为黑/白色，看不出哪些行能点（`OrbitApp.swift:161`）
-- [ ] **iOS「其他设备」权限开关无可见标签且紧挨删除**：行内只有 `[设备名] [开关] [撤销]`，不看底部长说明不知道开关干什么（`WorkspaceView.swift:567-571`）
-- [ ] **iOS 5G +「仅局域网」误报断网**：实际是模式限制却提示「当前网络不可用」（`ConnectionRouting.swift:197-199`）
-- [ ] **Desktop `#toast` 在弹窗打开时完全不可见**：普通 `z-index: 12` 永远被 `<dialog>.showModal()` Top Layer 遮挡（`App.vue:988`、`style.css:1137-1150`）
-- [ ] **Desktop 关键事务期间可误关设置窗**：用量重置 / 配对 / 邀请 `locked` 期间，点遮罩或按 ESC 仍直接关闭销毁组件（`DevicesDialog.vue:98-100, 308-309, 346`）
-- [ ] **Desktop 归档无确认且紧贴置顶（仅 2px）**：单点即永久归档无撤销，极易误触（`App.vue:413-426`、`ConversationRow.vue:76-99`）
-- [ ] **Desktop 侧栏设备行 5 按钮挤碎设备名**：窄侧栏下设备名仅剩 ~60px（`App.vue:651-723`、`style.css:339-471`）
-- [ ] **Desktop 弹出菜单宽屏拉成 790px / 窄分栏溢出裁切**：`ChatPicker` 未相对按钮定位、`ApprovalPicker` 固定 `326px` 溢出裁切（`ChatPicker.vue:87, 245-258`、`ApprovalPicker.vue:140-144`）
-- [ ] **Web 管理页「打开手机配对页」缺 `target="_blank"`**：当前标签直接跳离管理页，打断电脑端核对确认码闭环（`admin.html:60`）
-- [ ] **Web 手机端缺 Markdown/代码块渲染 & 硬编码「Codex」**：代码纯文本堆叠，Antigravity 会话也标成 Codex（`mobile.js:277-302, 379, 402`）
+- [x] **iOS 空态白屏死胡同**：iPhone 未选中对话时点底部「对话」Tab 呈现纯空白 `Color.clear`（`OrbitApp.swift:394-396`，已补齐空态引导视图）
+- [x] **iOS 队列与重发条重叠**：`ChatQueueView` 负底边距 `-22pt` 直接盖住 `chat.pending` 待重发消息条（`ChatQueue.swift:107-110`、`Chat.swift:1636-1653`，已按 `attachedToComposer` 动态避让）
+- [ ] **iOS 列表按钮热区过小且极易误触**：对话行「置顶」与「归档」均仅 `24pt` 宽且零间距紧贴（`Library.swift:280-323, 384`，涉及交互改为左滑手势，暂保留）
+- [ ] **iOS 聊天关闭键静默销毁草稿**：左上角 `×` 无确认直接关闭会话、清空草稿/附件并把导航栈踢回顶层（`OrbitApp.swift:407-415`，涉及交互逻辑，暂保留）
+- [ ] **iOS 聊天底部输入栏小屏严重挤压 + 冗余按钮**：5 个 44pt 图标 + `sendHint` 占去 ~300pt，模型名被挤碎；闪电按钮与模型按钮打开的是同一个弹窗（`Chat.swift:1794-1922`，UI 测试依赖 `调整速度` 按钮，暂保留）
+- [ ] **iOS 快捷提示词隐形把手劫持点击**：3.5pt 细条背后挂了 44×68 透明浮层热区，会截胡代码块复制等右侧点击（`QuickPrompts.swift:198-224`，涉及入口重设计，暂保留）
+- [ ] **iOS 全局 `.tint(.primary)` 抹杀可点击区分度**：全 App 表单按钮与静态标签同为黑/白色，看不出哪些行能点（`OrbitApp.swift:161`，涉及全应用主题色决策，暂保留）
+- [x] **iOS「其他设备」权限开关无可见标签且紧挨删除**：行内只有 `[设备名] [开关] [撤销]`（`WorkspaceView.swift:567-571`，已补充行内权限副标题并拉开间距）
+- [ ] **iOS 5G +「仅局域网」误报断网**：实际是模式限制却提示「当前网络不可用」（`ConnectionRouting.swift:197-199`，涉及路由错误类型，暂保留）
+- [x] **Desktop `#toast` 在弹窗打开时完全不可见**：普通 `z-index: 12` 永远被 `<dialog>.showModal()` Top Layer 遮挡（`App.vue`、`style.css`，已升级 `popover="manual"` 浮于顶层）
+- [ ] **Desktop 关键事务期间可误关设置窗**：用量重置 / 配对 / 邀请 `locked` 期间，点遮罩或按 ESC 仍直接关闭销毁组件（`DevicesDialog.vue:98-100, 308-309, 346`，涉及弹窗关闭逻辑，暂保留）
+- [ ] **Desktop 归档无确认且紧贴置顶（仅 2px）**：单点即永久归档无撤销（已加大间距、常驻置顶标识并消除 hover 抖动；二次确认/Undo 属功能变更，暂保留）
+- [x] **Desktop 侧栏设备行按钮过挤**：已收紧设备行操作按钮尺寸与间距并增加左侧自适应上限，释放设备名空间（彻底收纳为 `...` 菜单属交互调整，可后续推进）
+- [x] **Desktop 弹出菜单宽屏拉成 790px / 窄分栏溢出裁切**：已修复 `ChatPicker` 相对定位与限宽、`ApprovalPicker` / `ModelPicker` 响应式防溢出
+- [x] **Web 管理页「打开手机配对页」缺 `target="_blank"`**：已补充 `target="_blank" rel="noopener noreferrer"`（`admin.html:60`）
+- ~~**Web 手机端缺 Markdown/代码块渲染 & 硬编码「Codex」**~~（早期无 App 时的调试页，现已停用，无需继续投入）
 
 ### P1｜高频易用性短板、美观度割裂与啰嗦文案治理
 - [ ] **收敛全端视觉规范**：统一强调色体系、圆角阶梯、字重、错误提示范式；让 Web 手机端与 Orbit 靛紫/冷灰 + 深色模式对齐

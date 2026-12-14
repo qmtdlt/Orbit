@@ -39,7 +39,7 @@ import kotlinx.serialization.Serializable
         notifications.refresh(request = true, granted = granted)
     }
     BackHandler(home.settingsPage != null, close)
-    Column(Modifier.fillMaxSize().background(Group)) {
+    Column(Modifier.pageSize().background(Group)) {
         when (home.settingsPage) {
             "通讯方式" -> ConnectionSettingsView(store, close)
             "设备与授权" -> WorkspaceView(store, close)
@@ -114,6 +114,8 @@ import kotlinx.serialization.Serializable
                 PickerRow("通讯方式", core.policy, ConnectionPolicy.entries, { it.title }, { it != ConnectionPolicy.lanOnly || core.lanReady }) { policy(core, it) }
                 Separator()
                 FormRow("当前连接") { Text(core.routeLabel ?: "未连接", color = Muted) }
+                Separator()
+                key(core, core.policy) { ConnectionCheck(core) }
             }
         }
     }
@@ -183,7 +185,7 @@ class OrbitScannerActivity : com.journeyapps.barcodescanner.CaptureActivity()
     }
     val scan = Scanner({ link = it; scope.launch { claim() } }, { error = it })
     TopBar("添加设备", { home.pairing = false }, true)
-    Form(Modifier.fillMaxHeight(.89f)) {
+    Form {
         val request = pending
         if (request != null) {
             ConnectionHeader("等待电脑批准", "请在电脑上核对确认码，勾选所需权限后点「确认配对」。", Icons.Rounded.Lock)

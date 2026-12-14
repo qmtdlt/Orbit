@@ -57,23 +57,26 @@ for (const name of ['fence', 'code_block']) {
   </div>
   <template v-else>
     <div class="prose" v-html="html" @click="code"></div>
-    <div v-for="(name, i) in row.files" :key="i" class="row"><IconPaperclip />{{ name }}</div>
+    <div v-if="row.files?.length" class="assistant-files">
+      <div v-for="(name, i) in row.files" :key="i" class="row sent-file">
+        <IconPaperclip /><span>{{ name }}</span>
+      </div>
+    </div>
     <MessageImage v-for="id in row.images" :key="id" :host="host" :path="path" :source="id" :user="false" />
   </template>
-  <button
-    v-if="row.role === 'assistant' && row.text"
-    class="icon copy"
-    title="复制回复"
-    @click="copy(row.text)"
-  >
-    <IconCopy />
-  </button>
-  <template v-if="row.role === 'assistant' && row.text">
-    <button class="icon" title="朗读或停止" @click="speak(speechId, row.text)">
+  <div v-if="row.role === 'assistant' && row.text" class="reply-actions">
+    <button class="icon" title="复制回复" @click="copy(row.text)">
+      <IconCopy />
+    </button>
+    <button
+      class="icon"
+      :title="reading === speechId ? '停止朗读' : '朗读回复'"
+      @click="speak(speechId, row.text)"
+    >
       <IconPlayerStop v-if="reading === speechId" /><IconVolume v-else />
     </button>
-    <button class="icon" title="分享回复，系统不支持时复制文字" @click="share"><IconShare /></button>
-  </template>
+    <button class="icon" title="分享回复" @click="share"><IconShare /></button>
+  </div>
 </template>
 <style>
 .code-wrapper {
@@ -81,15 +84,22 @@ for (const name of ['fence', 'code_block']) {
 }
 .copy-code {
   position: absolute;
-  top: 4px;
+  top: 7px;
   right: 8px;
   font-size: 12px;
-  background: var(--side);
-  color: var(--dim);
-  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--second);
+  padding: 2px 8px;
+  line-height: 1.5;
+}
+.copy-code:hover {
+  background: var(--hover);
+  color: var(--text);
 }
 .code-wrapper pre {
-  padding-top: 34px;
+  padding-top: 32px;
 }
 .prose {
   overflow-wrap: anywhere;
@@ -125,8 +135,22 @@ for (const name of ['fence', 'code_block']) {
 .prose :is(ol, ul) {
   padding-left: 1.5em;
 }
-.copy {
+.assistant-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 0 -6px;
+}
+.reply-actions .icon {
   color: var(--dim);
-  margin-left: -6px;
+}
+.reply-actions .icon:hover {
+  color: var(--text);
 }
 </style>

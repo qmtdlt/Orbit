@@ -254,7 +254,7 @@ watch([model, hasSettings], ([m, settings]) => {
 .picker-panel {
   --mint: #5eaaa3;
   right: 0;
-  width: 256px;
+  width: min(256px, calc(100vw - 32px));
 }
 .dark .picker-panel {
   --mint: #81bdb6;
@@ -321,7 +321,8 @@ watch([model, hasSettings], ([m, settings]) => {
   bottom: calc(100% + 5px);
   left: -12px;
   padding: 6px 12px;
-  border-radius: 13px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
   background: var(--surface);
   box-shadow: 0 4px 14px #0002;
   width: max-content;

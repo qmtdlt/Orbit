@@ -1372,7 +1372,7 @@ struct ChatView: View {
                             composing = false
                             transcriptGeneration += 1
                         }
-                    } label: { Image(systemName: "ellipsis").frame(minWidth: 32) }
+                    } label: { Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                     .hoverEffect(.highlight)
                     .popover(isPresented: optionsPopover(.toolbar)) {
                         optionsContent.frame(minWidth: 340, idealWidth: 360, minHeight: 340, idealHeight: 440)
@@ -1440,10 +1440,12 @@ struct ChatView: View {
         .sheet(isPresented: Binding(get: { showApprovalSettings && !pane.isSidebar }, set: { if !$0 { showApprovalSettings = false } })) {
             approvalSettingsContent
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: Binding(get: { optionsOrigin != nil && !pane.isSidebar }, set: { if !$0 { optionsOrigin = nil } })) {
             optionsContent
                 .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 
@@ -1458,7 +1460,11 @@ struct ChatView: View {
         NavigationStack {
             Form {
                 permissionSettings
-                if let notice = chat.notice { Text(notice).font(.footnote) }
+                if let notice = chat.notice {
+                    Section {
+                        Text(notice).font(.footnote).foregroundStyle(.red)
+                    }
+                }
             }
             .navigationTitle(projectID.hasPrefix("agy-") ? "Antigravity 操作批准" : "Codex 操作批准")
             .navigationBarTitleDisplayMode(.inline)
@@ -1470,24 +1476,41 @@ struct ChatView: View {
     private var optionsContent: some View {
         NavigationStack {
             Form {
-                ForEach(chat.composerOptions.filter { $0.id != "mode" }) { option in
-                    Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
-                        Task { await chat.selectSetting(option.id, value: value) }
-                    })) {
-                        ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
-                    }.disabled(!chat.canSelectSettings)
+                Section {
+                    ForEach(chat.composerOptions.filter { $0.id != "mode" }) { option in
+                        Picker(option.label, selection: Binding(get: { option.currentValue }, set: { value in
+                            Task { await chat.selectSetting(option.id, value: value) }
+                        })) {
+                            ForEach(option.options, id: \.value) { c in Text(option.display(c)).tag(c.value) }
+                        }.disabled(!chat.canSelectSettings)
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
+                            Text("快速模式会增加用量。")
+                        }
+                        if let hint = chat.settingsHint {
+                            Text(hint)
+                        }
+                    }
                 }
-                if chat.live?.options?.contains(where: { $0.id == "fast-mode" }) == true {
-                    Text("快速模式会增加用量。").font(.footnote).foregroundStyle(.secondary)
+                Section {
+                    NavigationLink("操作批准") {
+                        Form {
+                            permissionSettings
+                            if let notice = chat.notice {
+                                Section {
+                                    Text(notice).font(.footnote).foregroundStyle(.red)
+                                }
+                            }
+                        }.navigationTitle("操作批准")
+                    }
                 }
-                NavigationLink("操作批准") {
-                    Form {
-                        permissionSettings
-                        if let notice = chat.notice { Text(notice) }
-                    }.navigationTitle("操作批准")
+                if let notice = chat.notice {
+                    Section {
+                        Text(notice).font(.footnote).foregroundStyle(.red)
+                    }
                 }
-                if let hint = chat.settingsHint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
-                if let notice = chat.notice { Text(notice) }
             }
             .navigationTitle("会话设置").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") { optionsOrigin = nil } }
@@ -1564,8 +1587,8 @@ struct ChatView: View {
                              stop: { finishDictation() }, send: { finishDictation(send: true) },
                              recognizeLocally: { finishDictation(onDevice: true) })
                 .padding(.vertical, 2)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 24))
-                .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         }
     }
 
@@ -1635,7 +1658,8 @@ struct ChatView: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     let queue = chat.visibleQueue
-                    if !queue.isEmpty { queueView(queue) }
+                    let showsPendingRow = chat.pending != nil && !chat.sending
+                    if !queue.isEmpty { queueView(queue, attachedToComposer: !showsPendingRow) }
                     if let pending = chat.pending, !chat.sending {
                         HStack {
                             Text(verbatim: pending.text.isEmpty ? pending.files?.first?.name ?? "图片" : pending.text)
@@ -1658,11 +1682,12 @@ struct ChatView: View {
         }
     }
 
-    private func queueView(_ items: [QueuedMessage]) -> some View {
+    private func queueView(_ items: [QueuedMessage], attachedToComposer: Bool) -> some View {
         let compact = verticalSizeClass == .compact || composing
         return ChatQueueView(items: items, delivering: chat.writer.delivering, editing: chat.editingQueueID,
                       canGuide: chat.core.outboxSendNow && chat.writer.serialDelivery != true,
                       rowLimit: compact ? 1 : (chat.hasAttachments ? 2 : 4),
+                      attachedToComposer: attachedToComposer,
                       thumbnail: { item, id in
             ConversationImage(core: chat.core, path: chat.base + "images/" + id,
                               localData: chat.queuedPreview(item), compact: true)
@@ -1750,11 +1775,20 @@ struct ChatView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if chat.live?.planMode == true {
                 Button(action: togglePlan) {
-                    Label("方案模式", systemImage: "list.bullet").font(.footnote.weight(.medium))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(chatAccent.opacity(0.12), in: Capsule())
+                    HStack(spacing: 5) {
+                        Image(systemName: "list.bullet")
+                        Text("方案模式")
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(chatAccent.opacity(0.12), in: Capsule())
+                    .frame(minHeight: 34)
+                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain).padding(.leading, 8).padding(.top, 4)
+                .buttonStyle(.plain).padding(.leading, 8).padding(.top, 2)
                 .accessibilityHint("关闭方案模式").disabled(!canChangePlan)
             }
             if chat.loadingAttachment {
@@ -1930,8 +1964,8 @@ struct ChatView: View {
             .disabled(dictation.phase != .idle || !chat.canSend)
             .hidden()
         }
-        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22))
-        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color(uiColor: .separator)).allowsHitTesting(false) }
         .onChange(of: chat.hasAttachments) { _, hasAttachments in
             if hasAttachments { composing = true }
         }
@@ -2025,13 +2059,15 @@ private struct InlinePermissionCard: View {
                         }
                     }
                     .padding(8)
-                    .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     if detailIsLong {
                         Button(expanded ? "收起详情" : "展开完整内容") {
                             withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
                         }
                         .font(.caption.weight(.medium))
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                         .buttonStyle(.plain)
                         .foregroundStyle(accent)
                     }
@@ -2058,9 +2094,9 @@ private struct InlinePermissionCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(accent.opacity(0.35))
                 .allowsHitTesting(false)
         }
@@ -2078,7 +2114,7 @@ private struct InlinePermissionCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(OrbitProminentButtonStyle(tint: accent))
         } else if item.isReject {
@@ -2089,7 +2125,7 @@ private struct InlinePermissionCard: View {
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(.bordered)
         } else {
@@ -2100,7 +2136,7 @@ private struct InlinePermissionCard: View {
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(.bordered)
             .tint(accent)
@@ -2160,7 +2196,11 @@ private struct LatestMessageButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.down").frame(width: 44, height: 44).background(.regularMaterial, in: Circle())
+            Image(systemName: "arrow.down")
+                .frame(width: 44, height: 44)
+                .background(.regularMaterial, in: Circle())
+                .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                 .contentShape(Circle())
         }.hoverEffect(.lift).accessibilityLabel("回到最新消息").padding()
     }
@@ -2329,14 +2369,14 @@ private struct Transcript: View {
                             ForEach(Array((m.files ?? []).enumerated()), id: \.offset) { _, name in
                                 Label(name, systemImage: "paperclip").font(.subheadline)
                                     .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             if !m.text.isEmpty {
                                 Text(verbatim: m.text)
                                     .foregroundStyle(.primary)
                                     .padding(.horizontal, 15).padding(.vertical, 10)
-                                    .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 22))
-                                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22))
+                                    .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
                                     .contextMenu {
                                         Button("复制", systemImage: "doc.on.doc") {
                                             UIPasteboard.general.string = m.text
@@ -2455,16 +2495,16 @@ private struct ReplyActions: View {
     var body: some View {
         HStack(spacing: 0) {
             Button { UIPasteboard.general.string = message.text; copied = true } label: {
-                Image(systemName: copied ? "checkmark" : "square.on.square").frame(width: 34, height: 44)
+                Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel("复制回复")
             Button { reader.toggle(id: message.id, text: message.text, core: core) } label: {
-                Image(systemName: reader.active == message.id ? "stop.fill" : "speaker.wave.2").frame(width: 34, height: 44)
+                Image(systemName: reader.active == message.id ? "stop.fill" : "speaker.wave.2").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel(reader.active == message.id ? "停止朗读" : "朗读回复")
                 .disabled(dictating)
             ShareLink(item: message.text) {
-                Image(systemName: "square.and.arrow.up").frame(width: 34, height: 44)
+                Image(systemName: "square.and.arrow.up").frame(width: 40, height: 44)
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }.hoverEffect(.highlight).accessibilityLabel("分享回复")
             if let finished { Text(finished, style: .time).font(.caption).padding(.leading, 4) }

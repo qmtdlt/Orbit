@@ -20,11 +20,19 @@ type cachedBatch struct {
 	expires time.Time
 }
 
+type batchLoad struct {
+	done  chan struct{}
+	batch Batch
+	err   error
+	retry bool
+}
+
 type Agents struct {
 	primary, agy *Reader
 	mu           sync.Mutex
 	active       map[string]*agySession
 	readCache    map[string]cachedBatch
+	loading      map[string]*batchLoad
 }
 
 func NewAgents(primary *Reader, executable string) *Agents {
@@ -168,14 +176,18 @@ func (a *Agents) cacheBatchLocked(id string, batch Batch) {
 		a.readCache = make(map[string]cachedBatch)
 	}
 	now := time.Now()
-	if len(a.readCache) >= 16 {
+	if _, replacing := a.readCache[id]; !replacing && len(a.readCache) >= 16 {
+		var oldest string
+		var expiry time.Time
 		for k, v := range a.readCache {
 			if !now.Before(v.expires) {
 				delete(a.readCache, k)
+			} else if expiry.IsZero() || v.expires.Before(expiry) {
+				oldest, expiry = k, v.expires
 			}
 		}
 		if len(a.readCache) >= 16 {
-			clear(a.readCache)
+			delete(a.readCache, oldest)
 		}
 	}
 	a.readCache[id] = cachedBatch{batch: batch, expires: now.Add(agyReadCacheTTL)}
@@ -185,6 +197,9 @@ func (a *Agents) retain(w *agySession) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.readCache, w.id)
+	// A read started before takeover must not replace the writer's snapshot,
+	// even if this writer closes before session/load finishes.
+	delete(a.loading, w.id)
 	w.release = func() {
 		snap, snapErr := w.batch("")
 		a.mu.Lock()
@@ -216,40 +231,71 @@ func (a *Agents) Follow(ctx context.Context, id, cursor string) (Batch, error) {
 	if !ok {
 		return a.primary.Follow(ctx, id, cursor)
 	}
-	a.mu.Lock()
-	w := a.active[native]
-	if w == nil && cursor != "" {
-		if cached, ok := a.readCache[native]; ok && time.Now().Before(cached.expires) {
-			a.mu.Unlock()
-			if cursor == cached.batch.Cursor {
-				return Batch{Cursor: cursor, Changes: []Change{}}, nil
-			}
-			return Batch{Reset: true, Cursor: cached.batch.Cursor, Changes: append([]Change(nil), cached.batch.Changes...)}, nil
-		}
-	}
-	a.mu.Unlock()
-	if w == nil {
-		var err error
-		w, err = a.restore(ctx, native)
-		if err != nil {
-			return Batch{}, err
-		}
-		defer w.Close()
-		full, err := w.batch("")
-		if err != nil {
+	for {
+		if err := ctx.Err(); err != nil {
 			return Batch{}, err
 		}
 		a.mu.Lock()
-		if a.active[native] == nil {
-			a.cacheBatchLocked(native, full)
+		if w := a.active[native]; w != nil {
+			a.mu.Unlock()
+			return w.batch(cursor)
 		}
-		a.mu.Unlock()
-		if cursor == full.Cursor {
-			return Batch{Cursor: cursor, Changes: []Change{}}, nil
+		if cached, ok := a.readCache[native]; ok && cursor != "" && time.Now().Before(cached.expires) {
+			a.mu.Unlock()
+			return fromReplay(cached.batch, cursor), nil
 		}
-		return full, nil
+		load := a.loading[native]
+		if load == nil {
+			if a.loading == nil {
+				a.loading = make(map[string]*batchLoad)
+			}
+			load = &batchLoad{done: make(chan struct{})}
+			a.loading[native] = load
+			a.mu.Unlock()
+			load.batch, load.err = a.replay(ctx, native)
+			a.mu.Lock()
+			load.retry = a.loading[native] != load || ctx.Err() != nil
+			if a.loading[native] == load {
+				delete(a.loading, native)
+				if !load.retry && load.err == nil {
+					a.cacheBatchLocked(native, load.batch)
+				}
+			}
+			close(load.done)
+			a.mu.Unlock()
+		} else {
+			a.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return Batch{}, ctx.Err()
+			case <-load.done:
+			}
+		}
+		if load.retry {
+			// A cancelled leader or a new writer must not fail other readers.
+			continue
+		}
+		if load.err != nil {
+			return Batch{}, load.err
+		}
+		return fromReplay(load.batch, cursor), nil
 	}
-	return w.batch(cursor)
+}
+
+func (a *Agents) replay(ctx context.Context, id string) (Batch, error) {
+	w, err := a.restore(ctx, id)
+	if err != nil {
+		return Batch{}, err
+	}
+	defer w.Close()
+	return w.batch("")
+}
+
+func fromReplay(full Batch, cursor string) Batch {
+	if cursor == full.Cursor {
+		return Batch{Cursor: cursor, Changes: []Change{}}
+	}
+	return Batch{Reset: true, Cursor: full.Cursor, Changes: append([]Change{}, full.Changes...)}
 }
 func (a *Agents) Read(ctx context.Context, id string) ([]Message, error) {
 	if !strings.HasPrefix(id, agyPrefix) {

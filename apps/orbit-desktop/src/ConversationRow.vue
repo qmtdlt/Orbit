@@ -36,7 +36,7 @@ const archiving = computed(() => props.archivingKey === props.chat.key)
 </script>
 
 <template>
-  <div class="session-row" :class="{ selected }">
+  <div class="session-row" :class="{ selected, pinned }">
     <button
       class="grow session-btn"
       :class="{ item: dialog, 'start-recent-item': layout === 'home', 'sidebar-chat': layout === 'sidebar' }"
@@ -102,15 +102,18 @@ const archiving = computed(() => props.archivingKey === props.chat.key)
 
 <style scoped>
 .session-row {
+  --row-bg: transparent;
   position: relative;
   display: flex;
   align-items: center;
   border-radius: 7px;
 }
 .session-row:hover {
+  --row-bg: color-mix(in srgb, var(--side) 92%, var(--text));
   background: var(--hover);
 }
 .session-row.selected {
+  --row-bg: var(--on);
   background: var(--on);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--purple) 16%, transparent);
 }
@@ -136,18 +139,21 @@ const archiving = computed(() => props.archivingKey === props.chat.key)
   height: 32px;
   padding: 0 8px 0 9px;
   font-size: 13px;
-  font-weight: 440;
+  font-weight: 400;
   color: var(--ink);
+}
+.session-row.pinned .session-btn {
+  padding-right: 32px;
 }
 .selected .session-btn {
   color: var(--on-text);
-  font-weight: 560;
+  font-weight: 600;
 }
 .meta {
   flex: none;
   font-size: 11px;
   color: var(--purple);
-  font-weight: 530;
+  font-weight: 500;
 }
 .meta.pending {
   color: var(--orange);
@@ -161,16 +167,30 @@ const archiving = computed(() => props.archivingKey === props.chat.key)
   background: #2486fa;
 }
 .session-actions {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
   display: none;
-  flex: none;
-  gap: 2px;
-  margin-right: 3px;
+  align-items: center;
+  gap: 4px;
+  padding-left: 16px;
+  border-radius: 0 7px 7px 0;
+  background: linear-gradient(90deg, transparent, var(--row-bg) 16px);
+}
+.session-row.pinned:not(:hover):not(:has(:focus-visible)) .session-actions {
+  display: flex;
+  padding-left: 0;
+  background: none;
+}
+.session-row.pinned:not(:hover):not(:has(:focus-visible)) .session-actions button:not([aria-pressed='true']) {
+  display: none;
 }
 .session-row:is(:hover, :has(:focus-visible)) .session-actions {
   display: flex;
 }
 .session-row:is(:hover, :has(:focus-visible)):has(.session-actions) .start-recent-time {
-  display: none;
+  opacity: 0;
 }
 .session-actions .icon {
   width: 26px;

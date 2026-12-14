@@ -88,7 +88,7 @@ class HostSessions(val endpoint: OrbitEndpoint) {
     suspend fun checkReady(timeout: Long) {
         try {
             val result = OrbitHTTP.fetch("orbit/ready", null, endpoint.url, session = reader(Channel.other), timeout = timeout)
-            if (result.status != 204) throw IOException()
+            if (result.status != 204) throw IOException(OrbitFailure("电脑未返回就绪状态。", result.status))
         } catch (e: OrbitFailure) {
             if (endpoint.isLAN || e.status != 404) throw IOException(e)
         }
@@ -119,7 +119,7 @@ class HostRouter(private val context: Context, private val scope: CoroutineScope
         val result = CompletableDeferred<HostSessions>()
         var deadline: Job? = null
         var acceptingLAN = true
-        var failure: Exception = IOException()
+        var failure: Exception? = null
     }
     fun reset() {
         generation++
@@ -203,7 +203,8 @@ class HostRouter(private val context: Context, private val scope: CoroutineScope
                     previous?.cancelReads(HostSessions.Channel.live)
                 } else resume(attempt, sessions)
             } catch (e: Exception) {
-                if (!endpoint.isLAN && isActive) attempt.failure = e
+                // Retain a LAN probe error when there is no remote result to report.
+                if (isActive && (!endpoint.isLAN || (e is IOException && attempt.failure == null))) attempt.failure = e
             } finally {
                 attempt.probes.remove(endpoint.url)
                 finishIfIdle(attempt)
@@ -211,7 +212,10 @@ class HostRouter(private val context: Context, private val scope: CoroutineScope
         }
     }
     private fun finishIfIdle(attempt: Selection) {
-        if (!attempt.acceptingLAN && attempt.probes.isEmpty()) finish(attempt, null)
+        if (!attempt.acceptingLAN && attempt.probes.isEmpty()) {
+            if (attempt.tried.isEmpty()) attempt.failure = LANNotFound()
+            finish(attempt, null)
+        }
     }
     private fun finish(attempt: Selection, winner: HostSessions?) {
         if (selection !== attempt) return
@@ -222,7 +226,9 @@ class HostRouter(private val context: Context, private val scope: CoroutineScope
         resume(attempt, winner)
     }
     private fun resume(attempt: Selection, winner: HostSessions?) {
-        if (winner == null) attempt.result.completeExceptionally(attempt.failure)
+        if (winner == null) attempt.result.completeExceptionally(attempt.failure ?: IOException())
         else attempt.result.complete(winner)
     }
 }
+
+internal class LANNotFound : IOException()

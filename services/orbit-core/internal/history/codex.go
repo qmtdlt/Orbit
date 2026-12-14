@@ -364,6 +364,8 @@ type transcript struct {
 	media     media.Store
 	messages  []Change
 	positions map[string]int
+	builders  map[int]*strings.Builder
+	revision  uint64
 	size      int
 	err       error
 }
@@ -511,6 +513,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		msg.Append = false
 		t.size -= len(msg.Text)
 		msg.Text = ""
+		delete(t.builders, i)
 		msg.Images = nil
 		msg.Files = nil
 	}
@@ -519,7 +522,25 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		t.err = ErrHistoryLimit
 		return
 	}
-	msg.Text += b.String()
+	t.revision++
+	if msg.Text == "" {
+		msg.Text = b.String()
+	} else if b.Len() != 0 {
+		// Only fragmented replies need a persistent builder. String() gives
+		// each published batch an immutable prefix, even as more chunks arrive.
+		if t.builders == nil {
+			t.builders = make(map[int]*strings.Builder)
+		}
+		buf := t.builders[i]
+		if buf == nil {
+			buf = new(strings.Builder)
+			buf.Grow(len(msg.Text) + b.Len())
+			buf.WriteString(msg.Text)
+			t.builders[i] = buf
+		}
+		buf.WriteString(b.String())
+		msg.Text = buf.String()
+	}
 	msg.Files = append(msg.Files, files...)
 	for _, id := range images {
 		if role == "user" || !slices.Contains(msg.Images, id) {

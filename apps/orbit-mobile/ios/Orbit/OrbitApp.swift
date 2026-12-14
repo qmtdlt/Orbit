@@ -392,7 +392,8 @@ private struct OrbitHome: View {
                         emptyConversationPlaceholder(docked: docked)
                             .navigationBarTitleDisplayMode(.inline)
                     } else {
-                        Color.clear.navigationBarTitleDisplayMode(.inline)
+                        compactEmptyConversationPlaceholder
+                            .navigationBarTitleDisplayMode(.inline)
                     }
                 }
                 .toolbar {
@@ -463,6 +464,32 @@ private struct OrbitHome: View {
         .accessibilityAddTraits(.isTabBar)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: tab)
         .frame(maxWidth: .infinity)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private var compactEmptyConversationPlaceholder: some View {
+        VStack(spacing: 14) {
+            Image("OrbitMark")
+                .resizable()
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .opacity(0.88)
+                .accessibilityHidden(true)
+            Text(store.devices.isEmpty ? "欢迎使用 Orbit" : "尚未打开对话")
+                .font(.title3.weight(.semibold))
+            Text(store.devices.isEmpty ? "添加电脑后即可开始对话。" : "在「设备管理」中选择项目或最近对话。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 280)
+            Button(store.devices.isEmpty ? "添加设备" : "前往设备管理") {
+                if store.devices.isEmpty { pairing = true } else { tab = .devices }
+            }
+            .buttonStyle(OrbitProminentButtonStyle())
+            .padding(.top, 4)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func emptyConversationPlaceholder(docked: Bool) -> some View {
@@ -763,14 +790,25 @@ private struct OrbitSwitchStyle: ToggleStyle {
 struct OrbitProminentButtonStyle: PrimitiveButtonStyle {
     var tint: Color = .primary
 
-    func makeBody(configuration: Configuration) -> some View {
-        Button(role: configuration.role) {
-            configuration.trigger()
-        } label: {
-            configuration.label.foregroundStyle(Color(uiColor: .systemBackground))
+    private struct BodyView: View {
+        let configuration: PrimitiveButtonStyleConfiguration
+        let tint: Color
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            Button(role: configuration.role) {
+                configuration.trigger()
+            } label: {
+                configuration.label
+                    .foregroundStyle(isEnabled ? Color(uiColor: .systemBackground) : Color.secondary)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(tint)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(tint)
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        BodyView(configuration: configuration, tint: tint)
     }
 }
 

@@ -14,6 +14,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.serialization.*
+import kotlinx.serialization.json.JsonObject
 import org.bouncycastle.crypto.digests.SHA256Digest
 import org.bouncycastle.crypto.generators.HKDFBytesGenerator
 import org.bouncycastle.crypto.modes.ChaCha20Poly1305
@@ -292,6 +293,11 @@ class WorkspaceTransfer(private val store: DeviceStore) {
     }
 }
 
+// Only the invite exchange can replay the same encrypted request. After a failed
+// Wi-Fi race or LAN transfer, give the original HTTPS endpoint one full attempt.
+internal fun shouldRetryInvitationViaTailscale(policy: ConnectionPolicy, lastEndpoint: OrbitEndpoint?) =
+    policy == ConnectionPolicy.automatic && lastEndpoint?.isLAN != false
+
 class WorkspaceInvitation(private val store: DeviceStore) {
     @Serializable private data class Packet(val request: String? = null, val reply: String? = null)
     var link by mutableStateOf("")
@@ -304,9 +310,14 @@ class WorkspaceInvitation(private val store: DeviceStore) {
         private set
     var failure by mutableStateOf<String?>(null)
         private set
+    var joinStep by mutableStateOf("")
+        private set
+    internal var joinReport by mutableStateOf<ConnectionReport?>(null)
+        private set
     private var exchange: Job? = null
     private var offerID = ""
     fun cancel() {
+        if (busy && offered != null) joinReport?.record("已停止加入")
         exchange?.cancel()
         exchange = null
         link = ""
@@ -319,6 +330,7 @@ class WorkspaceInvitation(private val store: DeviceStore) {
     fun prepare(url: String) {
         val parsed = SpaceInvite.parse(url)
         cancel()
+        joinReport = null
         offered = parsed
         offerID = SpaceInvite.id(url)
     }
@@ -409,36 +421,84 @@ class WorkspaceInvitation(private val store: DeviceStore) {
             if (!invitation.valid) throw SpaceInvite.invalid
             if (!join.valid) fail("请填写 1 到 48 个字符的设备名称。")
             val body = fields("id" to id, "request" to invitation.seal(join, id).base64())
-            val record = PairedHost(Credentials(invitation.origin, ""), policy = invitation.policy, lan = invitation.lan)
-            val router = HostRouter(store.app, store.scope)
+            val report = ConnectionReport(store.app, invitation.policy, "加入工作空间")
+            joinReport = report
+            val reply = awaitReply(invitation, body, report)
+            currentCoroutineContext().ensureActive()
+            if (!invitation.valid) throw SpaceInvite.invalid
             try {
-                while (invitation.valid) {
-                    currentCoroutineContext().ensureActive()
-                    val packet = try {
-                        val sessions = router.sessions(record)
-                        val data = OrbitHTTP.fetch("workspace/invite", body, sessions.endpoint.url, null, sessions.transfers,
-                            8000, invitation.origin).data
-                        json.decodeFromString<Packet>(data.decodeToString())
-                    } catch (_: IOException) {
-                        router.reset()
-                        notice = "正在重新连接邀请电脑，请检查局域网或 Tailscale。"
-                        delay(2000)
-                        continue
-                    }
-                    currentCoroutineContext().ensureActive()
-                    notice = null
-                    if (packet.reply == null) { delay(1000); continue }
-                    if (!invitation.valid) throw SpaceInvite.invalid
-                    val envelope = join.open(packet.reply.unbase64(), ephemeral)
-                    val roster = envelope.verified(invitation.root)
-                    if (SpaceMember(join.id, join.name, invitation.prompt) !in roster.clients ||
-                        roster.hosts.none { it.id == invitation.host && !it.removed && it.origin == invitation.origin })
-                        throw SpaceInvite.invalid
-                    store.workspace.join(envelope, signing.encoded.base64())
-                    return@run "已加入工作空间"
-                }
-                throw SpaceInvite.invalid
-            } finally { router.reset() }
+                val envelope = join.open(reply.unbase64(), ephemeral)
+                val roster = envelope.verified(invitation.root)
+                if (SpaceMember(join.id, join.name, invitation.prompt) !in roster.clients ||
+                    roster.hosts.none { it.id == invitation.host && !it.removed && it.origin == invitation.origin })
+                    throw SpaceInvite.invalid
+                store.workspace.join(envelope, signing.encoded.base64())
+            } catch (e: Exception) {
+                report.record("授权验证或本机保存失败")
+                throw e
+            }
+            report.record("已加入工作空间")
+            "已加入工作空间"
         }
+    }
+
+    private suspend fun awaitReply(invitation: SpaceInvite, body: JsonObject, report: ConnectionReport): String {
+        val host = PairedHost(Credentials(invitation.origin, ""), policy = invitation.policy, lan = invitation.lan)
+        val router = HostRouter(store.app, store.scope)
+        var direct = false
+        var waiting = false
+        var retries = 0
+        joinStep = "正在连接邀请电脑…"
+        report.record("开始连接邀请电脑")
+        try {
+            while (invitation.valid) {
+                currentCoroutineContext().ensureActive()
+                var endpoint: OrbitEndpoint? = null
+                val packet = try {
+                    val sessions = router.sessions(if (direct) host.copy(policy = ConnectionPolicy.tailscaleOnly) else host)
+                    endpoint = sessions.endpoint
+                    val remaining = invitation.expires * 1000 - System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    if (!waiting) joinStep = "正在通过${endpoint.label}提交申请…"
+                    val data = OrbitHTTP.fetch("workspace/invite", body, endpoint.url, null, sessions.transfers,
+                        minOf(10000L, remaining), invitation.origin).data
+                    json.decodeFromString<Packet>(data.decodeToString())
+                } catch (e: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    router.reset()
+                    val path = endpoint?.label ?: if (host.policy == ConnectionPolicy.lanOnly) "局域网探测" else "智能选路"
+                    val issue = connectionIssue(e)
+                    direct = shouldRetryInvitationViaTailscale(host.policy, endpoint)
+                    report.record("$path · $issue")
+                    retries++
+                    notice = "$path · $issue。" + when {
+                        direct -> "正在改用 Tailscale。"
+                        host.policy == ConnectionPolicy.lanOnly -> "请检查是否与电脑在同一局域网。"
+                        else -> "请检查本机 Tailscale 是否连接，并允许 Orbit 通过。"
+                    }
+                    joinStep = "正在重连 · 第 ${retries} 次"
+                    delay(if (direct) 250L else 2000L)
+                    continue
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    report.record("${endpoint?.label ?: host.policy.title} · ${connectionIssue(e)}")
+                    throw e
+                }
+                currentCoroutineContext().ensureActive()
+                val route = requireNotNull(endpoint).label
+                if (packet.reply != null) {
+                    report.record("$route · 收到管理端回复")
+                    return packet.reply
+                }
+                if (!waiting || notice != null) report.record("$route · 电脑已收到申请，等待管理端回复")
+                waiting = true
+                notice = null
+                joinStep = "电脑已收到申请，请保持管理端邀请页打开"
+                delay(1000)
+            }
+            val detail = if (waiting) "申请已送达，但未收到授权回复" else "未能确认申请送达"
+            report.record("邀请过期 · $detail")
+            fail("$detail，邀请已过期。请让管理端重新邀请。")
+        } finally { router.reset() }
     }
 }

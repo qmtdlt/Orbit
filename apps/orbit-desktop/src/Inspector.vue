@@ -86,7 +86,8 @@ function confirmClose() {
         中运行的程序可能会中断。如需保留会话，可以隐藏右侧面板。
       </p>
       <div class="row">
-        <button class="primary" @click="closing = ''">保留会话</button>
+        <span class="grow"></span>
+        <button @click="closing = ''">保留会话</button>
         <button class="danger" @click="confirmClose">结束并关闭</button>
       </div>
     </Modal>

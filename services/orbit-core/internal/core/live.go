@@ -24,7 +24,7 @@ func (s *Server) stopTurn(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(r.PathValue("sid"))
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()
@@ -125,7 +125,7 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	s.writeMu.Lock()
+	s.lockOutbox(r.PathValue("sid"))
 	v := s.owned(w, r, b.Lease)
 	if v == nil {
 		s.writeMu.Unlock()

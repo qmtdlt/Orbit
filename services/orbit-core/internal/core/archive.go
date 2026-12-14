@@ -22,10 +22,10 @@ func (s *Server) archiveSession(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	if !waitForSlot(ctx, s.catalogSlots, w) {
+	if !waitForSlot(ctx, s.archiveSlots, w) {
 		return
 	}
-	defer func() { <-s.catalogSlots }()
+	defer func() { <-s.archiveSlots }()
 
 	// Serialize with takeover for this session only. Other writers can keep
 	// running while we wait for ACP to release its lock and Codex to respond.
@@ -95,7 +95,7 @@ func (s *Server) archiveAuthorized(w http.ResponseWriter, r *http.Request, d Dev
 }
 
 func (s *Server) releaseForArchive(w http.ResponseWriter, r *http.Request, id string, d Device) (<-chan struct{}, bool) {
-	s.writeMu.Lock()
+	s.lockOutbox(id)
 	defer s.writeMu.Unlock()
 	if !s.archiveAuthorized(w, r, d) {
 		return nil, false
