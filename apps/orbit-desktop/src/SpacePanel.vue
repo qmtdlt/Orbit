@@ -47,6 +47,8 @@ import {
 import { confirmAction } from './confirm'
 import { IconChevronRight, IconMailOpened, IconUserPlus } from '@tabler/icons-vue'
 import LinkInput from './LinkInput.vue'
+import DeviceIcon from './DeviceIcon.vue'
+import { clientKind, computerKind, defaultClientName, deviceLabels } from './deviceKind'
 
 const props = defineProps<{ incoming?: string; accept?: boolean }>()
 const page = ref<'home' | 'accept' | 'invite' | 'legacy' | 'access' | 'member'>(
@@ -61,6 +63,16 @@ const text = ref(''),
   prompt = ref(false)
 const independent = computed(() => hosts.value.filter((h) => !h.shared))
 const activeHosts = computed(() => roster.value?.hosts.filter((c) => !c.removed) || [])
+const managerKind = computed(() => clientKind(roster.value?.ownerDeviceKind, '', owner.value))
+const workspaceTitle = computed(() => {
+  if (owner.value) return '本机是管理端'
+  if (managerKind.value === 'client') return '已加入工作空间 · 管理端设备未知'
+  return '已加入工作空间 · 管理端 ' + deviceLabels[managerKind.value]
+})
+function sharedComputerKind(c: Computer) {
+  const host = hostFor(c)
+  return computerKind(c.os || host?.info.os || host?.os, title(c))
+}
 const heading = computed(
   () =>
     ({
@@ -73,7 +85,7 @@ const heading = computed(
     })[page.value],
 )
 defineExpose({ page, busy, heading, home: () => go('home') })
-const name = ref(navigator.platform.startsWith('Mac') ? 'Orbit · Mac' : 'Orbit · Windows')
+const name = ref(defaultClientName)
 const member = ref<Member>(),
   device = ref<Host>(),
   entries = ref<Access[]>([])
@@ -175,7 +187,6 @@ async function run(work: (s: AbortSignal) => Promise<unknown>, auth = false) {
 async function accept(s: AbortSignal) {
   if (roster.value) throw Error('此客户端已有工作空间，请先核对现有身份')
   inviting.value = true
-  info.value = '正在等待管理端签发授权，请保持双方在线…'
   await receive(text.value, name.value, s)
   if (!s.aborted) {
     go('home')
@@ -316,8 +327,9 @@ function limit(c: Computer, m: Member) {
       </div>
       <div class="setting-card">
         <div class="setting-line" v-if="roster">
+          <DeviceIcon :kind="managerKind" manager />
           <span class="setting-copy"
-            ><strong>{{ owner ? '本机是管理端' : '已加入工作空间' }}</strong
+            ><strong>{{ workspaceTitle }}</strong
             ><small>指纹 {{ fingerprint(roster.root) }}</small></span
           >
           <span class="setting-value">版本 {{ roster.revision }}</span>
@@ -339,6 +351,7 @@ function limit(c: Computer, m: Member) {
         <h3>共享电脑</h3>
         <div class="setting-card">
           <div v-for="c in roster.hosts" :key="c.id" class="setting-line">
+            <DeviceIcon :kind="sharedComputerKind(c)" />
             <span class="setting-copy"
               ><strong>{{ title(c) }}</strong>
               <small
@@ -359,6 +372,7 @@ function limit(c: Computer, m: Member) {
         <h3>独立配对的电脑</h3>
         <div class="setting-card">
           <div v-for="h in independent" :key="h.id" class="setting-line">
+            <DeviceIcon :kind="computerKind(h.info.os || h.os, h.name)" />
             <span class="setting-copy">{{ h.name }}</span>
             <button v-if="h.info.manageAccess" class="secondary" @click="run(() => access(h))">
               独立授权
@@ -389,6 +403,7 @@ function limit(c: Computer, m: Member) {
             :class="{ 'route-row': owner }"
             @click="owner && showMember(m)"
           >
+            <DeviceIcon :kind="clientKind(m.deviceKind, m.name, m.key === localKey)" />
             <span class="setting-copy">{{ m.name }}{{ m.key === localKey ? ' · 本机' : '' }}</span>
             <span class="setting-value">{{ m.prompt ? '允许提问' : '只读' }}</span
             ><IconChevronRight v-if="owner" />
@@ -554,7 +569,9 @@ function limit(c: Computer, m: Member) {
     </div>
   </template>
   <p v-if="info" class="setting-note" role="status">{{ info }}</p>
-  <p v-if="busy && !out && !info" class="setting-note" role="status">正在处理…</p>
+  <p v-if="busy && !out && !info" class="setting-note" role="status">
+    {{ page === 'accept' ? '等待授权，请回到管理端的邀请页查看加入申请，并保持双方在线。' : '正在处理…' }}
+  </p>
   <div class="setting-actions" v-if="busy && inviting">
     <button class="secondary" @click="cancel">{{ page === 'accept' ? '取消加入' : '取消邀请' }}</button>
   </div>

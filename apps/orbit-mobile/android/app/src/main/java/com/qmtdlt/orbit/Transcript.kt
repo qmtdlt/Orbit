@@ -7,6 +7,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
@@ -16,6 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -71,7 +74,11 @@ private suspend fun jumpToEnd(state: LazyListState) {
 
 @Composable private fun LatestMessageButton(action: () -> Unit) {
     Box(Modifier.padding(16.dp)) {
-        ActionIcon(Icons.Rounded.ArrowDownward, "回到最新消息", circle = true, click = action)
+        Box(Modifier.size(44.dp).shadow(6.dp, CircleShape, ambientColor = Color.Black.copy(.14f), spotColor = Color.Black.copy(.14f))
+            .clip(CircleShape).background(Panel).border(.75.dp, Ink.copy(.14f), CircleShape)
+            .clickable(onClick = action), contentAlignment = Alignment.Center) {
+            Glyph(Icons.Rounded.ArrowDownward, "回到最新消息", 22, Ink)
+        }
     }
 }
 
@@ -208,7 +215,7 @@ private suspend fun jumpToEnd(state: LazyListState) {
     val reading = reader.active == message.id
     LaunchedEffect(copied) { if (copied) { delay(2000); copied = false } }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        ActionIcon(if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制回复", color = Muted, size = 16) {
+        ActionIcon(if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy, "复制回复", color = Muted, size = 17) {
             clipboard.setText(AnnotatedString(message.text)); copied = true
         }
         ActionIcon(if (reading) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp, if (reading) "停止朗读" else "朗读回复", !dictating, Muted, 18) {
@@ -217,6 +224,7 @@ private suspend fun jumpToEnd(state: LazyListState) {
         ActionIcon(Icons.Rounded.IosShare, "分享回复", color = Muted, size = 18) {
             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message.text), "分享回复"))
         }
-        if (finished != null) Text(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(finished)), fontSize = 12.sp, color = Muted)
+        if (finished != null) Text(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(finished)),
+            Modifier.padding(start = 4.dp), fontSize = 12.sp, color = Muted)
     }
 }

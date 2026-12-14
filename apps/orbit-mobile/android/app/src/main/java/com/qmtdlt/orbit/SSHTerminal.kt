@@ -74,80 +74,84 @@ import kotlinx.coroutines.*
     val destination = destinations.firstOrNull()
     val hash = fingerprint
     val id = attemptID
-    Column(Modifier.fillMaxSize().background(Group)) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            TopBar(if (editing) "SSH 配置" else if (destination != null && hash == null) "" else core.name, close, true) {
-                if (!editing && profile != null) ActionIcon(Icons.Rounded.Settings, "修改配置") {
-                    if (connected) confirmEdit = true else edit()
+    val inTerminal = loadError == null && !editing && profile != null && destination != null && hash == null
+    val darkChrome = Color(0xff141416)
+    OrbitTheme(dark = inTerminal || isSystemInDarkTheme()) {
+        Column(Modifier.fillMaxSize().background(if (inTerminal) Color.Black else Group)) {
+            Box(Modifier.fillMaxWidth().background(if (inTerminal) darkChrome else Color.Transparent), contentAlignment = Alignment.Center) {
+                TopBar(if (editing) "SSH 配置" else if (destination != null && hash == null) "" else core.name, close, true) {
+                    if (!editing && profile != null) ActionIcon(Icons.Rounded.Settings, "修改配置") {
+                        if (connected) confirmEdit = true else edit()
+                    }
+                }
+                if (!editing && destination != null && hash == null) Column(Modifier.padding(horizontal = 70.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(core.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("SSH · ${destination.label}", fontSize = 12.sp, color = Muted)
                 }
             }
-            if (!editing && destination != null && hash == null) Column(Modifier.padding(horizontal = 70.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(core.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("SSH · ${destination.label}", fontSize = 12.sp, color = Muted)
-            }
-        }
-        when {
-            loadError != null -> EmptyView("无法读取 SSH 配置", loadError.orEmpty(), Icons.Rounded.Lock) { LinkText("重试", click = ::load) }
-            editing -> SSHSettings(core, saved, profile, ::connect, ::forget)
-            profile == null -> Spinner()
-            destination == null && ended != null -> EmptyView("局域网不可用", ended.orEmpty(), Icons.Rounded.WifiOff) {
-                LinkText("重新连接", Blue) { connect(profile) }
-                LinkText("修改配置", click = ::edit)
-            }
-            destination == null -> {
-                FormRow("正在查找电脑…") { Spinner() }
-                LaunchedEffect(id) {
-                    val routes = SSHDestination.routes(core, profile)
-                    if (!core.isPaired || id != attemptID) return@LaunchedEffect
-                    destinations = routes
-                    if (routes.isEmpty()) ended = "请确认这台设备与电脑在同一局域网，或在 SSH 配置中填写局域网地址。"
+            when {
+                loadError != null -> EmptyView("无法读取 SSH 配置", loadError.orEmpty(), Icons.Rounded.Lock) { LinkText("重试", click = ::load) }
+                editing -> SSHSettings(core, saved, profile, ::connect, ::forget)
+                profile == null -> Spinner()
+                destination == null && ended != null -> EmptyView("局域网不可用", ended.orEmpty(), Icons.Rounded.WifiOff) {
+                    LinkText("重新连接", Blue) { connect(profile) }
+                    LinkText("修改配置", click = ::edit)
                 }
-            }
-            hash != null -> verification(profile, destination, hash, ::edit) {
-                attempt = profile.copy(fingerprint = hash)
-                attemptID = uuid()
-                fingerprint = null
-            }
-            else -> {
-                warning?.let { Text(it, Modifier.fillMaxWidth().background(Orange.copy(.12f)).padding(10.dp), fontSize = 13.sp) }
-                Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).padding(horizontal = 6.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center) {
-                    key(id) {
-                        console(profile, destination, connected) { event ->
-                            if (id != attemptID || !core.isPaired) return@console
-                            when (event) {
-                                is SSHTransport.Event.Verify -> fingerprint = event.fingerprint
-                                SSHTransport.Event.Unreachable -> {
-                                    if (destinations.size > 1 && core.policy == ConnectionPolicy.automatic) {
-                                        attemptID = uuid()
-                                        destinations = destinations.drop(1)
-                                    } else ended = "无法通过${destination.label}连接，请检查网络、端口和电脑的 SSH 服务。"
+                destination == null -> {
+                    FormRow("正在查找电脑…") { Spinner() }
+                    LaunchedEffect(id) {
+                        val routes = SSHDestination.routes(core, profile)
+                        if (!core.isPaired || id != attemptID) return@LaunchedEffect
+                        destinations = routes
+                        if (routes.isEmpty()) ended = "请确认这台设备与电脑在同一局域网，或在 SSH 配置中填写局域网地址。"
+                    }
+                }
+                hash != null -> verification(profile, destination, hash, ::edit) {
+                    attempt = profile.copy(fingerprint = hash)
+                    attemptID = uuid()
+                    fingerprint = null
+                }
+                else -> {
+                    warning?.let { Text(it, Modifier.fillMaxWidth().background(Orange.copy(.18f)).padding(10.dp), fontSize = 13.sp) }
+                    Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).padding(horizontal = 6.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center) {
+                        key(id) {
+                            console(profile, destination, connected) { event ->
+                                if (id != attemptID || !core.isPaired) return@console
+                                when (event) {
+                                    is SSHTransport.Event.Verify -> fingerprint = event.fingerprint
+                                    SSHTransport.Event.Unreachable -> {
+                                        if (destinations.size > 1 && core.policy == ConnectionPolicy.automatic) {
+                                            attemptID = uuid()
+                                            destinations = destinations.drop(1)
+                                        } else ended = "无法通过 ${destination.label} 连接，请检查网络、端口和电脑的 SSH 服务。"
+                                    }
+                                    SSHTransport.Event.Connected -> {
+                                        connected = true
+                                        if (saved != profile) try {
+                                            vault.save(profile, core.record.sshKey)
+                                            saved = profile
+                                            core.store.workspace.schedule()
+                                        } catch (e: Exception) { warning = e.reason() }
+                                    }
+                                    is SSHTransport.Event.Closed -> { connected = false; ended = event.message }
                                 }
-                                SSHTransport.Event.Connected -> {
-                                    connected = true
-                                    if (saved != profile) try {
-                                        vault.save(profile, core.record.sshKey)
-                                        saved = profile
-                                        core.store.workspace.schedule()
-                                    } catch (e: Exception) { warning = e.reason() }
-                                }
-                                is SSHTransport.Event.Closed -> { connected = false; ended = event.message }
                             }
                         }
+                        if (!connected && ended == null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Spinner()
+                            Text("正在通过 ${destination.label} 连接…", Modifier.padding(12.dp), color = Color.White, fontSize = 14.sp)
+                        }
                     }
-                    if (!connected && ended == null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Spinner()
-                        Text("正在通过${destination.label}连接…", Modifier.padding(12.dp), color = Color.White, fontSize = 14.sp)
-                    }
-                }
-                ended?.let { message ->
-                    Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(message, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            LinkText("修改配置", click = ::edit)
-                            ConnectionAction("重新连接", full = false) { connect(profile) }
+                    ended?.let { message ->
+                        Column(Modifier.fillMaxWidth().background(darkChrome).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(message, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LinkText("修改配置", click = ::edit)
+                                ConnectionAction("重新连接", full = false) { connect(profile) }
+                            }
                         }
                     }
                 }
@@ -211,7 +215,9 @@ import kotlinx.coroutines.*
         if (saved != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             LinkText("忘记 SSH 配置", Danger) { confirmForget = true }
         }
-        Hint(error, Danger)
+        error?.takeIf { it.isNotBlank() }?.let { message ->
+            Section { Text(message, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = Danger, fontSize = 14.sp, lineHeight = 19.sp) }
+        }
     }
     if (confirmForget) Alert("删除这台电脑保存的密码和主机指纹？", "下次连接需要重新核对主机指纹。", { confirmForget = false }, "忘记配置", true) {
         try {

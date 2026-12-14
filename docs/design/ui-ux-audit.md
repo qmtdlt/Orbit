@@ -1,12 +1,12 @@
 # Orbit 全端 UI/UX 审计与整改清单
 
 > 审计日期：2026-12-14  
-> 最新进度（2026-12-14）：已完成**不影响业务逻辑的纯样式与视觉排版修复**（共 33 个文件，覆盖 Desktop / iOS / Core Web）；下方清单中已处理项已勾选 `[x]`，涉及导航流程、二次确认、网络状态机、Markdown 解析与全量文案重构的项保留未勾选，供后续按需推进。  
+> 最新进度（2026-12-14）：已完成**不影响业务逻辑的纯样式与视觉排版修复**，覆盖 Desktop / iOS / Core Web（33 个文件）以及 **Android Jetpack Compose 端对照同步优化**（18 个文件，涵盖空态白屏、队列背景穿帮、设备/项目报错重试卡、工作空间权限开关标签与二维码边框、SSH 终端深色一体化、用量预警色与时间细条、语音区域/密钥标签与筛选热区、代码块/进度状态色/插件深色图标/录音栏容器等）；下方清单中已处理项已勾选 `[x]`，涉及导航流程、二次确认、网络状态机、Markdown 解析与全量文案重构的项保留未勾选，供后续按需推进。  
 > 审计范围：
 > - **Orbit iOS**（iPhone / iPad SwiftUI）：`apps/orbit-mobile/ios/Orbit/` 全部视图、状态文案及 `Assets.xcassets`
+> - **Orbit Android**（Phone / Tablet Jetpack Compose）：`apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/` 全部界面视图（已按 iOS 审计发现逐项对照同步优化）
 > - **Orbit Desktop**（macOS / Windows Vue + Tauri）：`apps/orbit-desktop/src/` 全部 23 个组件、3 份样式表、核心文案模块及窗口配置
 > - **Orbit Core Web**（本机管理页 `admin.html`；注：手机网页端 `mobile.html` 为早期无 App 时的调试页，现已停用，后续不再作为 UI 整改重点）
-> - **注**：Android 端（`apps/orbit-mobile/android/`）目前仅含网络与数据层，尚未编写界面代码，暂不纳入本次 UI 审计。
 
 ---
 

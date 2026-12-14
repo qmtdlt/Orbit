@@ -1,5 +1,25 @@
 # Orbit 后端缺陷与性能审查
 
+## 2026-12-14 移动端对照总结
+
+首轮覆盖 Core、iOS 和 PC，共 **14 项功能问题、10 项性能问题**。影响最大的是正常续期丢失本地资料、排队消息使用了别条消息的配置、断线后无法确定消息是否已经交付。性能改动集中在减少队列落盘时的相互等待、重复读取历史和重复传输未变化的数据。
+
+本次追加 Android 非 UI 对照。在原编号下补齐 **8 项功能问题、4 项性能问题** 的客户端处理，部分问题共用同一处改动，不另计缺陷总数。
+
+| 原编号 | Android 对照结果与改动 | 重点回归 |
+| --- | --- | --- |
+| B01 | 工作空间成员收到 401 时曾删除缓存、待确认消息和 SSH 配置。现在[先隔离本机记录](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Connection.kt)，[续期](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Workspace.kt)核对工作空间、成员、电脑、地址和 Core 确认的原票据摘要。更换写权限时隔离待发消息和批准偏好。 | 自然过期、续期响应丢失后重启、暂停共享、只读后再授权。固定连接模式不能换路线。 |
+| B02、B10 | [排队设置](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatModels.kt)原先只补了批准方式，取回编辑还会丢失发送方式。现在按需保存模型、思考程度、速度和操作批准。[正常取回与断线恢复](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Chat.kt)都使用这条消息自己的设置，发送前校验，不改下一条的选择。 | B、C 分别用不同配置，取回 B 只改正文，再发 C。切换模型后还要检查选项兼容性。 |
+| B03、B04 | [首条消息和重试](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Chat.kt)遇到目录暂时不可见时，保留原请求编号，最多核对 9 次，累计等待约 60 秒。手动重试先查回执和队列，已接收就结束确认，已撤回则停止重试。 | 发送后断网、Core 重启、目录晚出现、另一端撤回后原设备重试。确认只投递一次。 |
+| B07 | [恢复的队列](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Chat.kt)即使暂时没有写入租约也能核对。用户操作时再接手，并复核目标消息仍可操作。恢复的队首保持暂停。 | 只打开会话、进入设置、取回、撤回、明确重试队首。 |
+| B09、F10 | [会话读取](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/SessionUpdates.kt)支持最近历史窗口。确实超限时保留缓存和游标，仅查询队列状态。聊天、[列表](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Conversations.kt)和[后台通知](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/CompletionNotifications.kt)都减少重复传输。聊天只复用相同租约和版本的快照，旧 Core 拒绝版本字段时仅带游标重试一次。 | 历史截断、413、队列清空、切换租约、后台完成通知及 Core 降级。 |
+| B14、F05 | [目录刷新](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Conversations.kt)原先会整份覆盖。现在仅保留本次不可用助手的旧项目和会话，优先采用服务端明确返回的隐藏状态。部分结果的缓存有效期从 30 秒缩短到 5 秒。 | 一个助手超时，另一个成功返回空目录。超时一侧恢复后确认旧记录被正确替换。 |
+| F08、F09 | Android 已复用附件编码并在后台写盘。[发送和实时回复](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/Chat.kt)补上后台计算图片摘要、已保存消息重试免重复写盘、失败时保护后续输入。流式正文按新分块累计 UTF-8 字节数，避免每轮重新编码全文。 | 带大图发送、磁盘空间不足时继续输入、快速关闭重开、中文及表情跨分块、切换回合。 |
+
+**其他编号**　B05、B08、B13 以及 F01、F02、F04 的主要改动在 Core，安卓直接受益。安卓[取回附件](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/ChatQueue.kt)已有摘要校验。B06、B11、B12、F03、F06、F07 涉及 PC 的编辑副本、草稿索引、后台标签页或连接实现。安卓已有独立的会话生命周期和 [SSH 选路](../../apps/orbit-mobile/android/app/src/main/java/com/qmtdlt/orbit/SSHTransport.kt)，本次未移植 PC 专用逻辑。
+
+**上线与验证**　先更新 Core，再更新 Android。旧 Core 无法证明授权连续时，不继承旧配对数据。旧版已经清掉的本地记录无法恢复。写盘失败且已有后续输入时，原消息只在内存中保留，退出应用前需重试保存。已补充 [7 个安卓回归用例](../../apps/orbit-mobile/android/app/src/test/java/com/qmtdlt/orbit/MobileRecoveryTest.kt)，通过 Kotlin 源码静态类型检查。未构建、运行测试、真机联调或实测性能。
+
 ## 2026-12-14 功能修复进展
 
 **B01–B13 已修改代码，B14 已在性能优化阶段处理。** 下方记录的是静态核对结果。构建、回归、设备联调和性能测量均未执行。原始审查保留问题触发条件和修改前的证据。

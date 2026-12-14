@@ -52,6 +52,7 @@ object OrbitHTTP {
         "v1/sessions/{id}/outbox/file" -> if (body != null) 105000L else null
         "v1/conversations", "v1/projects", "v1/projects/{id}/sessions" -> if (body == null) 30000L else null
         "v1/sessions/{id}/live" -> if (body != null) 32000L else null
+        "v1/sessions/{id}/writer" -> if (body == null) 15000L else null
         "v1/sessions/{id}/updates" -> if (body == null) null else if (body["cursor"]?.jsonPrimitive?.content.isNullOrEmpty()) 45000L else 15000L
         else -> null
     }

@@ -86,7 +86,7 @@ private sealed interface PickedAttachment {
 }
 @Composable fun DraftAttachmentsView(chat: Chat, compact: Boolean) {
     val side = if (compact) 64.dp else 110.dp
-    Row(Modifier.padding(top = 5.dp).height(if (chat.images.isEmpty()) 58.dp else side)
+    Row(Modifier.padding(top = 5.dp).heightIn(min = if (chat.images.isEmpty()) 58.dp else side)
         .horizontalScroll(rememberScrollState()).padding(horizontal = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         chat.images.forEachIndexed { index, image ->
@@ -236,7 +236,7 @@ private enum class Source { camera, photos, files, paste, screenshot }
     Popup(position, dismiss, PopupProperties(focusable = true)) {
         Row(Modifier.width(width).heightIn(max = maxHeight), verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val shape = RoundedCornerShape(30.dp)
+            val shape = RoundedCornerShape(22.dp)
             Column(Modifier.width(menuWidth).shadow(12.dp, shape).background(Panel.copy(.98f), shape)
                 .border(.6.dp, Ink.copy(.14f), shape).verticalScroll(rememberScrollState()).padding(vertical = 10.dp)) {
                 AttachmentMenuLabel("相机", Icons.Rounded.PhotoCamera, canAdd) { open(Source.camera) }

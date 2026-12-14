@@ -70,6 +70,17 @@ class ConnectionTest {
         assertEquals(ChatSendMode.queued, ChatSendMode.immediate.alternate)
     }
 
+    @Test fun workspaceDeviceIconsPreferPlatformOverLegacyNames() {
+        assertEquals(WorkspaceDevice.Linux, WorkspaceDevice.computer("linux", "Win"))
+        assertEquals(WorkspaceDevice.Mac, WorkspaceDevice.computer("darwin", "电脑"))
+        assertEquals(WorkspaceDevice.AndroidTablet, WorkspaceDevice.client("androidTablet", "iPad"))
+        assertEquals(WorkspaceDevice.Windows, WorkspaceDevice.client(null, "Orbit · Windows"))
+        assertEquals(WorkspaceDevice.Android, WorkspaceDevice.client(null, "DT1901A"))
+        assertEquals(WorkspaceDevice.IPhone, WorkspaceDevice.client(null, "我的 iPhone"))
+        assertEquals(WorkspaceDevice.Client, WorkspaceDevice.client("future", "Machine"))
+        assertEquals(WorkspaceDevice.Computer, WorkspaceDevice.computer(null, "电脑"))
+    }
+
     @Test fun workspaceNameSurvivesDelayedReplies() {
         val host = SpaceHost("pc", origin, name = "电脑", policy = ConnectionPolicy.automatic)
         val local = WorkspaceName("pc", 0, "旧名称", "Linux")
@@ -107,11 +118,13 @@ class ConnectionTest {
         val sender = X25519PrivateKeyParameters(random)
         val root = signer.generatePublicKey().encoded.base64()
         val client = Ed25519PrivateKeyParameters(random).generatePublicKey().encoded.base64()
-        val request = JoinLink(client, receiver.generatePublicKey().encoded.base64(), "Android", epochNow() + 120)
+        val request = JoinLink(client, receiver.generatePublicKey().encoded.base64(), "Android", epochNow() + 120,
+            deviceKind = "android")
         fun link(r: JoinLink) = JoinLink.request + JoinLink.encode(json.encodeToString(r).toByteArray())
         assertEquals(request, JoinLink.parse("  " + link(request) + "\n"))
         assertThrows(OrbitFailure::class.java) { JoinLink.parse(link(request.copy(expires = 0))) }
-        val roster = SpaceRoster(root, 1, emptyList(), listOf(SpaceMember(client, request.name, false)))
+        val roster = SpaceRoster(root, 1, emptyList(),
+            listOf(SpaceMember(client, request.name, false, deviceKind = request.deviceKind)), ownerDeviceKind = "iphone")
         val signed = SignedRoster.signed(roster, signer.encoded.base64())
         val packet = request.seal(signed, request.secret(sender, request.transport.unbase64()), sender.generatePublicKey().encoded)
         val received = request.open(packet, receiver)

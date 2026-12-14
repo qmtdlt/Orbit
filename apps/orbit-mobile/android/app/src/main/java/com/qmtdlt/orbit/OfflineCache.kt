@@ -47,7 +47,7 @@ class OfflineCache(core: Connection) {
 }
 
 class UnconfirmedFiles(core: Connection) {
-    private val ticket = core.record.credentials.ticket
+    private val ticket = core.record.promptKey
     private val root = File(core.store.app.noBackupFilesDir, "Unconfirmed")
     private val directory = File(root, ("pairing/" + ticket).digest())
     private val vault = core.store.vault

@@ -13,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
@@ -50,7 +51,7 @@ import kotlinx.serialization.json.JsonObject
         finally { saving = false }
     }
     LaunchedEffect(Unit) { browse() }
-    TopBar("${core.name}上的文件夹", { if (!saving) close() }, true)
+    TopBar("${core.name} 上的文件夹", { if (!saving) close() }, true)
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             val current = page
@@ -63,18 +64,26 @@ import kotlinx.serialization.json.JsonObject
                     if (current != null) {
                         item { sectionTitle(current.path.ifEmpty { core.name }) }
                         item { Spacer(Modifier.height(10.dp)) }
-                        item {
-                            Column(Modifier.background(Panel)) {
+                        val hasLead = current.parent != null || current.showDrives
+                        val empty = current.folders.isEmpty()
+                        if (hasLead || empty) item {
+                            val bottom = if (empty) 18.dp else 0.dp
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp, 18.dp, bottom, bottom)).background(Panel)) {
                                 if (current.parent != null) FormRow("上一级", icon = Icons.Rounded.ArrowUpward,
                                     click = { scope.launch { browse(fields("path" to current.parent)) } })
                                 else if (current.showDrives) FormRow("所有驱动器", icon = Icons.Rounded.Storage,
                                     click = { scope.launch { browse(fields("drives" to true)) } })
-                                if (current.folders.isEmpty()) FormRow("没有子文件夹", color = Muted)
+                                if (empty) {
+                                    if (hasLead) Separator()
+                                    FormRow("没有子文件夹", color = Muted)
+                                }
                             }
                         }
-                        items(current.folders, key = { it.path }) { folder ->
-                            Column(Modifier.background(Panel)) {
-                                Separator()
+                        itemsIndexed(current.folders, key = { _, folder -> folder.path }) { index, folder ->
+                            val top = if (!hasLead && index == 0) 18.dp else 0.dp
+                            val bottom = if (index == current.folders.lastIndex) 18.dp else 0.dp
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(Panel)) {
+                                if (hasLead || index > 0) Separator()
                                 NavRow(folder.name, icon = Icons.Outlined.Folder) { scope.launch { browse(fields("path" to folder.path)) } }
                             }
                         }

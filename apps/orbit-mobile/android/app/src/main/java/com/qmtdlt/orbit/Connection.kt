@@ -19,17 +19,39 @@ import kotlinx.serialization.json.JsonObject
 @Serializable data class PairedHost(
     val credentials: Credentials, val name: String? = null, val nickname: String? = null,
     val os: String? = null, val policy: ConnectionPolicy = ConnectionPolicy.automatic,
-    val lan: LANIdentity? = null, val workspaceHost: String? = null
+    val lan: LANIdentity? = null, val workspaceHost: String? = null,
+    // Local encrypted vault only. HTTP always uses credentials.ticket.
+    val originalScope: String? = null, val promptScope: String? = null, val writeScope: String? = null,
+    val renewal: Renewal? = null
 ) {
+    @Serializable data class Renewal(val root: String, val member: String)
     val originKey get() = URI(credentials.origin).let { it.host.lowercase() + ":" + it.port.takeIf { p -> p > 0 }.orDefault(443) }
-    val scopeKey get() = (originKey + "/" + credentials.ticket).digest()
+    private val dataKey get() = originalScope ?: credentials.ticket
+    val promptKey get() = promptScope ?: dataKey
+    val scopeKey get() = (originKey + "/" + dataKey).digest()
+    val approvalKey get() = (originKey + "/" + promptKey).digest()
     val sshKey get() = "ssh.$scopeKey"
+    fun matches(host: SpaceHost, identity: Renewal) = renewal == identity && workspaceHost == host.id &&
+        !host.removed && credentials.origin == host.origin
+    fun withRouteFrom(previous: PairedHost) = copy(policy = previous.policy,
+        lan = if (lan != null && lan.key == previous.lan?.key) lan.copy(lastAddress = previous.lan.lastAddress) else lan)
+    fun renewed(previous: PairedHost, renewedFrom: String?): PairedHost? {
+        if (workspaceHost == null || previous.workspaceHost != workspaceHost || credentials.origin != previous.credentials.origin ||
+            renewedFrom != previous.credentials.ticket.digest()) return null
+        return withRouteFrom(previous).copy(originalScope = previous.dataKey, promptScope = previous.promptScope,
+            writeScope = previous.writeScope, nickname = previous.nickname ?: nickname)
+    }
+    fun withWriteScope(value: String?): PairedHost {
+        if (value == null || value == writeScope) return this
+        val changed = writeScope != null || value == "read"
+        return copy(writeScope = value, promptScope = if (changed) uuid() else promptScope)
+    }
     private fun Int?.orDefault(value: Int) = this ?: value
 }
 
 class SessionPreferences(core: Connection, agent: ProjectAgent) {
     private val prefix = if (agent == ProjectAgent.antigravity) "orbit.last.agy." else "orbit.last."
-    private val modeKey = prefix + "mode." + core.record.scopeKey
+    private val modeKey = prefix + "mode." + core.record.approvalKey
     private val prefs = core.store.defaults
     fun remember(key: String, value: String) {
         val name = when (key) {
@@ -60,6 +82,7 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
     val quickPrompts = QuickPromptStore(vault)
     var devices by mutableStateOf<List<Connection>>(emptyList())
         private set
+    private var suspended = emptyList<PairedHost>()
     var loaded by mutableStateOf(false)
     var notice by mutableStateOf<String?>(null)
     private var inBackground by mutableStateOf(false)
@@ -116,7 +139,8 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
         if (loaded) return
         try {
             val records = vault.read<List<PairedHost>>("paired-hosts").orEmpty()
-            devices = records.map { Connection(it, this) }
+            suspended = records.filter { it.renewal != null }
+            devices = records.filter { it.renewal == null }.map { Connection(it, this) }
             loaded = true
             notice = null
             try {
@@ -125,24 +149,64 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) { workspace.error = e.reason() }
         } catch (_: Exception) { notice = "无法读取本机设备列表，请解锁后重试。" }
     }
-    private fun persist(next: List<Connection>) {
+    private fun persist(next: List<Connection>, waiting: List<PairedHost> = suspended) {
         if (!loaded) fail("请先解锁并重新读取设备列表。")
-        vault.save(next.map { it.record }, "paired-hosts")
+        vault.save(next.map { it.record } + waiting, "paired-hosts")
+        suspended = waiting
         devices = next
     }
-    fun add(record: PairedHost) {
+    fun suspendForRenewal(device: Connection) {
+        if (!device.isPaired) return
+        val host = workspace.computer(device)
+        val root = workspace.roster?.root
+        if (host == null || root == null || workspace.owner || workspace.localKey.isEmpty() ||
+            device.record.workspaceHost != host.id || workspace.paused(host.id)) {
+            remove(device, "这台电脑需要重新配对。")
+            return
+        }
+        val retired = device.record.copy(renewal = PairedHost.Renewal(root, workspace.localKey))
+        persist(devices - device, suspended + retired)
+        device.detach()
+        notice = "正在重新确认电脑访问权限。"
+        workspace.schedule()
+    }
+    fun previousPairing(host: SpaceHost): PairedHost? {
+        val roster = workspace.roster ?: return null
+        if (workspace.paused(host.id) || roster.clients.find { it.key == workspace.localKey }?.effective(host.id) != HostAccess.prompt)
+            return null
+        val identity = PairedHost.Renewal(roster.root, workspace.localKey)
+        return suspended.find { it.matches(host, identity) }
+    }
+    fun forgetSuspended(remove: (PairedHost) -> Boolean) {
+        val (removed, waiting) = suspended.partition(remove)
+        if (removed.isEmpty()) return
+        persist(devices, waiting)
+        for (record in removed) {
+            Connection(record, this).discardCache()
+            history.forget(record.originKey)
+        }
+    }
+    fun add(record: PairedHost, renewedFrom: String? = null) {
         val old = devices.find { it.record.originKey == record.originKey }
         if (old?.record?.credentials == record.credentials) {
             update(old, old.record.copy(name = record.name ?: old.record.name, os = record.os ?: old.record.os,
                 lan = record.lan ?: old.record.lan, workspaceHost = record.workspaceHost ?: old.record.workspaceHost))
             return
         }
+        val previous = suspended.find { it.originKey == record.originKey }
+        val host = workspace.roster?.hosts?.find { it.id == record.workspaceHost }
+        val inherited = if (previous != null && host != null && previousPairing(host) == previous)
+            record.renewed(previous, renewedFrom) else null
         val next = devices.toMutableList()
-        if (old == null) next.add(Connection(record, this)) else {
+        if (old == null) next.add(Connection(inherited ?: record, this)) else {
             val policy = if (record.lan == null && old.policy == ConnectionPolicy.lanOnly) record.policy else old.policy
             next[next.indexOf(old)] = Connection(record.copy(nickname = old.record.nickname, policy = policy), this)
         }
-        persist(next)
+        persist(next, suspended.filterNot { it == previous })
+        if (previous != null && inherited == null) {
+            Connection(previous, this).discardCache()
+            history.forget(previous.originKey)
+        }
         old?.unregisterPushAfterRemoval()
         old?.discardCache()
         notice = null
@@ -163,7 +227,14 @@ class DeviceStore(val app: Application) : AndroidViewModel(app) {
         if (!device.isPaired) throw CancellationException()
         val old = device.record
         if (record == old) return
-        vault.save(devices.map { if (it === device) record else it.record }, "paired-hosts")
+        if (record.promptKey != old.promptKey) {
+            // A reissued grant can use the same ticket. Stop all work bound to the old grant.
+            persist(devices.map { if (it === device) Connection(record, this) else it })
+            device.invalidatePrompts()
+            device.detach()
+            return
+        }
+        vault.save(devices.map { if (it === device) record else it.record } + suspended, "paired-hosts")
         device.record = record
         if (workspace.owner && (old.nickname != record.nickname || old.policy != record.policy)) workspace.schedule()
     }
@@ -206,6 +277,7 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
     private var hostRequest: Deferred<Map<String, String>>? = null
     val queueEditsInFlight = mutableStateListOf<String>()
     val pendingRequestIDs = mutableStateMapOf<String, String>()
+    val unsavedPrompts = mutableMapOf<String, Pending>()
     val closingChats = mutableMapOf<String, Job>()
     val nextTurnSettings = mutableStateMapOf<String, Pair<String, Map<String, String>>>()
     val router = HostRouter(store.app, scope)
@@ -228,18 +300,25 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
 
     fun discardCache() {
         store.vault.remove(record.sshKey)
-        ProjectAgent.entries.forEach { SessionPreferences(this, it).discardApproval() }
+        invalidatePrompts()
         activity.discard()
+        detach()
+        scope.launch { cache.invalidate() }
+    }
+    fun invalidatePrompts() {
+        ProjectAgent.entries.forEach { SessionPreferences(this, it).discardApproval() }
         unconfirmed.discard()
-        chatImages.invalidate()
         queueEditsInFlight.clear()
         pendingRequestIDs.clear()
+        unsavedPrompts.clear()
         nextTurnSettings.clear()
+    }
+    fun detach() {
+        chatImages.invalidate()
         libraryRequest?.cancel()
         hostRequest?.cancel()
         router.reset()
         cachedLibrary = null
-        scope.launch { cache.invalidate() }
     }
     fun setPolicy(value: ConnectionPolicy) {
         if (policy == value) return
@@ -290,7 +369,8 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
         val lan = LANIdentity.from(info, record.lan)
         val changed = lan != null && lan != record.lan
         store.update(this, record.copy(name = info["name"]?.ifEmpty { null } ?: record.name,
-            os = info["os"]?.ifEmpty { null } ?: record.os, lan = lan ?: record.lan))
+            os = info["os"]?.ifEmpty { null } ?: record.os, lan = lan ?: record.lan).withWriteScope(info["writeScope"]))
+        if (!isPaired) throw CancellationException()
         router.considerLAN(record, changed)
         hostInfo = info
         hostUpdated = SystemClock.elapsedRealtime()
@@ -318,7 +398,7 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
 
     private fun monitorRead(path: String, sessions: HostSessions): Job? {
         if (policy != ConnectionPolicy.automatic || !lanReady ||
-            !(path == "v1/host" || path == "v1/conversations" || path.endsWith("/updates")) ||
+            !(path == "v1/host" || path == "v1/conversations" || path.endsWith("/updates") || path.endsWith("/writer")) ||
             (!sessions.endpoint.isLAN && !LANDiscovery.hasLAN(store.app))) return null
         return scope.launch {
             delay(1500)
@@ -367,9 +447,8 @@ class Connection(initial: PairedHost, val store: DeviceStore) {
                     continue
                 }
                 if (e.status == 401) {
-                    val member = record.workspaceHost != null
-                    store.remove(this, if (member) "正在重新确认电脑访问权限。" else "这台电脑需要重新配对。")
-                    if (member) store.workspace.schedule()
+                    if (record.workspaceHost != null) store.suspendForRenewal(this)
+                    else store.remove(this, "这台电脑需要重新配对。")
                 }
                 throw e
             } catch (e: IOException) {

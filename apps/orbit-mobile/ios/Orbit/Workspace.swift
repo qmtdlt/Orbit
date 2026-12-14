@@ -1,6 +1,47 @@
 import CryptoKit
 import Foundation
 import Observation
+import UIKit
+
+// Display hints only. Keep the wire fields optional so older and newer peers can still join.
+enum WorkspaceDeviceKind: String {
+    case mac, windows, linux, iphone, ipad, android, androidTablet
+
+    @MainActor static var current: Self {
+        if ProcessInfo.processInfo.isiOSAppOnMac { return .mac }
+        return UIDevice.current.userInterfaceIdiom == .pad ? .ipad : .iphone
+    }
+
+    static func computer(os: String?, name: String) -> Self? {
+        switch os?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "darwin", "macos", "mac": return .mac
+        case "windows", "win", "win32": return .windows
+        case "linux", "ubuntu": return .linux
+        case nil, "": break
+        default: return nil
+        }
+        let lower = name.lowercased()
+        if lower.range(of: #"(?<![a-z])i?mac(?:os|book(?:air|pro)?|mini|pro|studio)?(?![a-z])"#, options: .regularExpression) != nil {
+            return .mac
+        }
+        if lower.range(of: #"(?<![a-z])win(?:dows)?(?![a-z])"#, options: .regularExpression) != nil { return .windows }
+        if lower.contains("linux") || lower.contains("ubuntu") { return .linux }
+        return nil
+    }
+
+    static func client(_ reported: String?, name: String) -> Self? {
+        if let reported, let kind = Self(rawValue: reported) { return kind }
+        // Before deviceKind, clients sent only a display name, often Android's Build.MODEL.
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.contains("iphone") { return .iphone }
+        if lower.contains("ipad") { return .ipad }
+        if lower.contains("android") || lower.contains("安卓") {
+            return lower.contains("tablet") || lower.contains("平板") ? .androidTablet : .android
+        }
+        if lower == "dt1901a" || lower == "dt1902a" { return .android }
+        return computer(os: nil, name: lower)
+    }
+}
 
 enum HostAccess: String, Codable, CaseIterable, Identifiable {
     case inherit, prompt, read, deny
@@ -20,6 +61,7 @@ struct SpaceMember: Codable, Identifiable, Equatable {
     let name: String
     var prompt: Bool
     var access: [String: HostAccess]?
+    var deviceKind: String?
     var id: String { key }
 
     func mode(_ host: String) -> HostAccess { access?[host] ?? .inherit }
@@ -79,6 +121,7 @@ struct SpaceRoster: Codable {
     var revision: Int64
     var hosts: [SpaceHost]
     var clients: [SpaceMember]
+    var ownerDeviceKind: String?
     var fingerprint: String {
         SHA256.hash(data: Data(root.utf8)).prefix(5).map { String(format: "%02X", $0) }.joined()
     }
@@ -226,7 +269,7 @@ private struct SpaceResponse: Decodable {
         guard store.loaded, identity == nil, !store.devices.isEmpty else { return }
         let key = Curve25519.Signing.PrivateKey()
         let r = SpaceRoster(root: key.publicKey.rawRepresentation.base64EncodedString(),
-                            revision: 1, hosts: [], clients: [])
+                            revision: 1, hosts: [], clients: [], ownerDeviceKind: WorkspaceDeviceKind.current.rawValue)
         try install(SpaceIdentity(secret: key.rawRepresentation, envelope: SignedRoster(r, signer: key)))
         schedule(store, enroll: true)
     }
@@ -269,6 +312,7 @@ private struct SpaceResponse: Decodable {
         }
         if let order { next.order = order }
         try change(&r)
+        r.ownerDeviceKind = WorkspaceDeviceKind.current.rawValue
         r.revision += 1
         next.envelope = try SignedRoster(r, signer: Curve25519.Signing.PrivateKey(rawRepresentation: next.secret))
         try install(next)
@@ -276,7 +320,8 @@ private struct SpaceResponse: Decodable {
     }
 
     func authorize(_ link: JoinLink, prompt: Bool, store: DeviceStore) throws -> SignedRoster {
-        let member = SpaceMember(key: link.id, name: link.name, prompt: prompt)
+        let member = SpaceMember(key: link.id, name: link.name, prompt: prompt,
+                                 deviceKind: link.deviceKind.flatMap(WorkspaceDeviceKind.init(rawValue:))?.rawValue)
         let result = try edit(consume: link) { r in
             guard r.clients.count < 64, !r.clients.contains(where: { $0.key == member.key }), member.key != r.root else {
                 throw OrbitFailure(message: "设备已存在或客户端数量已达上限。")
@@ -572,7 +617,8 @@ private struct SpaceResponse: Decodable {
         if let label = identity?.names?[id] {
             host.nickname = label.nickname.isEmpty ? nil : label.nickname
         }
-        if let old = current.hosts.first(where: { $0.id == id }), old.removed || host == old { return }
+        if let old = current.hosts.first(where: { $0.id == id }),
+           old.removed || (host == old && current.ownerDeviceKind != nil) { return }
         _ = try edit { r in
             if let i = r.hosts.firstIndex(where: { $0.id == id }) { r.hosts[i] = host }
             else {

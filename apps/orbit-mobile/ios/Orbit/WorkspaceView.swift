@@ -20,6 +20,7 @@ struct WorkspaceURLPresentation: ViewModifier {
 
 struct WorkspaceView: View {
     let store: DeviceStore
+    @Environment(\.scenePhase) private var phase
     private var space: Workspace { store.workspace }
     private var transfer: WorkspaceTransfer { space.transfer }
     @State private var name = UIDevice.current.model
@@ -27,6 +28,7 @@ struct WorkspaceView: View {
     @State private var applicant: JoinLink?
     @State private var prompt = false
     @State private var invitation = WorkspaceInvitation()
+    @State private var showingApproval = false
     @State private var legacy = false
     @State private var scanning = false
     @State private var leave = false
@@ -65,6 +67,9 @@ struct WorkspaceView: View {
         }
         .onChange(of: space.routedLink) { _, _ in handleURL() }
         .onChange(of: space.serviceReady) { _, ready in if ready { handleURL() } }
+        .onChange(of: phase == .active ? invitation.approval?.id : nil, initial: true) { _, id in
+            showingApproval = id != nil
+        }
         .sheet(isPresented: $scanning) {
             NavigationStack {
                 Scanner(found: { value in
@@ -78,6 +83,14 @@ struct WorkspaceView: View {
                 .navigationTitle("扫描加入二维码")
                 .toolbar { Button("关闭") { scanning = false } }
             }
+        }
+        .alert("允许新设备加入工作空间？", isPresented: $showingApproval, presenting: invitation.approval) { request in
+            Button("拒绝", role: .cancel) { request.decide(.reject) }
+            Button("允许") { request.decide(.allow) }
+        } message: { request in
+            Text(request.prompt
+                 ? "「\(request.name)」将能读取共享电脑的对话，并在获准的电脑上提问和执行任务。"
+                 : "「\(request.name)」将获得只读权限，可以查看共享电脑的对话。")
         }
         .alert("退出工作空间？", isPresented: $leave) {
             Button("取消", role: .cancel) {}
@@ -97,7 +110,7 @@ struct WorkspaceView: View {
                 LabeledContent("权限", value: offer.prompt ? "读取和提问（限获准电脑）" : "只读")
                 TextField("本机名称", text: $name).disabled(invitation.busy)
                 if invitation.busy {
-                    HStack { ProgressView(); Text("正在加入，请保持管理端在线…") }
+                    HStack { ProgressView(); Text("等待授权，请在管理端查看加入申请…") }
                 } else {
                     Button("加入工作空间") { invitation.accept(store: store, name: name) }
                 }
@@ -198,7 +211,9 @@ struct WorkspaceView: View {
             addClient
         } else if invitation.busy {
             Section {
-                if !invitation.link.isEmpty {
+                if let request = invitation.approval {
+                    Button("查看「\(request.name)」的加入申请") { showingApproval = true }
+                } else if !invitation.link.isEmpty {
                     if let image = qr(invitation.link) {
                         Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
                             .frame(maxWidth: 240).padding(14)
@@ -214,7 +229,11 @@ struct WorkspaceView: View {
                     HStack { ProgressView(); Text("正在处理邀请…") }
                 }
             } header: { Text(prompt ? "邀请客户端 · 可提问" : "邀请客户端 · 只读") }
-            footer: { Text("分享后请回到此页。新设备扫码或打开链接，点「加入工作空间」即可。邀请只限一台设备，2 分钟内有效，请勿转发给他人。") }
+            footer: {
+                if !invitation.link.isEmpty {
+                    Text("分享后请回到此页。新设备申请加入时，核对设备名称和权限后点「允许」。邀请仅限一台设备，2 分钟内有效。")
+                }
+            }
         }
     }
 
@@ -255,11 +274,12 @@ struct WorkspaceView: View {
         return Section("我的电脑") {
             ForEach(hosts) { host in
                 let core = store.devices.first { $0.record.credentials.origin == host.origin }
+                let os = host.os?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = hostStatus(host, revision: roster?.revision ?? 0)
                 NavigationLink {
                     ComputerAccessView(store: store, core: core, host: host)
                 } label: {
-                    computerRow(space.title(host), os: host.os, status: label)
+                    computerRow(space.title(host), os: os?.isEmpty == false ? os : core?.record.os, status: label)
                 }
             }
             ForEach(store.devices.filter { device in
@@ -277,7 +297,7 @@ struct WorkspaceView: View {
 
     private func computerRow(_ name: String, os: String?, status: String) -> some View {
         HStack {
-            Label(name, systemImage: os == "darwin" || os == "macos" ? "laptopcomputer" : "desktopcomputer")
+            WorkspaceDeviceLabel(name: name, kind: .computer(os: os, name: name), computer: true)
             Spacer()
             Text(status).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
         }
@@ -295,7 +315,9 @@ struct WorkspaceView: View {
 
     private func clients(_ r: SpaceRoster) -> some View {
         Section {
-            Label(space.owner ? "管理端 · 本机" : "管理端", systemImage: "person.badge.key")
+            WorkspaceDeviceLabel(name: space.owner ? "管理端 · 本机" : "管理端",
+                                 kind: space.owner ? .current : r.ownerDeviceKind.flatMap(WorkspaceDeviceKind.init(rawValue:)),
+                                 owner: true)
             ForEach(r.clients) { member in
                 if space.owner {
                     NavigationLink {
@@ -318,13 +340,10 @@ struct WorkspaceView: View {
     }
 
     private func clientRow(_ member: SpaceMember) -> some View {
-        let lower = member.name.lowercased()
-        let symbol = lower.contains("ipad") ? "ipad"
-            : lower.contains("iphone") ? "iphone"
-            : (lower.contains("mac") || lower.contains("windows") || lower.contains("linux")) ? "desktopcomputer"
-            : "person"
+        let local = space.localKey == member.key
         return HStack {
-            Label(member.name + (space.localKey == member.key ? " · 本机" : ""), systemImage: symbol)
+            WorkspaceDeviceLabel(name: member.name + (local ? " · 本机" : ""),
+                                 kind: local ? .current : .client(member.deviceKind, name: member.name))
             Spacer()
             let customized = space.roster?.hosts.contains { host in
                 !host.removed && (member.mode(host.id) != .inherit || space.entry(for: member, host: host)?.limit != nil)
@@ -412,6 +431,100 @@ struct WorkspaceView: View {
         guard let output = filter.outputImage,
               let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+private struct WorkspaceDeviceLabel: View {
+    let name: String
+    let kind: WorkspaceDeviceKind?
+    var computer = false
+    var owner = false
+    @ScaledMetric(relativeTo: .body) var size: CGFloat = 22
+
+    var body: some View {
+        Label {
+            Text(name)
+        } icon: {
+            icon
+                .foregroundStyle(Color.primary)
+                .frame(width: size, height: size)
+                .overlay(alignment: .bottomTrailing) {
+                    if owner {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: size * 0.44, weight: .semibold))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: size * 0.63, height: size * 0.63)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                            .offset(x: size * 0.16, y: size * 0.1)
+                    }
+                }
+        }
+        .accessibilityLabel(name.localizedCaseInsensitiveContains(description) ? name : "\(name)，\(description)")
+    }
+
+    private var description: String {
+        switch kind {
+        case .mac: "Mac"
+        case .windows: "Windows"
+        case .linux: "Linux"
+        case .iphone: "iPhone"
+        case .ipad: "iPad"
+        case .android: "Android 手机"
+        case .androidTablet: "Android 平板"
+        case nil: computer ? "电脑" : "客户端"
+        }
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch kind {
+        case .mac:
+            Image(systemName: "apple.logo").resizable().scaledToFit().frame(height: size * 0.9)
+        case .windows:
+            Grid(horizontalSpacing: size / 16, verticalSpacing: size / 16) {
+                GridRow { Rectangle(); Rectangle() }
+                GridRow { Rectangle(); Rectangle() }
+            }
+            .frame(width: size * 0.82, height: size * 0.82)
+            .foregroundStyle(Color(red: 0.03, green: 0.475, blue: 0.91))
+        case .linux:
+            Image("LinuxMark").renderingMode(.original).resizable().scaledToFit()
+        case .iphone:
+            Image(systemName: "iphone.gen3").resizable().scaledToFit().frame(height: size * 0.94)
+        case .ipad:
+            Image(systemName: "ipad.landscape").resizable().scaledToFit()
+        case .android:
+            androidMark
+        case .androidTablet:
+            RoundedRectangle(cornerRadius: size * 0.14)
+                .strokeBorder(lineWidth: size * 0.075)
+                .frame(width: size, height: size * 0.78)
+                .overlay { androidMark.frame(width: size * 0.55, height: size * 0.55) }
+        case nil:
+            Image(systemName: computer ? "desktopcomputer" : "ipad.and.iphone")
+                .resizable().scaledToFit().foregroundStyle(Color.secondary)
+        }
+    }
+
+    private var androidMark: some View {
+        Image("AndroidMark").renderingMode(.original).resizable().scaledToFit()
+    }
+}
+
+#Preview("设备与授权图标") {
+    Form {
+        Section("我的电脑") {
+            WorkspaceDeviceLabel(name: "Mac", kind: .mac, computer: true)
+            WorkspaceDeviceLabel(name: "Win", kind: .windows, computer: true)
+            WorkspaceDeviceLabel(name: "Ubuntu", kind: .linux, computer: true)
+            WorkspaceDeviceLabel(name: "未知电脑", kind: nil, computer: true)
+        }
+        Section("我的客户端") {
+            WorkspaceDeviceLabel(name: "管理端 · 本机", kind: .iphone, owner: true)
+            WorkspaceDeviceLabel(name: "iPad", kind: .ipad)
+            WorkspaceDeviceLabel(name: "Android 手机", kind: .android)
+            WorkspaceDeviceLabel(name: "Android 平板", kind: .androidTablet)
+            WorkspaceDeviceLabel(name: "未知客户端", kind: nil)
+        }
     }
 }
 

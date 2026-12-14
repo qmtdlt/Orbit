@@ -78,7 +78,7 @@ class HostSessions(val endpoint: OrbitEndpoint) {
         companion object {
             fun forPath(path: String) = when (OrbitHTTP.route(path)) {
                 "v1/sessions/{id}/live" -> live
-                "v1/sessions/{id}/updates" -> history
+                "v1/sessions/{id}/updates", "v1/sessions/{id}/writer" -> history
                 else -> other
             }
         }

@@ -156,7 +156,10 @@ private fun metricDetail(entry: ModelEntry): String? {
     Section("模型用量", footer = through?.let { "用量统计至 " + compactDate(it) }) {
         if (models.isEmpty() && errors.isEmpty()) FormRow("本月暂无模型调用记录", color = Muted)
         models.forEachIndexed { index, entry -> if (index > 0) Separator(); modelRow(entry) }
-        errors.forEach { FormRow(it.title, it.error, Muted, Icons.Rounded.ErrorOutline) }
+        errors.forEachIndexed { index, item ->
+            if (models.isNotEmpty() || index > 0) Separator()
+            FormRow(item.title, item.error, Muted, Icons.Rounded.ErrorOutline)
+        }
     }
     Section(footer = "包含该 OpenAI 组织本月全部应用用量，Orbit 朗读计入实时语音。费用可能延迟，请以官方账单为准。") {
         externalLink("查看官方用量明细", "https://platform.openai.com/usage")
@@ -274,9 +277,14 @@ private data class ServiceUsage(val generation: String = uuid(), val report: Usa
                 }
                 if (report?.plan != null && agent != null) ValueRow("订阅套餐", report.plan.replaceFirstChar { it.titlecase() })
             }
-            if (report == null && current?.notice == null) FormRow("正在读取用量…") { Spinner() }
+            if (report == null && current?.notice == null) Row(Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                Spinner(18); Hint("正在读取用量…")
+            }
             current?.notice?.let { message -> Section {
                 FormRow(message)
+                Separator()
                 FormRow("重新读取", color = Blue, click = { if (resettingID == null) scope.launch { load(agent) } })
             } }
             if (agent == null && report?.api != null) OpenAIUsageSections(report.api)
@@ -288,10 +296,14 @@ private data class ServiceUsage(val generation: String = uuid(), val report: Usa
                 if (agent == ProjectAgent.codex && report.resets != null)
                     resetSection(report.resets, current, resettingID, redeemedIDs) { resetChoice = it }
                 report.credits?.let { credits -> Section("额度") {
-                    credits.forEach { ValueRow(if (credits.size == 1) "剩余额度" else it.group, it.display) }
+                    credits.forEachIndexed { index, item ->
+                        if (index > 0) Separator()
+                        ValueRow(if (credits.size == 1) "剩余额度" else item.group, item.display)
+                    }
                 } }
-                if (windows.isEmpty() && report.credits == null && report.resets == null) Hint("该账户暂未提供额度明细。")
-                Hint("更新于 " + date(report.updatedAt))
+                if (windows.isEmpty() && report.credits == null && report.resets == null)
+                    Section { FormRow("该账户暂未提供额度明细。", color = Muted) }
+                Text("更新于 " + date(report.updatedAt), Modifier.padding(horizontal = 14.dp), color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
             }
         }
     }
@@ -344,8 +356,12 @@ private fun date(seconds: Long) = compactDate(seconds)
             window.remainingPercent?.let {
                 val remaining = (it / 100.0).coerceIn(0.0, 1.0)
                 val format = NumberFormat.getPercentInstance().apply { maximumFractionDigits = 1 }
-                meter("已用 ${format.format(1 - remaining)}", "剩余 ${format.format(remaining)}",
-                    1 - remaining, if (remaining == 0.0) Orange else Blue)
+                val barColor = when {
+                    remaining <= 0.05 -> Danger
+                    remaining <= 0.2 -> Orange
+                    else -> Blue
+                }
+                meter("已用 ${format.format(1 - remaining)}", "剩余 ${format.format(remaining)}", 1 - remaining, barColor)
             }
             if (window.remainingAmount != null) Hint("剩余 ${window.remainingAmount.formatted()}")
             else if (window.remainingPercent == null) Hint("暂无额度数据")
@@ -355,19 +371,19 @@ private fun date(seconds: Long) = compactDate(seconds)
                 if (duration == null) Hint(countdown)
                 else {
                     val elapsed = (1 - left.toDouble() / duration).coerceIn(0.0, 1.0)
-                    meter("已过 ${(elapsed * 100).toInt()}%", countdown, elapsed, Color(0xff30b0c7))
+                    meter("已过 ${(elapsed * 100).toInt()}%", countdown, elapsed, Muted.copy(.6f), 4.dp)
                 }
             }
         } else Hint("已到重置时间，下拉刷新额度")
     }
 }
-@Composable private fun meter(leading: String, trailing: String, fraction: Double, color: Color) {
+@Composable private fun meter(leading: String, trailing: String, fraction: Double, color: Color, height: Dp = 7.dp) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(leading, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(trailing, color = Muted, fontSize = 15.sp, textAlign = TextAlign.End)
         }
-        Box(Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(color.copy(.2f))) {
+        Box(Modifier.fillMaxWidth().height(height).clip(CircleShape).background(color.copy(.2f))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(fraction.toFloat()).background(color))
         }
     }

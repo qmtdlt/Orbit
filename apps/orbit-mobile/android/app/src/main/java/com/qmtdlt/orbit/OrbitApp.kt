@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.*
@@ -268,6 +269,22 @@ class HomeState(val store: DeviceStore) {
         } else if (sidebar) {
             emptyConversationPlaceholder(home, visible, toggleSidebar)
             ActionIcon(Icons.AutoMirrored.Rounded.ViewSidebar, "切换侧边栏", click = toggleSidebar)
+        } else {
+            compactEmptyConversationPlaceholder(home)
+        }
+    }
+}
+@Composable private fun compactEmptyConversationPlaceholder(home: HomeState) {
+    val empty = home.store.devices.isEmpty()
+    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Image(painterResource(R.drawable.orbit_mark), null, Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).alpha(.88f))
+        Text(if (empty) "欢迎使用 Orbit" else "尚未打开对话", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (empty) "添加电脑后即可开始对话。" else "在「设备管理」中选择项目或最近对话。",
+            Modifier.widthIn(max = 280.dp), color = Muted, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(2.dp))
+        ConnectionAction(if (empty) "添加设备" else "前往设备管理", full = false) {
+            if (empty) home.pairing = true else home.tab = HomeTab.devices
         }
     }
 }
@@ -287,6 +304,7 @@ class HomeState(val store: DeviceStore) {
 @Composable private fun bottomNavigation(home: HomeState) {
     val offset by animateDpAsState((86 * home.tab.ordinal).dp, tween(200), label = "selection")
     Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+        HorizontalDivider(Modifier.align(Alignment.TopCenter), thickness = .5.dp, color = Ink.copy(.10f))
         Box(Modifier.width(238.dp), contentAlignment = Alignment.CenterStart) {
             Box(Modifier.offset(x = offset).size(66.dp, 40.dp).background(Muted.copy(.14f), CircleShape))
             Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {

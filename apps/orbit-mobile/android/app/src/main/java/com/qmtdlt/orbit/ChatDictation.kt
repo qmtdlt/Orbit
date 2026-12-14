@@ -11,6 +11,7 @@ import android.speech.SpeechRecognizer
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -229,8 +230,9 @@ class ChatDictation(private val store: DeviceStore) {
     fun cancel() { work?.cancel(); work = null; cancelClip() }
 }
 @Composable fun ChatDictationBar(dictation: ChatDictation, canSend: Boolean, stop: () -> Unit, send: () -> Unit, recognizeLocally: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-        if (dictation.phase == ChatDictation.Phase.failed) Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp)) { Hint(dictation.error) }
+    val shape = RoundedCornerShape(22.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(Paper).border(.8.dp, Ink.copy(.19f), shape).padding(horizontal = 2.dp, vertical = 2.dp)) {
+        if (dictation.phase == ChatDictation.Phase.failed) Box(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp)) { Hint(dictation.error, Danger) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             DictationControl(Icons.Rounded.Close, "取消语音输入", action = dictation::cancel)
             when (dictation.phase) {
@@ -264,7 +266,7 @@ class ChatDictation(private val store: DeviceStore) {
     }
 }
 @Composable private fun RecordingWaveform(dictation: ChatDictation, modifier: Modifier) {
-    val ink = Ink
+    val wave = Accent.copy(.85f)
     Canvas(modifier.height(32.dp)) {
         val count = (size.width / 5.dp.toPx()).toInt().coerceIn(1, 128)
         val step = size.width / count
@@ -272,7 +274,7 @@ class ChatDictation(private val store: DeviceStore) {
             val level = dictation.levels.getOrNull(dictation.levels.size - count + i) ?: 0f
             val bar = maxOf(1.dp.toPx(), level * size.height * .42f)
             val x = (i + .5f) * step
-            drawLine(ink, Offset(x, center.y - bar), Offset(x, center.y + bar), 2.5.dp.toPx(), StrokeCap.Round)
+            drawLine(wave, Offset(x, center.y - bar), Offset(x, center.y + bar), 2.5.dp.toPx(), StrokeCap.Round)
         }
     }
 }

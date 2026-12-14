@@ -22,6 +22,8 @@ class ConversationActivity(private val core: Connection) {
     private var states by mutableStateOf(core.store.vault.load<Map<String, Status>>(key).orEmpty())
     private val refreshing = mutableSetOf<String>()
     private val cursors = mutableMapOf<String, String>()
+    private val readers = mutableMapOf<String, SessionUpdates>()
+    private val versions = mutableMapOf<String, String>()
     private val sawAssistant = mutableSetOf<String>()
     var viewing by mutableStateOf<String?>(null)
         private set
@@ -32,6 +34,8 @@ class ConversationActivity(private val core: Connection) {
     fun discard() {
         states = emptyMap()
         cursors.clear()
+        readers.clear()
+        versions.clear()
         sawAssistant.clear()
         core.store.vault.remove(key)
     }
@@ -40,7 +44,12 @@ class ConversationActivity(private val core: Connection) {
     private fun set(status: Status?, id: String) {
         if (states[id] == status || !core.isPaired) return
         states = if (status == null) states - id else states + (id to status)
-        if (status != Status.running) { cursors.remove(id); sawAssistant.remove(id) }
+        if (status != Status.running) {
+            cursors.remove(id)
+            readers.remove(id)
+            versions.remove(id)
+            sawAssistant.remove(id)
+        }
         runCatching { core.store.vault.save(states, key) }
     }
     fun cursor(id: String) = cursors[id].orEmpty()
@@ -61,17 +70,23 @@ class ConversationActivity(private val core: Connection) {
     }
     private suspend fun refreshRunning(id: String) {
         val base = "v1/sessions/$id/"
-        val update = core.request<Batch>(base + "updates", fields("cursor" to cursors[id].orEmpty()))
-        if (!core.isPaired || viewing == id || states[id] != Status.running) return
+        val reader = readers.getOrPut(id) { SessionUpdates() }
+        val update = reader.read(core, base, cursors[id].orEmpty(), versions[id])
+        if (!core.isPaired || viewing == id || states[id] != Status.running || readers[id] !== reader) return
         val writer = update.writer
         val last = update.changes.lastOrNull()
         if (last?.role == "assistant") sawAssistant.add(id)
         val failed = writer.outbox.firstOrNull()?.failed == true
-        if (writer.state == "busy" && !failed) { cursors[id] = update.cursor; return }
+        // Activity needs only the failed-head flag. Echo versions only for known non-failed queues.
+        if (writer.state == "busy" && !failed) {
+            cursors[id] = update.cursor
+            if (writer.outboxVersion == null) versions.remove(id) else versions[id] = writer.outboxVersion
+            return
+        }
         var completed = id in sawAssistant
         if (writer.lease != null && core.modern) {
             val live = core.request<Live>(base + "live", fields("lease" to writer.lease, "after" to 0))
-            if (!core.isPaired || viewing == id || live.running) return
+            if (!core.isPaired || viewing == id || readers[id] !== reader || live.running) return
             completed = live.phase == "idle" && live.outcome !in listOf("failed", "stopped") &&
                 !failed && (live.outcome == "completed" || live.messageId != null || completed)
         }
@@ -88,8 +103,22 @@ data class ConversationLink(val core: Connection, val project: Project, val conv
 }
 @Serializable data class LibraryIndex(
     val projects: List<Project> = emptyList(), val sessions: List<Conversation> = emptyList(),
-    val agents: List<String>? = null, val removedProjects: List<Project> = emptyList()
-)
+    val agents: List<String>? = null, val removedProjects: List<Project> = emptyList(),
+    val unavailableAgents: List<String> = emptyList()
+) {
+    fun mergingUnavailable(previous: LibraryIndex?): LibraryIndex {
+        if (previous == null || unavailableAgents.isEmpty()) return this
+        val projectsSeen = (projects + removedProjects).mapTo(mutableSetOf()) { it.id }
+        val sessionsSeen = sessions.mapTo(mutableSetOf()) { it.id }
+        fun keep(project: Project) = project.agent.title in unavailableAgents && project.id !in projectsSeen
+        return copy(projects = projects + previous.projects.filter(::keep),
+            removedProjects = removedProjects + previous.removedProjects.filter(::keep),
+            sessions = sessions + previous.sessions.filter {
+                val agent = if (it.id.startsWith("agy-")) ProjectAgent.antigravity else ProjectAgent.codex
+                agent.title in unavailableAgents && it.id !in sessionsSeen
+            })
+    }
+}
 class HostLibrary(val index: LibraryIndex, core: Connection) {
     val projects get() = index.projects
     private val byID = (index.removedProjects + index.projects).associateBy { it.id }
@@ -109,7 +138,8 @@ suspend fun Connection.restoreLibrary() {
 suspend fun Connection.library(force: Boolean = false, info: Map<String, String>? = null): HostLibrary {
     restoreLibrary()
     libraryRequest?.let { return it.await() }
-    if (!force && libraryUpdated > 0 && SystemClock.elapsedRealtime() - libraryUpdated < 30000) cachedLibrary?.let { return it }
+    val ttl = if (cachedLibrary?.index?.unavailableAgents.isNullOrEmpty()) 30000L else 5000L
+    if (!force && libraryUpdated > 0 && SystemClock.elapsedRealtime() - libraryUpdated < ttl) cachedLibrary?.let { return it }
     val task = scope.async(start = CoroutineStart.LAZY) { fetchLibrary(force, info) }
     libraryRequest = task
     task.invokeOnCompletion { scope.launch { if (libraryRequest === task) libraryRequest = null } }
@@ -128,7 +158,7 @@ private suspend fun Connection.fetchLibrary(force: Boolean, info: Map<String, St
     currentCoroutineContext().ensureActive()
     if (!isPaired) throw CancellationException()
     if (revision != libraryRevision) cachedLibrary?.let { return it }
-    val index = result.copy(agents = agents?.map { it.title })
+    val index = result.mergingUnavailable(cachedLibrary?.index).copy(agents = agents?.map { it.title })
     val library = HostLibrary(index, this)
     cachedLibrary = library
     libraryUpdated = SystemClock.elapsedRealtime()

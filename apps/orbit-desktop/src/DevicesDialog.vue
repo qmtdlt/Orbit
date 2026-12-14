@@ -14,9 +14,6 @@ import {
   IconShieldCheck,
   IconChartPie,
   IconMailOpened,
-  IconDeviceDesktop,
-  IconBrandWindows,
-  IconBrandApple,
 } from '@tabler/icons-vue'
 import {
   hosts,
@@ -36,8 +33,9 @@ import SpacePanel from './SpacePanel.vue'
 import UsagePanel from './UsagePanel.vue'
 import Preferences from './Preferences.vue'
 import { backgroundSync, pause, roster, inviting, renameHost, syncSpace } from './space'
+import { computerKind, defaultClientName } from './deviceKind'
+import DeviceIcon from './DeviceIcon.vue'
 import mark from './assets/orbit.png'
-import linux from './assets/linux.svg'
 
 const props = defineProps<{ initial?: Host; add?: boolean; incoming?: string; accept?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -159,7 +157,7 @@ watch(
   },
 )
 const link = ref(''),
-  clientName = ref(navigator.platform.startsWith('Mac') ? 'Orbit · Mac' : 'Orbit · Windows')
+  clientName = ref(defaultClientName)
 const pending = ref(''),
   code = ref(''),
   busy = ref(false),
@@ -366,18 +364,7 @@ async function forget() {
             <h3>已添加的电脑</h3>
             <div class="setting-card">
               <button class="setting-line route-row" v-for="h in hosts" :key="h.id" @click="edit(h)">
-                <img v-if="h.os === 'linux'" :src="linux" class="setting-device" alt="Linux" />
-                <component
-                  v-else
-                  :is="
-                    h.os === 'darwin'
-                      ? IconBrandApple
-                      : h.os === 'windows'
-                        ? IconBrandWindows
-                        : IconDeviceDesktop
-                  "
-                  class="setting-device"
-                />
+                <DeviceIcon :kind="computerKind(h.info.os || h.os, h.name)" />
                 <span class="setting-copy"
                   ><strong>{{ h.name }}</strong
                   ><small

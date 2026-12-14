@@ -19,6 +19,8 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     private val firstFile = File(pendingFile.path + ".first")
     private val preferences = SessionPreferences(core, if (sessionID.startsWith("agy-")) ProjectAgent.antigravity else ProjectAgent.codex)
     var draft by mutableStateOf("")
+    private var draftIntent by mutableStateOf<PromptIntent?>(null)
+    private val saveFailure = "待发送消息尚未保存，请检查可用空间后重试。"
     var images by mutableStateOf<List<DraftImage>>(emptyList())
     var files by mutableStateOf<List<DraftFile>>(emptyList())
     var loadingAttachment by mutableStateOf(false)
@@ -77,8 +79,10 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     val canOpenSettings get() = writer.lease != null || (writer.state == "available" && core.modern)
     val canLoadCodexTools get() = writer.state == "available" && core.modern && !sessionID.startsWith("agy-")
     private val nextSettings get() = core.nextTurnSettings[sessionID]?.takeIf { it.first == writer.lease }?.second.orEmpty()
-    val composerOptions get() = live?.options.orEmpty().map { option -> nextSettings[option.id]?.let { option.copy(currentValue = it) } ?: option }
-    val needsNewTurn get() = writer.settingsForNextPrompt(nextSettings, live?.options.orEmpty()) != null
+    private val selections get() = draftIntent?.settings ?: nextSettings
+    val composerOptions get() = live?.options.orEmpty().map { option -> selections[option.id]?.let { option.copy(currentValue = it) } ?: option }
+    val needsNewTurn get() = draftIntent?.let { it.mode == ChatSendMode.queued || it.settings.isNotEmpty() }
+        ?: (nextSettings.isNotEmpty() && writer.settingsForNextPrompt(nextSettings, live?.options.orEmpty()) != null)
     val canSelectSettings get() = writer.lease != null && !action && writer.state in listOf("ready", "busy")
     val settingsHint get() = when {
         writer.state != "busy" && live?.running != true -> null
@@ -88,7 +92,11 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     suspend fun selectSetting(id: String, value: String) {
         val lease = writer.lease ?: return
         if (!canSelectSettings || live?.options?.find { it.id == id }?.options?.none { it.value == value } != false) return
-        if (writer.state == "ready" && live?.running != true) {
+        val intent = draftIntent
+        if (intent != null) {
+            val changed = intent.settings + (id to value)
+            draftIntent = intent.copy(settings = writer.settingsForNextPrompt(changed, live?.options.orEmpty()) ?: changed)
+        } else if (writer.state == "ready" && live?.running != true) {
             perform("config", fields("configId" to id, "value" to value))
         } else {
             core.nextTurnSettings[sessionID] = lease to (nextSettings + (id to value))
@@ -154,6 +162,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         val current = core.pendingRequestIDs[sessionID]
         if (current == null || current == pending?.requestId) {
             core.pendingRequestIDs.remove(sessionID)
+            core.unsavedPrompts.remove(sessionID)
             runCatching {
                 if (accepted && history.isEmpty()) storage.keepFirst(pendingFile, firstFile)
                 else storage.write(pendingFile, null)
@@ -170,13 +179,19 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         if (closed) return
         var firstSync = true
         var unlisted = 0
+        val updates = SessionUpdates()
         if (!restoredHistory) {
             val savedPending = Pending.read(storage, pendingFile)
             val saved = core.cache.transcript(sessionID)
             if (saved != null) layouts.prepare(saved.messages)
             if (!core.isPaired) return
             restoredHistory = true
-            pending = savedPending
+            val unsaved = core.unsavedPrompts[sessionID]
+            pending = unsaved ?: savedPending
+            if (unsaved != null) {
+                rejected = true
+                notice = saveFailure
+            }
             if (saved != null) {
                 history = saved.messages
                 replyUpdates.tryEmit(true to saved.messages)
@@ -184,16 +199,27 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                 revision++
             }
         }
+        var checkGrant = pending != null || storage.hasPendingMessage(sessionID)
         while (currentCoroutineContext().isActive && !closed) {
             val generation = writeGeneration
             val recoverEdit = (checkEdit || queuedEditID != null) && sessionID !in core.queueEditsInFlight
             historyRequested.tryReceive()
             val pass = ++historyPass
             try {
-                val batch = core.request<Batch>(base + "updates", fields("cursor" to cursor))
+                if (checkGrant) {
+                    core.refreshHost(true)
+                    if (!core.isPaired || closed) return
+                    checkGrant = false
+                }
+                val previous = writer
+                val batch = updates.read(core, base, cursor, previous.outboxVersion)
+                val remote = batch.writer.reusingQueue(previous)
+                val grant = core.record.writeScope
+                if (grant != null && (grant == "read") != (remote.state == "readOnly")) core.refreshHost(true)
                 if (batch.changes.isNotEmpty()) layouts.prepare(batch.changes)
                 if (!core.isPaired || closed) return
-                val legacy = batch.writer.receipts == null && outgoing.isNotEmpty()
+                val current = generation == writeGeneration && !openingWriter
+                val legacy = current && remote.receipts == null && remote.outboxVersion == null && outgoing.isNotEmpty()
                 val oldIDs = if (legacy) history.map { it.id }.toSet() else emptySet()
                 val save = cursor != batch.cursor || batch.changes.isNotEmpty() || (batch.reset && history.isNotEmpty())
                 if (batch.reset || batch.changes.isNotEmpty()) {
@@ -212,8 +238,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                 sessionUnavailable = false
                 if (batch.changes.any { it.role == "user" }) runCatching { storage.write(firstFile, null) }
                 previews.reconcile(history, pass)
-                val remote = batch.writer
-                outgoing.toList().forEach { item ->
+                if (current) outgoing.toList().forEach { item ->
                     if (remote.outbox.any { it.id == item.requestID && it.failed }) resolveOutgoing(item.requestID, null)
                     else {
                         val inFlight = remote.deliveringMessageId.takeIf { remote.delivering == item.requestID }
@@ -225,21 +250,23 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                         ?.let { resolveOutgoing(it.requestID, row.id) }
                 }
                 cursor = batch.cursor
-                if (generation == writeGeneration && !openingWriter) { needsCreatedLease = false; setWriter(remote) }
-                pending?.let { item ->
-                    if (!action && (remote.receipts?.get(item.requestId) != null || remote.outbox.any { it.id == item.requestId })) {
+                if (current) { needsCreatedLease = false; setWriter(remote) }
+                if (current) pending?.let { item ->
+                    if (!action && remote.hasAccepted(item.requestId)) {
                         clearPending(true)
                         notice = null
                     }
                 }
-                syncError = null
+                syncError = if (updates.historyLimited) "会话历史超过读取上限，仍可查看队列状态。" else null
+                if (batch.truncated && batch.reset) notice = "会话较长，已加载最近的消息。"
                 syncDisconnected = false
                 core.refreshHostAfterSync()
                 if (save) core.cache.save(history, cursor, sessionID)
-                if (recoverEdit && generation == writeGeneration && remote.lease != null && remote.receipts != null &&
+                val canReconcile = remote.lease != null || (remote.state == "available" && remote.outboxVersion != null)
+                if (recoverEdit && current && generation == writeGeneration && canReconcile && remote.receipts != null &&
                     remote.outbox.none { it.id == queuedEditID }) {
                     val edit = Pending.read(storage, editFile)
-                    if (generation == writeGeneration && sessionID !in core.queueEditsInFlight) {
+                    if (core.isPaired && !closed && generation == writeGeneration && sessionID !in core.queueEditsInFlight) {
                         checkEdit = false
                         queuedEditID = null
                         if (edit != null) when {
@@ -263,7 +290,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                     writeGeneration++
                     setWriter(Writer())
                     sessionUnavailable = e.status == 404
-                    if (sessionUnavailable) core.scope.launch { runCatching { core.refreshHost(true) } }
+                    if (sessionUnavailable && unlisted == 0) core.scope.launch { runCatching { core.refreshHost(true) } }
                     if (e.code == "session_missing" || e.status == 401) {
                         history = emptyList()
                         cursor = ""
@@ -272,11 +299,17 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                         return
                     }
                     syncError = "电脑暂时找不到这个会话。"
-                    if (++unlisted >= 3) return
+                    // A lost first receipt can precede the catalog entry after a Core restart.
+                    val limit = if (pending != null || firstFile.exists()) 9 else 3
+                    if (++unlisted >= limit) return
                 }
             }
             val settling = live?.phase == "idle" && writer.state == "busy" && writer.delivering != null
-            if (syncError != null) delay(if (syncDisconnected || unlisted > 0) 2000L else 5000L)
+            if (syncError != null) delay(when {
+                unlisted > 0 -> minOf(10000L, 2000L * unlisted)
+                syncDisconnected -> 2000L
+                else -> 5000L
+            })
             else withTimeoutOrNull(if (previews.awaitingHistory || settling) 450L else 3000L) { historyRequested.receive() }
         }
     }
@@ -313,17 +346,20 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     suspend fun stream(lease: String) {
         confirmedNetwork = null
         var version = 0L
+        var textBytes = live?.text?.toByteArray()?.size ?: 0
         while (currentCoroutineContext().isActive && writer.lease == lease && !closed) {
             try {
                 val previous = live
                 if (confirmedNetwork != core.readGeneration) version = 0
                 val body = fields("lease" to lease, "after" to version, "epoch" to (previous?.epoch ?: 0L),
-                    "offset" to (previous?.text?.toByteArray()?.size ?: 0), "activityVersion" to previous?.activityVersion,
+                    "offset" to textBytes, "activityVersion" to previous?.activityVersion,
                     "thoughtVersion" to previous?.thoughtVersion, "planVersion" to previous?.planVersion)
                 val snapshot = core.request<Live>(base + "live", body)
                 if (writer.lease != lease || closed) return
                 val event = if (previous != null && previous.version == snapshot.version) previous else snapshot.merging(previous)
                 if (previous?.version != event.version) {
+                    val incomingBytes = snapshot.text?.toByteArray()?.size ?: 0
+                    textBytes = if (snapshot.append) textBytes + incomingBytes else incomingBytes
                     val now = System.currentTimeMillis()
                     val changed = event.startsNewTurn(previous)
                     val ending = event.phase == "idle" && (previous?.running == true || changed)
@@ -337,7 +373,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                     turn.receive(event, previous, now)
                     live = event
                     if (event.running && event.messageId != null && !event.text.isNullOrEmpty() &&
-                        (previous?.messageId != event.messageId || previous?.text != event.text))
+                        (previous == null || previous.messageId != event.messageId || previous.text != event.text))
                         replyUpdates.tryEmit(false to listOf(Message(event.messageId, "assistant", event.text)))
                     if (ending && event.messageId != null && completed) finishedAt[event.messageId] = now
                     if (changed || ending || event.messageId != previous?.messageId || event.promptMessageId != previous?.promptMessageId ||
@@ -460,7 +496,8 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                 if (!core.isPaired) return@launch
                 var lease = writer.lease
                 if (lease == null && needsCreatedLease)
-                    lease = core.request<Batch>(base + "updates", fields("cursor" to "")).writer.lease
+                    lease = if (core.hostInfo["writerStatus"] == "1") core.request<Writer>(base + "writer").lease
+                    else SessionUpdates().read(core, base, "", null).writer.lease
                 if (lease != null) core.request<Boolean>(base + "release", fields("lease" to lease,
                     "whenIdle" to true.takeIf { core.hostInfo["releaseWhenIdle"] == "1" }))
             } catch (_: Exception) { /* Older cores reclaim the lease after the idle timeout. */ }
@@ -489,16 +526,24 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         queuedEditID = null
         recoveredEdit = null
     }
+    private fun restoreDraft(item: Pending, original: String? = null) {
+        draft = original ?: item.text
+        images = item.images
+        files = item.files
+        draftIntent = PromptIntent(item)
+    }
     fun restore(edit: Pending) {
-        draft = edit.text
-        images = edit.images
-        files = edit.files
+        restoreDraft(edit)
         discardEdit()
         notice = null
     }
     suspend fun copyDraft(next: Chat) {
-        val item = if (hasDraft) Pending("", draft, images = images, files = files) else pending ?: Pending.read(storage, firstFile)
-        if (item != null) { next.draft = item.text; next.images = item.images; next.files = item.files }
+        if (hasDraft) {
+            next.draft = draft
+            next.images = images
+            next.files = files
+            next.draftIntent = draftIntent
+        } else (pending ?: Pending.read(storage, firstFile))?.let { next.restoreDraft(it) }
     }
     fun finishDraftTransfer() {
         if (hasDraft && pending != null) return
@@ -510,9 +555,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
 
     suspend fun updateQueue(operation: QueueAction, id: String): Boolean {
         if (action || pending != null || loadingAttachment) return false
-        val lease = writer.lease ?: return false
-        val item = writer.waitingItems.find { it.id == id }
-        if (item == null || writer.delivering == id) {
+        if (writer.waitingItems.none { it.id == id } || writer.delivering == id) {
             notice = "消息已开始投递或已移出队列。"
             requestHistory()
             return false
@@ -526,20 +569,32 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
         otherAction = true
         var edit: Pending? = null
         try {
+            // A recovered disk queue can be visible before a lease exists. Takeover
+            // leaves it paused, and the selected row may have changed in the meantime.
+            val lease = acquireWriter()
+            val item = writer.waitingItems.find { it.id == id }
+            if (closed || !core.isPaired || writer.lease != lease || writer.delivering == id || item == null)
+                fail("消息状态已更新，请重新确认队列。")
             if (operation == QueueAction.edit) {
                 editingQueueID = id
                 val restored = queueCache.get(id) ?: QueuedAttachments.load(item, core, base, lease)
                 if (writer.lease != lease || writer.delivering == id || writer.outbox.none { it.id == id })
                     fail("消息状态已更新，无法取回。")
-                edit = Pending(id, item.text, images = restored.images, files = restored.files)
+                edit = Pending(id, item.text, item.mode, item.settings, restored.images, restored.files)
                 queuedEditID = null
                 edit.save(storage, editFile)
                 if (!core.isPaired) throw CancellationException()
-                if (writer.lease != lease) fail("连接已更新，请重新确认队列。")
+                if (closed || writer.lease != lease || writer.delivering == id || writer.outbox.none { it.id == id })
+                    fail("连接已更新，请重新确认队列。")
             }
             val accepted = core.request<Boolean>(base + "outbox", fields("lease" to lease, "id" to id, "action" to operation.command))
             if (!accepted) fail("电脑未确认队列操作。")
             writeGeneration++
+            if (writer.lease != lease) {
+                if (edit != null) checkEdit = true
+                return false
+            }
+            writerState = writer.copy(outboxVersion = null)
             val remaining = writer.outbox.filterNot { it.id == id }
             when (operation) {
                 QueueAction.edit, QueueAction.remove -> {
@@ -582,15 +637,21 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
             if (hasAttachments) { notice = "请先移除附件，目标只支持文字。"; return false }
             if (text.drop(5).trim().length > 4000) { notice = "目标最多 4000 个字符。"; return false }
         }
-        val settings = writer.settingsForNextPrompt(nextSettings, live?.options.orEmpty())
-        if (settings != null && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1")) {
+        val mode = if (queueOnly) ChatSendMode.queued else draftIntent?.mode ?: requested
+        val settings = draftIntent?.settings?.takeIf { it.isNotEmpty() }
+            ?: if (mode == ChatSendMode.queued) writer.settingsForNextPrompt(selections, live?.options.orEmpty()) else null
+        if (settings != null && core.hostInfo.isNotEmpty() && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1")) {
             notice = "当前电脑端不支持带新设置排队，请等本轮结束后发送，或更新 Orbit Core。"
             return false
         }
-        val mode = if (queueOnly) ChatSendMode.queued else requested
+        if (core.pendingRequestIDs[sessionID] != null) {
+            notice = "上一条消息还在确认，请稍后重试。"
+            return false
+        }
         val item = Pending(uuid(), text, mode.value.takeIf { core.chatDelivery || core.hostInfo.isEmpty() }, settings, images, files)
         val original = draft
         pending = item
+        draftIntent = null
         draft = ""
         images = emptyList()
         files = emptyList()
@@ -599,6 +660,7 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     }
     fun retry(id: String) {
         val item = pending ?: return
+        if (core.pendingRequestIDs[sessionID]?.let { it != id } == true) return
         if (!action && core.isPaired && writer.allowsSubmission(core.chatDelivery) && id == item.requestId) beginSending(item, null)
     }
     fun discardRejected(id: String) {
@@ -613,18 +675,55 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
     }
     private suspend fun deliver(item: Pending, original: String?) {
         var submitted = false
+        val unsaved = core.unsavedPrompts[sessionID]?.requestId == item.requestId
         try {
-            // Complete the durable write before contacting the host, off the UI thread.
-            try { item.save(storage, pendingFile) }
-            catch (_: Exception) { fail("无法在设备上保存待发送消息，请检查可用空间。") }
-            if (core.hostInfo.isEmpty()) core.refreshHost()
+            val imageIDs = try {
+                if (original != null || unsaved || !pendingFile.exists()) item.save(storage, pendingFile)
+                withContext(Dispatchers.Default) { item.images.map { it.digest } }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (!core.isPaired || core.pendingRequestIDs[sessionID] != item.requestId) return
+                if (!closed && draft.isEmpty() && !hasAttachments && !loadingAttachment) {
+                    restoreDraft(item, original)
+                    clearPending()
+                } else {
+                    // The user already typed the next draft or closed the chat.
+                    core.unsavedPrompts[sessionID] = item
+                    rejected = true
+                }
+                notice = saveFailure
+                return
+            }
+            if (!core.isPaired || core.pendingRequestIDs[sessionID] != item.requestId) return
+            core.unsavedPrompts.remove(sessionID)
+            if (core.hostInfo.isEmpty() || original == null) core.refreshHost(true)
+            if (original == null && core.hostInfo["writerStatus"] == "1") {
+                val status = core.request<Writer>(base + "writer")
+                if (!core.isPaired || core.pendingRequestIDs[sessionID] != item.requestId) return
+                writeGeneration++
+                setWriter(status)
+                if (status.hasAccepted(item.requestId)) {
+                    resolveOutgoing(item.requestId, status.receipts?.get(item.requestId))
+                    clearPending(true)
+                    requestHistory()
+                    return
+                }
+            }
+            if (item.settings != null && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1"))
+                fail("电脑不支持这条消息的设置，请更新 Orbit Core。")
             val lease = acquireWriter()
             if (writer.lease != lease || !core.isPaired) { requestHistory(); return }
+            if ((original != null || unsaved) && !item.settings.isNullOrEmpty()) {
+                val options = live?.takeIf { liveConfirmed }?.options
+                    ?: core.request<Live>(base + "live", fields("lease" to lease, "after" to 0)).options
+                PromptIntent(item).validate(options)
+                if (writer.lease != lease || !core.isPaired) { requestHistory(); return }
+            }
             val mode = item.mode.takeIf { core.chatDelivery }
             val show = mode != "queue" || (writer.state == "ready" && live?.running != true)
             if (show) {
                 if (live?.running != true) { awaitingStart = item.requestId; turn = TurnStatus() }
-                showOutgoing(item.requestId, item.text, item.images.map { it.digest }, item.files.map { it.name })
+                showOutgoing(item.requestId, item.text, imageIDs, item.files.map { it.name })
             }
             val blocks = item.images.map { fields("type" to "image", "mimeType" to it.mimeType, "data" to it.encoded) }
             val body = fields("lease" to lease, "text" to item.text, "requestId" to item.requestId, "mode" to mode,
@@ -632,7 +731,10 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
                 "files" to item.files.takeIf { it.isNotEmpty() }?.map { fields("name" to it.name, "data" to it.encoded) })
             submitted = true
             val ack = core.request<Receipt>(base + "prompts", body)
-            if (writer.lease != lease) { requestHistory(); return }
+            if (!core.isPaired || writer.lease != lease || core.pendingRequestIDs[sessionID] != item.requestId) {
+                requestHistory()
+                return
+            }
             ack.messageId?.let { resolveOutgoing(item.requestId, it) }
             if (!show && mode == "queue" && ack.id != null && writer.receipts?.get(ack.id) == null) {
                 if (item.images.isNotEmpty() || item.files.isNotEmpty()) {
@@ -645,18 +747,24 @@ class Chat(val core: Connection, val sessionID: String, created: Boolean = false
             clearPending(true)
             revision++
             writeGeneration++
-            writerState = writer.copy(state = "busy")
+            writerState = writer.copy(state = "busy", outboxVersion = null)
             core.activity.started(sessionID, cursor)
             requestHistory()
         } catch (e: Exception) {
             awaitingStart = null
-            val safeToEdit = if (submitted) (e as? OrbitFailure)?.status in listOf(400, 413, 429, 507) else original != null
+            if (!core.isPaired || core.pendingRequestIDs[sessionID] != item.requestId) return
+            if (e is OrbitFailure && e.code == "request_withdrawn") {
+                resolveOutgoing(item.requestId, null)
+                clearPending()
+                notice = "这条消息已撤回，未重复发送。"
+                requestHistory()
+                return
+            }
+            val safeToEdit = if (submitted) (e as? OrbitFailure)?.status in listOf(400, 413, 429, 507) else original != null || unsaved
             if (!closed && safeToEdit) {
                 resolveOutgoing(item.requestId, null)
                 if (draft.isEmpty() && !hasAttachments && !loadingAttachment) {
-                    draft = original ?: item.text
-                    images = item.images
-                    files = item.files
+                    restoreDraft(item, original)
                     clearPending()
                 } else rejected = true
             }

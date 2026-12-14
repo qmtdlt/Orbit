@@ -226,14 +226,36 @@ func TestPairOnceAndManageFromPhone(t *testing.T) {
 	if d, ok := s.p.device(other); !ok || d.WorkspaceKey != "" || s.p.space.computerName().Nickname != "Mac" {
 		t.Fatal("verified independent pairing did not rename in place")
 	}
+	// Rejection is terminal for this request, including retries from either side.
+	rejectedID := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	reject := map[string]any{"action": "reject", "id": rejectedID}
+	request := map[string]any{"id": rejectedID, "request": make([]byte, 60)}
+	post("/v1/workspace/invite", owner, map[string]any{"action": "open", "id": rejectedID}, 200)
+	post("/v1/workspace/invite", owner, reject, 409)
+	post("/workspace/invite", "", request, 200)
+	post("/v1/workspace/invite", other, reject, 403)
+	post("/workspace/invite", "", request, 200)
+	post("/v1/workspace/invite", owner, reject, 200)
+	post("/v1/workspace/invite", owner, reject, 200)
+	post("/v1/workspace/invite", owner, map[string]any{"action": "open", "id": rejectedID}, 410)
+	post("/v1/workspace/invite", owner, map[string]any{"action": "poll", "id": rejectedID}, 410)
+	post("/v1/workspace/invite", owner, map[string]any{"action": "reply", "id": rejectedID, "reply": make([]byte, 100)}, 409)
+	post("/workspace/invite", "", map[string]any{"id": rejectedID, "request": make([]byte, 61)}, 409)
+	var denied struct{ Error string }
+	if json.Unmarshal(post("/workspace/invite", "", request, 410), &denied) != nil || denied.Error != "管理端已拒绝加入申请，请重新获取邀请。" {
+		t.Fatal("requester did not receive the rejection")
+	}
+
 	id := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	open := map[string]any{"action": "open", "id": id}
 	post("/v1/workspace/invite", other, open, 403)
 	post("/v1/workspace/invite", owner, open, 200)
 	first := map[string]any{"id": id, "request": make([]byte, 60)}
 	post("/workspace/invite", "", first, 200)
+	post("/v1/workspace/invite", owner, reject, 410)
 	post("/workspace/invite", "", map[string]any{"id": id, "request": make([]byte, 61)}, 409)
 	post("/v1/workspace/invite", owner, map[string]any{"action": "reply", "id": id, "reply": make([]byte, 100)}, 200)
+	post("/v1/workspace/invite", owner, map[string]any{"action": "reject", "id": id}, 409)
 	var response struct{ Reply []byte }
 	if json.Unmarshal(post("/workspace/invite", "", first, 200), &response) != nil || len(response.Reply) != 100 {
 		t.Fatal("retry did not receive reply")
