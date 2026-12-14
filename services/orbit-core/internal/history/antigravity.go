@@ -20,6 +20,7 @@ import (
 // never needs to load the same session in a second adapter during a turn.
 type agyCursor struct {
 	rewriteEpoch uint64
+	window       uint64
 	count        int
 	lastID       string
 	lastTextLen  int
@@ -67,7 +68,7 @@ func (a *Agents) openSession(ctx context.Context, id, cwd string) (*agySession, 
 	if err != nil {
 		return nil, err
 	}
-	w := &agySession{client: c, id: id, transcript: transcript{media: a.agy.Media, positions: map[string]int{}}}
+	w := &agySession{client: c, id: id, transcript: transcript{media: a.agy.Media, positions: map[string]int{}, recent: true}}
 	w.live.Wake()
 	method := "session/new"
 	params := map[string]any{"cwd": cwd, "mcpServers": []string{}}
@@ -346,6 +347,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 		w.mu.Unlock()
 		return Batch{}, err
 	}
+	window := w.transcript.window
 	revision, epoch := w.transcript.revision, w.rewriteEpoch
 	reuse := w.batchKey != "" && revision == w.batchRevision
 	if reuse && cursor == w.batchKey {
@@ -370,7 +372,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 		w.batchRevision = revision
 	}
 	key := w.batchKey
-	current := agyCursor{rewriteEpoch: epoch, count: len(rows)}
+	current := agyCursor{rewriteEpoch: epoch, window: window, count: len(rows)}
 	if len(rows) > 0 {
 		last := rows[len(rows)-1]
 		current.lastID = last.ID
@@ -392,7 +394,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 		clear(w.cursors)
 	}
 	w.cursors[key] = current
-	if cursor != "" && known && prev.rewriteEpoch == epoch && len(rows) >= prev.count {
+	if cursor != "" && known && prev.rewriteEpoch == epoch && prev.window == window && len(rows) >= prev.count {
 		monotonic := true
 		var delta []Change
 		if prev.count > 0 {
@@ -420,7 +422,7 @@ func (w *agySession) batch(cursor string) (Batch, error) {
 			return Batch{Reset: false, Cursor: key, Changes: delta}, nil
 		}
 	}
-	return Batch{Reset: true, Cursor: key, Changes: rows}, nil
+	return Batch{Reset: true, Truncated: window != 0, Cursor: key, Changes: rows}, nil
 }
 func (w *agySession) Snapshot() (acp.Live, <-chan struct{}) {
 	return w.SnapshotSince(acp.LiveVersions{})
@@ -536,10 +538,11 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 	w.pendingID = ""
 	w.turnActivity = false
 	previousRole, previousSourceID, previousSequence := w.lastRole, w.lastSourceID, w.sequence
-	start := len(w.transcript.messages)
 	w.mu.Unlock()
 
 	var id string
+	var appended bool
+	var evicted *transcript
 	var result struct{ StopReason string }
 	err = w.call("session/prompt", map[string]any{"sessionId": w.id, "prompt": blocks}, &result, func() {
 		w.mu.Lock()
@@ -551,7 +554,14 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 		} else {
 			w.lastRole = ""
 			w.lastSourceID = ""
+			before := w.transcript
 			id = w.appendMessage("user", agyUpdate{Kind: "user_message", Content: raw})
+			if before.window != w.transcript.window {
+				// A provisional row can cross the history limit. Keep the
+				// old window until the adapter accepts or rejects this turn.
+				evicted = &before
+			}
+			appended = true
 		}
 		w.pendingID = id
 		w.lastActivity = time.Now()
@@ -570,12 +580,19 @@ func (w *agySession) PromptBlocks(blocks []media.Block, key string) (string, err
 			// No echo, activity, or reply: undo only this attempt's provisional user row.
 			// Otherwise keep the evidence and reuse its ID on explicit retry.
 			t := &w.transcript
-			if !w.turnActivity && len(t.messages) == start+1 && t.messages[start].ID == id {
+			// Appending the row may also have evicted a prefix.
+			start := len(t.messages) - 1
+			if appended && !w.turnActivity && start >= 0 && t.messages[start].ID == id {
 				delete(t.positions, id)
 				delete(t.builders, start)
 				t.size -= len(t.messages[start].Text)
 				t.messages[start] = Change{}
 				t.messages = t.messages[:start]
+				if evicted != nil {
+					delete(evicted.positions, id)
+					evicted.revision = t.revision
+					*t = *evicted
+				}
 				t.revision++
 				w.lastRole, w.lastSourceID, w.sequence = previousRole, previousSourceID, previousSequence
 				w.rewriteEpoch++

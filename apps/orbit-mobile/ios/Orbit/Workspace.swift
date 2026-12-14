@@ -164,6 +164,7 @@ private struct SpaceResponse: Decodable {
     let pending: Bool?
     let envelope: SignedRoster?
     let ticket: String?
+    let renewedFrom: String?
     let bound: Bool?
     let computerName: WorkspaceName?
     let hostOrder: WorkspaceOrder?
@@ -244,6 +245,7 @@ private struct SpaceResponse: Decodable {
             store.remove(device, reason: "已退出工作空间")
             if device.isPaired { throw OrbitFailure(message: "无法移除本机配对，请重试。") }
         }
+        try store.forgetSuspended { _ in true }
         try Vault.delete(Self.vaultKey)
         identity = nil
         roster = nil
@@ -331,7 +333,8 @@ private struct SpaceResponse: Decodable {
         guard var state = identity else { return }
         if paused { state.disconnected.insert(id) } else { state.disconnected.remove(id) }
         try install(state)
-        if !paused { schedule(store) }
+        if paused { try store.forgetSuspended { $0.workspaceHost == id } }
+        else { schedule(store) }
     }
 
     func paused(_ id: String) -> Bool { identity?.disconnected.contains(id) == true }
@@ -548,6 +551,8 @@ private struct SpaceResponse: Decodable {
                     } catch let failure as OrbitFailure where failure.code == "workspace_denied" && !self.owner {
                         self.confirmed[host.id] = nil
                         self.status[host.id] = "禁止访问"
+                        do { try store.forgetSuspended { $0.workspaceHost == host.id } }
+                        catch { self.error = error.localizedDescription }
                         if let device = store.devices.first(where: { $0.record.workspaceHost == host.id }) {
                             store.remove(device, reason: "此电脑已禁止访问")
                         }
@@ -584,6 +589,11 @@ private struct SpaceResponse: Decodable {
             next.envelope = envelope
             try install(next)
             repeatSync = true
+            try store.forgetSuspended { record in
+                guard let id = record.workspaceHost, let host = r.hosts.first(where: { $0.id == id }),
+                      record.matches(host, identity: .init(root: r.root, member: localKey)) else { return true }
+                return !owner && r.clients.first { $0.key == localKey }?.effective(id) != .prompt
+            }
             for device in store.devices {
                 guard let id = device.record.workspaceHost else { continue }
                 guard let host = r.hosts.first(where: { $0.id == id && !$0.removed }),
@@ -679,7 +689,7 @@ private struct SpaceResponse: Decodable {
                     throw failure
                 }
             } else {
-                result = try await claim(host, state: state)
+                result = try await claim(host, state: state, previous: store.previousPairing(for: host))
             }
         }
         if result.pending == true {
@@ -700,7 +710,7 @@ private struct SpaceResponse: Decodable {
         }
         if let ticket = result.ticket, !current.removed, !paused(host.id), current.origin == host.origin,
            !store.devices.contains(where: { $0.record.originKey == current.record(ticket: "").originKey }) {
-            try store.add(current.record(ticket: ticket))
+            try store.add(current.record(ticket: ticket), renewedFrom: result.renewedFrom)
         }
         confirmed[host.id] = remote.revision
         try receiveName(result.computerName, for: current, sent: sentName, store: store)
@@ -714,24 +724,28 @@ private struct SpaceResponse: Decodable {
             (!owner && device != nil && device?.record.workspaceHost == nil ? "已同步 · 保留独立配对" : "已同步")
     }
 
-    private func claim(_ host: SpaceHost, state: SpaceIdentity) async throws -> SpaceResponse {
+    private func claim(_ host: SpaceHost, state: SpaceIdentity, previous: PairedHost?) async throws -> SpaceResponse {
         let router = HostRouter()
         defer { router.reset() }
-        let sessions = try await router.sessions(for: host.record(ticket: ""))
+        var route = host.record(ticket: "")
+        if let previous { route.inheritRoute(from: previous) }
+        let sessions = try await router.sessions(for: route)
         func post<T: Decodable>(_ fields: [String: Any]) async throws -> T {
             let (data, _) = try await OrbitHTTP.fetch("workspace/claim", fields, at: sessions.endpoint.url,
                                                      ticket: nil, session: sessions.transfers, timeout: 10,
                                                      pairedOrigin: host.origin)
             return try JSONDecoder().decode(T.self, from: data)
         }
-        struct Challenge: Decodable { let nonce: String; let host: String }
+        struct Challenge: Decodable { let nonce: String; let host: String; let renewal: String? }
         let challenge: Challenge = try await post(["key": localKey])
         guard challenge.host == host.id, let root = roster?.root else {
             throw OrbitFailure(message: "电脑身份已改变，请在管理端核对。")
         }
         let key = try Curve25519.Signing.PrivateKey(rawRepresentation: state.secret)
         let proof = try key.signature(for: Data("orbit-claim-v1:\(host.id):\(root):\(challenge.nonce)".utf8))
-        return try await post(["key": localKey, "nonce": challenge.nonce, "proof": proof.base64EncodedString(),
-                               "envelope": state.envelope.fields])
+        var fields: [String: Any] = ["key": localKey, "nonce": challenge.nonce, "proof": proof.base64EncodedString(),
+                                     "envelope": state.envelope.fields]
+        if challenge.renewal == "1" { fields["previousBinding"] = previous?.ticketBinding }
+        return try await post(fields)
     }
 }

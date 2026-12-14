@@ -77,7 +77,7 @@ func withReader[T any](ctx context.Context, r *Reader, slot *adapterSlot, query 
 		// An idle adapter may have exited. Retry only a broken protocol on
 		// a reused connection, never an application error or a cancelled read.
 		var protocol acp.ProtocolError
-		if !errors.As(err, &protocol) || ctx.Err() != nil {
+		if !errors.As(err, &protocol) || errors.Is(err, acp.ErrFrameTooLarge) || ctx.Err() != nil {
 			return result, err
 		}
 	}

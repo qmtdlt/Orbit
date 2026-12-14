@@ -2,6 +2,120 @@ import XCTest
 @testable import Orbit
 
 final class OfflineCacheTests: XCTestCase {
+    func testRenewalRequiresSameMemberHostAndServerBinding() throws {
+        let host = try JSONDecoder().decode(SpaceHost.self, from: Data(
+            #"{"id":"pc","origin":"https://orbit.example","policy":"automatic","removed":false}"#.utf8))
+        var previous = host.record(ticket: "old")
+        previous.policy = .lanOnly
+        previous.renewal = .init(root: "owner", member: "member")
+        XCTAssertFalse(previous.updateWriteScope("grant-A"))
+        XCTAssertTrue(previous.matches(host, identity: .init(root: "owner", member: "member")))
+        XCTAssertFalse(previous.matches(host, identity: .init(root: "other", member: "member")))
+        XCTAssertFalse(previous.matches(host, identity: .init(root: "owner", member: "other")))
+
+        var next = host.record(ticket: "new")
+        XCTAssertFalse(next.inheritData(from: previous, renewedFrom: nil))
+        XCTAssertFalse(next.inheritData(from: previous, renewedFrom: next.ticketBinding))
+        XCTAssertNotEqual(previous.promptKey, next.promptKey)
+        XCTAssertTrue(next.inheritData(from: previous, renewedFrom: previous.ticketBinding))
+        XCTAssertEqual(next.credentials.ticket, "new")
+        XCTAssertEqual(next.policy, .lanOnly)
+        XCTAssertEqual(previous.sshKey, next.sshKey)
+        XCTAssertEqual(previous.promptKey, next.promptKey)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        XCTAssertEqual(UnconfirmedFiles(previous.credentials, scope: previous.promptKey, root: root).file(for: "session"),
+                       UnconfirmedFiles(next.credentials, scope: next.promptKey, root: root).file(for: "session"))
+        XCTAssertFalse(next.updateWriteScope("grant-A"))
+        XCTAssertTrue(next.updateWriteScope("read"))
+        XCTAssertTrue(next.updateWriteScope("grant-B"))
+        XCTAssertNotEqual(previous.promptKey, next.promptKey)
+        XCTAssertEqual(previous.sshKey, next.sshKey)
+        var other = host.record(ticket: "different")
+        other.workspaceHost = "other"
+        XCTAssertFalse(other.inheritData(from: previous, renewedFrom: previous.ticketBinding))
+    }
+
+    func testRecoveredQueueReusesOnlyAvailableVersionAndKeepsHeldSteerVisible() throws {
+        let body = Data(#"{"reset":true,"truncated":true,"changes":[],"cursor":"tail","writer":{"state":"available","outboxVersion":"saved.a","outbox":[{"id":"q","text":"queued","mode":"steer","failed":true}],"receipts":{"earlier":"row"}}}"#.utf8)
+        let batch = try JSONDecoder().decode(Batch.self, from: body)
+        XCTAssertEqual(batch.truncated, true)
+        var available = Writer(state: "available", outboxVersion: "saved.a")
+        available.reuseOutbox(from: batch.writer)
+        XCTAssertEqual(available.waitingItems.first?.id, "q")
+        XCTAssertEqual(available.receipts?["earlier"], "row")
+        XCTAssertTrue(available.hasAccepted("earlier"))
+        XCTAssertTrue(available.hasAccepted("q"))
+        XCTAssertFalse(available.hasAccepted("fresh"))
+        for var fresh in [Writer(state: "available", outboxVersion: "saved.b"),
+                          Writer(state: "occupied", outboxVersion: "saved.a"),
+                          Writer(state: "busy", lease: "active", outboxVersion: "saved.a")] {
+            fresh.reuseOutbox(from: batch.writer)
+            XCTAssertNil(fresh.outbox)
+            XCTAssertNil(fresh.receipts)
+        }
+        XCTAssertNotNil(OrbitHTTP.readTimeout("v1/sessions/chat/writer", body: nil))
+        XCTAssertNil(OrbitHTTP.readTimeout("v1/sessions/chat/writer", body: [:]))
+    }
+
+    func testEditBackupKeepsOriginalChoicesWithoutChangingFollowingMessage() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appending(path: "pending.edit")
+        let original = ["model": "X", "mode": "read-only", "reasoning_effort": "high"]
+        let edit = PendingPrompt(requestId: "B", text: "message", mode: "queue", settings: original)
+        _ = try await edit.prepare(savingTo: target, forUpload: false)
+        let saved = await PendingPrompt.read(target)
+        var intent = PromptIntent(try XCTUnwrap(saved))
+        XCTAssertEqual(intent.mode, .queued)
+        XCTAssertEqual(intent.settings, original)
+        let options = [
+            Option(configId: "model", currentValue: "Y", options: [.init(value: "X", name: "X", description: nil)]),
+            Option(configId: "mode", currentValue: "agent", options: [.init(value: "read-only", name: "只读", description: nil)]),
+            Option(configId: "reasoning_effort", currentValue: "low", options: []),
+            Option(configId: "collaboration_mode", currentValue: "plan", options: [])
+        ]
+        XCTAssertNoThrow(try intent.validate(options: options))
+        intent.settings["mode"] = "no-longer-supported"
+        XCTAssertThrowsError(try intent.validate(options: options))
+        let message = QueuedMessage(id: "B", mode: "queue", text: "message", image: nil, settings: original)
+        let writer = Writer(state: "busy", outbox: [message])
+        XCTAssertEqual(writer.settingsForNextPrompt([:], options: options),
+                       ["model": "Y", "mode": "agent", "reasoning_effort": "low"])
+        XCTAssertEqual(writer.outbox?.first?.settings, original)
+    }
+
+    func testQueueSnapshotReuseRequiresSameLeaseAndVersion() {
+        let previous = Writer(state: "busy", lease: "a",
+                              outbox: [QueuedMessage(id: "id", mode: "queue", text: "hello", image: nil)],
+                              receipts: ["done": "message"], outboxVersion: "a.1")
+        var next = Writer(state: "busy", lease: "a", delivering: "id", outboxVersion: "a.1")
+        next.reuseOutbox(from: previous)
+        XCTAssertEqual(next.outbox?.first?.text, "hello")
+        XCTAssertEqual(next.receipts?["done"], "message")
+        XCTAssertEqual(next.delivering, "id")
+        for var fresh in [Writer(state: "ready", lease: "b", outboxVersion: "a.1"),
+                          Writer(state: "ready", lease: "a", outboxVersion: "a.2"),
+                          Writer(state: "ready", lease: "a")] {
+            fresh.reuseOutbox(from: previous)
+            XCTAssertNil(fresh.outbox)
+            XCTAssertNil(fresh.receipts)
+        }
+    }
+
+    func testPartialLibraryDoesNotEraseOfflineProviderOrReviveHiddenProject() {
+        let project = Project(id: "agy-p", name: "p", path: "/p", count: 1)
+        let session = Conversation(id: "agy-s", title: "s", updatedAt: "", projectId: project.id)
+        let old = LibraryIndex(projects: [project], sessions: [session])
+        var partial = LibraryIndex(projects: [], sessions: [], removedProjects: [project],
+                                   unavailableAgents: ["Antigravity"])
+        partial.retainUnavailable(from: old)
+        XCTAssertTrue(partial.projects.isEmpty)
+        XCTAssertEqual(partial.sessions, [session])
+        var refreshed = LibraryIndex(projects: [], sessions: [])
+        refreshed.retainUnavailable(from: partial)
+        XCTAssertTrue(refreshed.sessions.isEmpty)
+    }
+
     func testPromptPreparationPreservesLegacyImageAndAttachmentBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }

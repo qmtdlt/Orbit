@@ -18,6 +18,67 @@ import (
 	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
 
+func TestOutboxIOAllowsOtherSessionsToCommit(t *testing.T) {
+	a, b := &writeSession{}, &writeSession{}
+	s := &Server{writers: map[string]*writeSession{"a": a, "b": b}}
+	s.lockOutbox("a")
+	path := filepath.Join(t.TempDir(), "b.json")
+	err := s.withOutboxIO("a", func() error {
+		if !s.writeMu.TryLock() {
+			t.Fatal("disk I/O holds the global writer lock")
+		}
+		scoped := s.outboxIO["a"] != nil && s.outboxIO["b"] == nil
+		s.writeMu.Unlock()
+		if !scoped {
+			t.Fatal("reservation not scoped to the session")
+		}
+		s.lockOutbox("b")
+		defer s.writeMu.Unlock()
+		return s.saveOutbox("b", b, outbox{path: path, Items: []queuedMessage{{ID: "queued"}}})
+	})
+	defer s.writeMu.Unlock()
+	if err != nil || len(s.outboxIO) != 0 || len(b.box.Items) != 1 || b.boxRevision != 1 {
+		t.Fatalf("commit or gate cleanup failed: %v", err)
+	}
+}
+
+func TestOutboxVersionScopedToLeaseAndSuccessfulCommit(t *testing.T) {
+	d := Device{ID: "phone", CanPrompt: true}
+	v := &writeSession{owner: d.ID, lease: "one", client: &stubWriter{}}
+	v.box = outbox{path: filepath.Join(t.TempDir(), "box"), Items: []queuedMessage{{ID: "pending"}},
+		Receipts: []deliveryReceipt{{ID: "done", MessageID: "msg"}}}
+	s := &Server{writers: map[string]*writeSession{"chat": v}}
+	full := s.writerState("chat", d)
+	if full.OutboxVersion == "" || len(full.Outbox) != 1 || full.Receipts["done"] != "msg" {
+		t.Fatal("missing full snapshot")
+	}
+	v.delivering = "pending"
+	same := s.writerStateSince("chat", d, full.OutboxVersion)
+	if same.Outbox != nil || same.Receipts != nil || same.Delivering != "pending" {
+		t.Fatal("unchanged data repeated or live delivery status lost")
+	}
+	v.delivering = ""
+	s.lockOutbox("chat")
+	invalid := v.box
+	invalid.path = filepath.Dir(v.box.path) // a directory cannot be replaced by a file
+	err := s.saveOutbox("chat", v, invalid)
+	s.writeMu.Unlock()
+	if err == nil || s.writerState("chat", d).OutboxVersion != full.OutboxVersion {
+		t.Fatal("failed commit was published")
+	}
+	s.lockOutbox("chat")
+	status, _ := s.updateOutbox("chat", v, "pending", "remove")
+	s.writeMu.Unlock()
+	cleared := s.writerStateSince("chat", d, full.OutboxVersion)
+	if status != 200 || cleared.OutboxVersion == full.OutboxVersion || len(cleared.Outbox) != 0 || cleared.Receipts["done"] != "msg" {
+		t.Fatal("removal did not refresh the snapshot")
+	}
+	v.lease = "two"
+	if next := s.writerStateSince("chat", d, cleared.OutboxVersion); next.Receipts["done"] != "msg" || next.OutboxVersion == cleared.OutboxVersion {
+		t.Fatal("old lease suppressed a full snapshot")
+	}
+}
+
 func TestOutboxFile(t *testing.T) {
 	const origin = "https://orbit.example"
 	s, err := New(nil, filepath.Join(t.TempDir(), "devices.json"), origin, "localhost")
@@ -36,7 +97,10 @@ func TestOutboxFile(t *testing.T) {
 	other, _ := pair()
 	data := []byte{0, 1, 255}
 	files := []media.FileRef{{ID: media.ID([]byte("original")), Name: "one.txt"}, {ID: media.ID(data), Name: "two.bin"}}
-	if err := s.media.PutFile("chat", files[0], []byte("modified")); err != nil {
+	if err := s.media.PutFile("chat", files[0], []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := media.AtomicWrite(filepath.Join(string(s.media), digest("chat"), "files", files[0].ID, "attachment.txt"), []byte("modified")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.media.PutFile("chat", files[1], data); err != nil {

@@ -1,5 +1,5 @@
-import type { LocalSend, QueueItem } from './drafts'
-import type { Message } from './session'
+import type { LocalSend, QueueItem, Settings } from './drafts'
+import type { Message, SessionOption } from './session'
 
 // The request ID exists before upload. Core assigns the transcript ID later.
 export interface Outgoing {
@@ -20,6 +20,55 @@ export interface OutboxState {
   delivering?: string
   deliveringMessageId?: string
   outbox?: QueueItem[]
+}
+
+export const promptSettingOrder = ['model', 'reasoning_effort', 'fast-mode', 'mode']
+
+// Use the values visible on this exact send when a queued predecessor could
+// change them. Keep plain steering and ordinary queue entries eligible for
+// sendNow by avoiding redundant snapshots.
+export function promptSettings(
+  mode: string,
+  selected: Settings,
+  options: SessionOption[] | undefined,
+  earlierSettings: boolean,
+  fallback?: Settings,
+) {
+  const values = { ...fallback }
+  if (mode === 'queue' && (earlierSettings || Object.keys(selected).length)) {
+    for (const option of options ?? []) {
+      if (
+        promptSettingOrder.includes(option.configId) &&
+        option.currentValue &&
+        option.options?.some((choice) => choice.value === option.currentValue)
+      )
+        values[option.configId] = option.currentValue
+    }
+  }
+  return { ...values, ...selected }
+}
+
+export function resolveEdit(state: OutboxState, id: string, changed: boolean | undefined) {
+  if (!state.outbox?.some((m) => m.id === id) && !state.receipts?.[id]) return 'removed'
+  // No flag on legacy pending edits means there is no reliable baseline.
+  return changed === false ? 'discard-copy' : 'keep-edits'
+}
+
+export function emptyFirstSession(
+  state: OutboxState & { state: string; outboxVersion?: string },
+  outgoing: Outgoing[],
+  editingId: string | undefined,
+  history: Message[],
+) {
+  return (
+    state.state === 'available' &&
+    !!state.outboxVersion &&
+    !state.outbox?.length &&
+    !Object.keys(state.receipts || {}).length &&
+    !outgoing.length &&
+    !editingId &&
+    !history.length
+  )
 }
 
 function queueImages(item: QueueItem) {

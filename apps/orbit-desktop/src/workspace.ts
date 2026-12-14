@@ -28,6 +28,8 @@ export interface Device {
   }
   manual?: string
   revoked?: boolean
+  writeScope?: string
+  draftPrefix?: string
 }
 export interface Project {
   id: string
@@ -41,10 +43,15 @@ export interface Session {
   title: string
   updatedAt: string
 }
+interface FirstDraft extends Session {
+  localId: string
+  provider: Agent
+}
 interface Library {
   projects: Project[]
   sessions: Session[]
   unavailableAgents?: Agent[]
+  removedProjects?: Project[]
 }
 export interface Host extends Device, Library {
   info: Record<string, string>
@@ -52,6 +59,7 @@ export interface Host extends Device, Library {
   error: string
   loading: boolean
   revoked: boolean
+  firstDrafts: FirstDraft[]
 }
 export interface Place {
   host: Host
@@ -60,6 +68,8 @@ export interface Place {
 export interface Tab extends Place {
   key: string
   session: Session
+  draftPrefix?: string
+  firstId?: string
   // Keep the editor mounted when Core assigns the real session ID.
   creation?: { editorId: string; error: string; hasDraft?: boolean }
 }
@@ -89,6 +99,7 @@ export function makeHost(d: Device): Host {
     revoked: d.revoked || false,
     projects: [],
     sessions: [],
+    firstDrafts: [],
   }) as Host
 }
 const storage = 'orbit.devices.v1'
@@ -100,7 +111,7 @@ export function persist() {
     storage,
     JSON.stringify(
       hosts.value.map(
-        ({ id, name, origin, local, os, policy, user, port, shared, workspaceLabel, manual, revoked }) => ({
+        ({
           id,
           name,
           origin,
@@ -113,6 +124,23 @@ export function persist() {
           workspaceLabel,
           manual,
           revoked,
+          writeScope,
+          draftPrefix,
+        }) => ({
+          id,
+          name,
+          origin,
+          local,
+          os,
+          policy,
+          user,
+          port,
+          shared,
+          workspaceLabel,
+          manual,
+          revoked,
+          writeScope,
+          draftPrefix,
         }),
       ),
     ),
@@ -127,6 +155,7 @@ export class CoreError extends Error {
     super(message)
   }
 }
+export const beforeQuarantine = new Set<(h: Host) => void>()
 export async function api<T>(h: Host, path: string, body?: unknown): Promise<T> {
   if (h.revoked) throw new CoreError(401, '授权已失效，请重新配对')
   const policy = h.policy
@@ -136,9 +165,11 @@ export async function api<T>(h: Host, path: string, body?: unknown): Promise<T> 
     path,
     body: body ?? null,
   })
-  if (res.status === 401) {
+  if (res.status === 401 && !h.revoked) {
+    if (h.shared) for (const flush of beforeQuarantine) flush(h)
     h.revoked = true
     h.sessions = []
+    h.firstDrafts = []
     h.projects = []
     h.unavailableAgents = undefined
     h.info = {}
@@ -147,7 +178,9 @@ export async function api<T>(h: Host, path: string, body?: unknown): Promise<T> 
     persist()
     closeShell(h.id)
     for (const key of Object.keys(indicators)) if (key.startsWith(h.id + '/')) delete indicators[key]
-    void purge(h.id).catch(notify)
+    // A member can normally renew its ticket. Keep the encrypted records
+    // isolated until claim proves continuity or removeHost discards them.
+    if (!h.shared) void purge(h.id).catch(notify)
   }
   if (h.revoked) throw new CoreError(401, h.error)
   if (policy !== h.policy && body === undefined) throw Error('通讯方式已改变，请重新同步')
@@ -165,7 +198,26 @@ export function readHost(h: Host) {
   const key = h.id + '/' + h.policy
   let request = fetching.get(key)
   if (!request) {
-    request = api<Record<string, string>>(h, 'host').finally(() => fetching.delete(key))
+    request = api<Record<string, string>>(h, 'host')
+      .then((info) => {
+        const scope = info.writeScope
+        if (scope && scope !== h.writeScope) {
+          if (h.writeScope || scope === 'read') {
+            // A change in write authority starts a fresh draft namespace. A
+            // later grant on the same ticket cannot expose earlier messages.
+            h.draftPrefix = crypto.randomUUID() + '/'
+            h.firstDrafts = []
+            for (const tab of [...tabs.value]) if (tab.host === h) closeChat(tab.key)
+            for (const name of ['Codex', 'Antigravity'])
+              localStorage.removeItem('orbit.engine.' + h.id + '.' + name)
+            for (const id of Object.keys(indicators)) if (id.startsWith(h.id + '/')) delete indicators[id]
+          }
+          h.writeScope = scope
+          persist()
+        }
+        return info
+      })
+      .finally(() => fetching.delete(key))
     fetching.set(key, request)
   }
   return request
@@ -188,8 +240,23 @@ export async function refresh(h: Host) {
       retry = true
       return
     }
-    h.projects = data.projects || []
-    h.sessions = data.sessions || []
+    // A slow provider may still be refreshing. Keep only its missing rows,
+    // never rows removed by a successful listing or explicitly hidden.
+    const unavailable = new Set(data.unavailableAgents)
+    const nextProjects = data.projects || []
+    const nextSessions = data.sessions || []
+    if (unavailable.size) {
+      const seenProjects = new Set([...nextProjects, ...(data.removedProjects ?? [])].map((p) => p.id))
+      const seenSessions = new Set(nextSessions.map((s) => s.id))
+      for (const project of projects)
+        if (unavailable.has(agent(project)) && !seenProjects.has(project.id)) nextProjects.push(project)
+      for (const session of sessions) {
+        const provider = session.id.startsWith('agy-') ? 'Antigravity' : 'Codex'
+        if (unavailable.has(provider) && !seenSessions.has(session.id)) nextSessions.push(session)
+      }
+    }
+    h.projects = nextProjects
+    h.sessions = nextSessions
     h.unavailableAgents = data.unavailableAgents
     cacheLibrary(h)
     for (const t of tabs.value.filter((t) => t.host === h)) {
@@ -208,7 +275,52 @@ const allPlaces = computed<Place[]>(() =>
   hosts.value.flatMap((host) => host.projects.map((project) => ({ host, project }))),
 )
 export function tabFor({ host, project }: Place, session: Session): Tab {
-  return { host, project, session, key: host.id + '/' + session.id }
+  const firstId = host.firstDrafts.find(
+    (d) => d.id === session.id && d.projectId === project.id && d.provider === agent(project),
+  )?.localId
+  return { host, project, session, firstId, draftPrefix: host.draftPrefix, key: host.id + '/' + session.id }
+}
+const firstIndex = (host: Host) => 'first-drafts/' + (host.draftPrefix || 'original')
+export async function restoreFirstDrafts(host: Host) {
+  const index = firstIndex(host)
+  const rows = await load<FirstDraft[]>(host.id, index)
+  if (!host.revoked && index === firstIndex(host) && rows) host.firstDrafts = rows
+}
+// Reserve a row independently from the server's catalog. No attachment bytes
+// are duplicated, and subsequent keystrokes do not rewrite the directory.
+export function indexFirstDraft(t: Tab, text: string) {
+  const { host, session, project, firstId } = t
+  if (
+    !firstId ||
+    host.revoked ||
+    t.draftPrefix !== host.draftPrefix ||
+    host.firstDrafts.some((d) => d.id === session.id)
+  )
+    return
+  const row: FirstDraft = {
+    id: session.id,
+    projectId: project.id,
+    localId: firstId,
+    provider: agent(project),
+    title: '草稿 · ' + (text.trim().slice(0, 44) || '新会话'),
+    updatedAt: new Date().toISOString(),
+  }
+  host.firstDrafts.push(row)
+  return save(host.id, firstIndex(host), host.firstDrafts).catch((error) => {
+    host.firstDrafts = host.firstDrafts.filter((r) => r.id !== row.id)
+    throw error
+  })
+}
+export function unindexFirstDraft(t: Tab) {
+  const { host, session } = t
+  if (
+    host.revoked ||
+    t.draftPrefix !== host.draftPrefix ||
+    !host.firstDrafts.some((d) => d.id === session.id)
+  )
+    return
+  host.firstDrafts = host.firstDrafts.filter((d) => d.id !== session.id)
+  return save(host.id, firstIndex(host), host.firstDrafts)
 }
 export const tabs = ref<Tab[]>([])
 export const conversations = computed(() => {
@@ -220,12 +332,19 @@ export const conversations = computed(() => {
       const project = lookup.get(session.projectId)
       if (project) rows.push(tabFor({ host, project }, session))
     }
+    const listed = new Set(host.sessions.map((s) => s.id))
+    for (const row of host.firstDrafts) {
+      const project = lookup.get(row.projectId)
+      if (!listed.has(row.id) && project && agent(project) === row.provider)
+        rows.push(tabFor({ host, project }, { ...row }))
+    }
   }
   return rows.sort((a, b) => (Date.parse(b.session.updatedAt) || 0) - (Date.parse(a.session.updatedAt) || 0))
 })
 export const selection = ref('')
 export const active = computed(() => tabs.value.find((t) => t.key === selection.value))
 export function openChat(t: Tab) {
+  if (t.host.revoked || t.host.draftPrefix !== t.draftPrefix) return
   if (!tabs.value.some((item) => item.key === t.key)) tabs.value.push(t)
   // Reopening the active chat after browsing another project won't trigger the active watcher.
   if (selection.value === t.key) visit(t)
@@ -255,8 +374,10 @@ export function releaseClosedChat(host: Host, id: string, pendingLease?: () => P
     if (host.revoked) return
     if (!lease) {
       // Creation returns only the session ID. Read our lease without requesting a new one.
-      const batch = await api<{ writer: { lease?: string } }>(host, path + 'updates', { cursor: '' })
-      lease = batch.writer.lease
+      lease =
+        host.info.writerStatus === '1'
+          ? (await api<{ lease?: string }>(host, path + 'writer')).lease
+          : (await api<{ writer: { lease?: string } }>(host, path + 'updates', { cursor: '' })).writer.lease
     }
     if (lease) {
       const whenIdle = host.info.releaseWhenIdle === '1' ? true : undefined
@@ -279,12 +400,15 @@ export function newChat({ host, project }: Place) {
     if (pending.creation?.error) void createSession(pending)
     return
   }
+  const editorId = crypto.randomUUID()
   const tab = reactive<Tab>({
     host,
     project,
+    draftPrefix: host.draftPrefix,
     key,
     session: { id: '', projectId: project.id, title: '新会话', updatedAt: new Date().toISOString() },
-    creation: { editorId: crypto.randomUUID(), error: '' },
+    firstId: editorId,
+    creation: { editorId, error: '' },
   })
   openChat(tab)
   void createSession(tab)
@@ -406,6 +530,7 @@ export async function restoreLibrary() {
     hosts.value
       .filter((h) => !h.revoked)
       .map(async (h) => {
+        await restoreFirstDrafts(h).catch(notify)
         const library = await load<Library & { agent: string }>(h.id, 'index').catch(notify)
         if (library && !h.route && !h.revoked) {
           h.projects = library.projects
@@ -432,7 +557,7 @@ export const indicators = reactive<Record<string, 'busy' | 'unread' | 'pending'>
   JSON.parse(localStorage.orbitIndicators || '{}'),
 )
 export const supportsArchive = (t: Tab) =>
-  !!t.session.id && agent(t.project) === 'Codex' && t.host.info.archiveCodexSession === '1'
+  !!t.session.id && !t.firstId && agent(t.project) === 'Codex' && t.host.info.archiveCodexSession === '1'
 export function archiveBlockReason(t: Tab) {
   if (indicators[t.key] === 'busy') return '对话正在进行，请在完成后归档。'
   if (indicators[t.key] === 'pending') return '请先打开对话，确认待发送消息的状态。'

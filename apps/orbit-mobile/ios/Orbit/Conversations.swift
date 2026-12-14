@@ -9,7 +9,9 @@ import SwiftUI
     private let key: String
     private var states: [String: Status]
     @ObservationIgnored private var cursors: [String: String] = [:]
+    @ObservationIgnored private var outboxes: [String: (version: String, failed: Bool)] = [:]
     @ObservationIgnored private var sawAssistant = Set<String>()
+    @ObservationIgnored private var historyLimited = Set<String>()
     var viewing: String? {
         didSet {
             if let viewing, states[viewing] == .unread { set(nil, for: viewing) }
@@ -17,7 +19,7 @@ import SwiftUI
     }
 
     init(_ host: PairedHost) {
-        let scope = host.originKey + "/" + host.credentials.ticket
+        let scope = host.originKey + "/" + host.dataKey
         key = "orbit.activity." + SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
         states = UserDefaults.standard.data(forKey: key).flatMap {
             try? JSONDecoder().decode([String: Status].self, from: $0)
@@ -27,7 +29,9 @@ import SwiftUI
     func discard() {
         states.removeAll()
         cursors.removeAll()
+        outboxes.removeAll()
         sawAssistant.removeAll()
+        historyLimited.removeAll()
         UserDefaults.standard.removeObject(forKey: key)
     }
 
@@ -38,7 +42,9 @@ import SwiftUI
         states[id] = status
         if status != .running {
             cursors[id] = nil
+            outboxes[id] = nil
             sawAssistant.remove(id)
+            historyLimited.remove(id)
         }
         UserDefaults.standard.set(try? JSONEncoder().encode(states), forKey: key)
     }
@@ -65,12 +71,35 @@ import SwiftUI
             let writer: Writer
         }
         let base = "v1/sessions/\(id)/"
-        let update: Update = try await core.request(base + "updates", ["cursor": cursors[id] ?? ""])
+        let previous = outboxes[id]
+        var fields = ["cursor": cursors[id] ?? ""]
+        fields["outboxVersion"] = previous?.version
+        let update: Update
+        do {
+            if historyLimited.contains(id) {
+                let status: Writer = try await core.request(base + "writer")
+                update = Update(changes: [], cursor: cursors[id] ?? "", writer: status)
+            } else {
+                update = try await core.request(base + "updates", fields)
+            }
+        } catch let failure as OrbitFailure where failure.code == "history_limit" && !historyLimited.contains(id) {
+            historyLimited.insert(id)
+            outboxes[id] = nil
+            let status: Writer = try await core.request(base + "writer")
+            update = Update(changes: [], cursor: cursors[id] ?? "", writer: status)
+        } catch {
+            outboxes[id] = nil
+            throw error
+        }
         try Task.checkCancellation()
         guard core.isPaired, viewing != id, states[id] == .running else { return }
         let writer = update.writer
+        // Closed conversations only need to know whether the queue is blocked.
+        var failed = writer.outbox?.first?.failed == true
+        if let previous, writer.outboxVersion == previous.version { failed = previous.failed }
+        outboxes[id] = writer.outboxVersion.map { (version: $0, failed: failed) }
         if update.changes.last?.role == "assistant" { sawAssistant.insert(id) }
-        if writer.state == "busy", writer.outbox?.first?.failed != true {
+        if writer.state == "busy", !failed {
             cursors[id] = update.cursor
             return
         }
@@ -82,9 +111,9 @@ import SwiftUI
             try Task.checkCancellation()
             guard core.isPaired, viewing != id, !live.running else { return }
             completed = live.phase == "idle" && live.outcome != "failed" && live.outcome != "stopped"
-                && writer.outbox?.first?.failed != true && (live.outcome == "completed" || live.messageId != nil || completed)
+                && !failed && (live.outcome == "completed" || live.messageId != nil || completed)
         }
-        ended(id, completed: completed)
+        ended(id, completed: completed && !failed)
     }
 }
 
@@ -113,6 +142,25 @@ struct LibraryIndex: Codable {
     var sessions: [Conversation]
     var agents: [String]?
     var removedProjects: [Project]?
+    var unavailableAgents: [String]?
+
+    // Only successful providers can authoritatively remove rows. Respect the
+    // host's explicit visibility changes even on a partial response.
+    mutating func retainUnavailable(from old: LibraryIndex) {
+        guard let unavailableAgents, !unavailableAgents.isEmpty else { return }
+        let providers = Set(unavailableAgents)
+        let projectIDs = Set((projects + (removedProjects ?? [])).map(\.id))
+        let sessionIDs = Set(sessions.map(\.id))
+        func keep(_ p: Project) -> Bool {
+            providers.contains(p.agent.rawValue) && !projectIDs.contains(p.id)
+        }
+        projects += old.projects.filter(keep)
+        let hidden = (old.removedProjects ?? []).filter(keep)
+        if !hidden.isEmpty { removedProjects = (removedProjects ?? []) + hidden }
+        sessions += old.sessions.filter {
+            providers.contains($0.id.hasPrefix("agy-") ? "Antigravity" : "Codex") && !sessionIDs.contains($0.id)
+        }
+    }
 }
 
 struct HostLibrary {
@@ -149,7 +197,8 @@ extension Connection {
     func library(force: Bool = false, info: [String: String]? = nil) async throws -> HostLibrary {
         await restoreLibrary()
         if let libraryRequest { return try await libraryRequest.value }
-        if !force, let cachedLibrary, let libraryUpdated, Date().timeIntervalSince(libraryUpdated) < 30 {
+        if !force, let cachedLibrary, let libraryUpdated,
+           Date().timeIntervalSince(libraryUpdated) < (cachedLibrary.index.unavailableAgents?.isEmpty == false ? 5 : 30) {
             return cachedLibrary
         }
         let generation = refreshGeneration
@@ -178,6 +227,7 @@ extension Connection {
         try Task.checkCancellation()
         guard isPaired else { throw CancellationError() }
         if revision != libraryRevision, let cachedLibrary { return cachedLibrary }
+        if let previous = cachedLibrary?.index { index.retainUnavailable(from: previous) }
         index.agents = agents?.map(\.rawValue)
         let result = HostLibrary(index, core: self)
         cachedLibrary = result

@@ -6,7 +6,7 @@ import NIOSSH
 
 extension PairedHost {
     var sshKey: String {
-        let scope = Data((originKey + "/" + credentials.ticket).utf8)
+        let scope = Data((originKey + "/" + dataKey).utf8)
         return "ssh/" + Data(SHA256.hash(data: scope)).base64EncodedString()
     }
 }

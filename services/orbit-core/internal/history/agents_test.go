@@ -105,7 +105,11 @@ func TestCatalogAdapter(t *testing.T) {
 		var req struct {
 			ID     int
 			Method string
-			Params struct{ ProtocolVersion int }
+			Params struct {
+				ProtocolVersion int
+				SessionID       string
+				ReplayFrom      struct{ CursorID string }
+			}
 		}
 		if err := in.Decode(&req); err != nil {
 			return
@@ -135,6 +139,21 @@ func TestCatalogAdapter(t *testing.T) {
 			result = map[string]any{"sessions": rows}
 		case "_session/read":
 			result = map[string]any{"cursorId": "next"}
+			if req.Params.ReplayFrom.CursorID != "" {
+				switch req.Params.SessionID {
+				case "missing-cursor":
+					result = map[string]any{}
+				case "frozen-cursor":
+					result["cursorId"] = req.Params.ReplayFrom.CursorID
+					_ = out.Encode(map[string]any{
+						"jsonrpc": "2.0", "method": "session/update",
+						"params": map[string]any{"sessionId": req.Params.SessionID, "update": map[string]any{
+							"sessionUpdate": "agent_message_chunk", "messageId": "m",
+							"content": map[string]string{"type": "text", "text": "must not append twice"},
+						}},
+					})
+				}
+			}
 		default:
 			t.Fatalf("unexpected method %q", req.Method)
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,14 +37,25 @@ type queuedMessage struct {
 	Attempting     bool              `json:"attempting,omitempty"`
 }
 type deliveryReceipt struct{ ID, Hash, MessageID string }
+type savedReceipt struct {
+	Hash, MessageID string
+	Until           time.Time
+}
 type outbox struct {
-	Items    []queuedMessage
-	Receipts []deliveryReceipt
-	path     string
+	Restore   map[string]string `json:",omitempty"`
+	Items     []queuedMessage
+	Receipts  []deliveryReceipt
+	Older     map[string]savedReceipt `json:",omitempty"`
+	Withdrawn map[string]time.Time    `json:",omitempty"`
+	path      string
+}
+
+func (s *Server) outboxPath(id string, d Device) string {
+	return filepath.Join(s.outboxDir, digest(d.ID+"/"+d.Grant+"/"+id)+".json")
 }
 
 func (s *Server) loadOutbox(id string, d Device) (outbox, error) {
-	box := outbox{path: filepath.Join(s.outboxDir, digest(d.ID+"/"+d.Grant+"/"+id)+".json")}
+	box := outbox{path: s.outboxPath(id, d)}
 	data, err := os.ReadFile(box.path)
 	if os.IsNotExist(err) {
 		return box, nil
@@ -72,28 +84,48 @@ func (b outbox) save() error {
 // across writer retirement and takeover. Never wait for disk with writeMu held.
 func (s *Server) lockOutbox(id string) {
 	s.writeMu.Lock()
-	for s.saving[id] != nil {
-		done := s.saving[id]
+	for s.outboxIO[id] != nil {
+		done := s.outboxIO[id]
 		s.writeMu.Unlock()
 		<-done
 		s.writeMu.Lock()
 	}
 }
 
-// Called under lockOutbox, returns with writeMu reacquired. Only publish the
-// new immutable snapshot once the atomic write has succeeded. Revocation can
-// retire the writer during I/O, but a new grant has its own queue file.
-func (s *Server) saveOutbox(id string, v *writeSession, next outbox) error {
-	if s.saving == nil {
-		s.saving = make(map[string]chan struct{})
+// Call after lockOutbox. Let unrelated sessions proceed while the current
+// session's next writer or reader waits. Recheck ownership after the I/O.
+func (s *Server) withOutboxIO(id string, fn func() error) error {
+	if s.outboxIO == nil {
+		s.outboxIO = make(map[string]chan struct{})
 	}
 	done := make(chan struct{})
-	s.saving[id] = done
+	s.outboxIO[id] = done
 	s.writeMu.Unlock()
-	err := next.save()
-	s.writeMu.Lock()
-	delete(s.saving, id)
-	close(done)
+	defer func() {
+		s.writeMu.Lock()
+		delete(s.outboxIO, id)
+		close(done)
+	}()
+	return fn()
+}
+
+func (s *Server) readOutboxLocked(id string, d Device) (box outbox, err error) {
+	err = s.withOutboxIO(id, func() error {
+		var readErr error
+		box, readErr = s.loadOutbox(id, d)
+		return readErr
+	})
+	return
+}
+
+// Publish the new snapshot only once the atomic write has succeeded. A
+// revoked writer may have retired during I/O. New grants use other files.
+func (s *Server) saveOutbox(id string, v *writeSession, next outbox) error {
+	delete(s.diskVersions, next.path)
+	err := s.withOutboxIO(id, func() error {
+		next.limitReceipts(id, time.Now())
+		return next.save()
+	})
 	if s.writers[id] != v {
 		return errWriterRetired
 	}
@@ -102,6 +134,30 @@ func (s *Server) saveOutbox(id string, v *writeSession, next outbox) error {
 		v.boxRevision++
 	}
 	return err
+}
+
+// Only recent receipts travel with writer snapshots. Antigravity has no
+// upstream idempotency keys, so keep displaced receipts locally for at
+// least one ticket lifetime. Copy and prune outside the global writer lock.
+func (b *outbox) limitReceipts(id string, now time.Time) {
+	const visible = 128
+	n := len(b.Receipts) - visible
+	if n <= 0 {
+		return
+	}
+	if strings.HasPrefix(id, "agy-") {
+		older := make(map[string]savedReceipt, len(b.Older)+n)
+		for key, saved := range b.Older {
+			if now.Before(saved.Until) {
+				older[key] = saved
+			}
+		}
+		for _, r := range b.Receipts[:n] {
+			older[r.ID] = savedReceipt{r.Hash, r.MessageID, now.Add(lifetime)}
+		}
+		b.Older = older
+	}
+	b.Receipts = b.Receipts[n:]
 }
 
 var errWriterRetired = errors.New("writer retired during queue save")
@@ -264,6 +320,15 @@ func (s *Server) enqueue(w http.ResponseWriter, r *http.Request, b submission) {
 
 // A duplicate gets the original response. Encode it outside writeMu.
 func (v *writeSession) enqueueResult(id, hash string) (int, any) {
+	if time.Now().Before(v.box.Withdrawn[id]) {
+		return 409, withdrawnReply()
+	}
+	if saved, ok := v.box.Older[id]; ok && time.Now().Before(saved.Until) {
+		if saved.Hash != hash {
+			return 409, map[string]string{"error": "同一发送编号不能更改内容"}
+		}
+		return 200, map[string]string{"messageId": saved.MessageID}
+	}
 	for _, done := range v.box.Receipts {
 		if done.ID == id {
 			if done.Hash != hash {
@@ -284,6 +349,10 @@ func (v *writeSession) enqueueResult(id, hash string) (int, any) {
 		return 429, map[string]string{"error": "待发送消息已满，请稍后再发"}
 	}
 	return 0, nil
+}
+
+func withdrawnReply() map[string]string {
+	return map[string]string{"code": "request_withdrawn", "error": "这条消息已撤回。重新发送请使用新的编号。"}
 }
 
 func (s *Server) outboxFile(w http.ResponseWriter, r *http.Request) {
@@ -368,13 +437,37 @@ func (s *Server) updateOutbox(id string, v *writeSession, request, action string
 		}
 		next := v.box
 		next.Items = append([]queuedMessage(nil), next.Items...)
+		held := v.held
 		switch action {
 		case "remove":
 			next.Items = append(next.Items[:i], next.Items[i+1:]...)
+			// Persist the tombstone and the removal in the same atomic write,
+			// including when an edit takes a message back into the composer.
+			now := time.Now()
+			next.Withdrawn = make(map[string]time.Time, len(v.box.Withdrawn)+1)
+			for key, until := range v.box.Withdrawn {
+				if now.Before(until) {
+					next.Withdrawn[key] = until
+				}
+			}
+			next.Withdrawn[request] = now.Add(lifetime)
+			if i < held {
+				held--
+				if held > 0 {
+					next.Items[0].Failed = true
+				}
+			}
 		case "retry":
+			if held > 0 && i != 0 {
+				return 409, "请先确认恢复的第一条消息"
+			}
+			held = 0
 			next.Items[i].Failed = false
 			next.Items[i].SettingsFailed = false
 		case "sendNow":
+			if held > 0 {
+				return 409, "请先确认恢复的第一条消息"
+			}
 			if strings.HasPrefix(id, "agy-") {
 				return 400, "Antigravity 会在当前回复结束后发送"
 			}
@@ -399,9 +492,13 @@ func (s *Server) updateOutbox(id string, v *writeSession, request, action string
 		} else if err != nil {
 			return 507, "无法更新待发送消息"
 		}
+		v.held = held
 		if action == "retry" || action == "sendNow" {
 			v.wakeDispatch()
 		}
+		return 200, ""
+	}
+	if action == "remove" && time.Now().Before(v.box.Withdrawn[request]) {
 		return 200, ""
 	}
 	if action == "sendNow" {
@@ -427,7 +524,7 @@ func (s *Server) dispatch(id string, v *writeSession) {
 		s.writeMu.Unlock()
 		return
 	}
-	if len(v.box.Items) == 0 {
+	if len(v.box.Items) == 0 || v.held > 0 {
 		s.writeMu.Unlock()
 		return
 	}
@@ -437,7 +534,7 @@ func (s *Server) dispatch(id string, v *writeSession) {
 		if m.Failed {
 			break
 		}
-		if !busy || ((m.Mode == "steer" || m.SendNow) && !m.waitsForIdle()) {
+		if !busy || (len(v.box.Restore) == 0 && (m.Mode == "steer" || m.SendNow) && !m.waitsForIdle()) {
 			index = i
 			break
 		}
@@ -464,7 +561,6 @@ func (s *Server) dispatch(id string, v *writeSession) {
 			s.writeMu.Unlock()
 			return
 		}
-		s.recordAttempt(id, promptTitle(v.box.Items[index]))
 	}
 	m := v.box.Items[index]
 	v.operating = true
@@ -532,50 +628,149 @@ func (v *writeSession) applyPromptSettings(settings map[string]string) error {
 	return nil
 }
 
+// Capture only options that queued prompts can change. Switching models can
+// also change reasoning effort or approval choices that were not requested.
+func (v *writeSession) promptSettings() map[string]string {
+	client, ok := v.client.(liveWriter)
+	if !ok {
+		return nil
+	}
+	snapshot, _ := client.Snapshot()
+	values := make(map[string]string)
+	for _, opt := range snapshot.Options {
+		if slices.Contains(promptSettingOrder, opt.ID) && opt.Current != "" {
+			values[opt.ID] = opt.Current
+		}
+	}
+	return values
+}
+
+func (v *writeSession) restorePromptSettings(before map[string]string) error {
+	if maps.Equal(before, v.promptSettings()) {
+		return nil
+	}
+	if err := v.applyPromptSettings(before); err != nil {
+		return err
+	}
+	if !maps.Equal(before, v.promptSettings()) {
+		return errors.New("session settings rollback not confirmed")
+	}
+	return nil
+}
+
+// Save a recovery checkpoint before the first mutation. A disconnected
+// adapter or Core restart cannot let a later item inherit partial settings.
+func (s *Server) prepareSettings(id string, v *writeSession, settings map[string]string) (map[string]string, error) {
+	s.writeMu.Lock()
+	restore := v.box.Restore
+	active := s.writers[id] == v
+	s.writeMu.Unlock()
+	if !active {
+		return nil, errWriterRetired
+	}
+	if len(restore) != 0 {
+		if err := v.restorePromptSettings(restore); err != nil {
+			return nil, err
+		}
+	}
+	if len(settings) == 0 {
+		return nil, nil
+	}
+	before := v.promptSettings()
+	if len(before) == 0 {
+		return nil, errors.New("missing original session settings")
+	}
+	for key, value := range settings {
+		if before[key] == value {
+			continue
+		}
+		s.lockOutbox(id)
+		if s.writers[id] != v {
+			s.writeMu.Unlock()
+			return nil, errWriterRetired
+		}
+		next := v.box
+		next.Restore = before
+		err := s.saveOutbox(id, v, next)
+		s.writeMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return before, v.applyPromptSettings(settings)
+	}
+	return nil, v.applyPromptSettings(settings)
+}
+
+// Assemble all inputs before touching shared session configuration.
+func (s *Server) promptBlocks(id, key string, m queuedMessage) ([]media.Block, error) {
+	ids := m.imageIDs()
+	if len(ids) == 0 && len(m.Files) == 0 {
+		return nil, nil
+	}
+	blocks := make([]media.Block, 0, 1+len(ids)+len(m.Files))
+	if strings.TrimSpace(m.Text) != "" {
+		blocks = append(blocks, media.Block{Type: "text", Text: m.Text})
+	}
+	for _, imageID := range ids {
+		data, err := s.media.Read(id, imageID)
+		if err != nil || media.ID(data) != imageID {
+			return nil, errors.New("queued image unavailable or changed")
+		}
+		blocks = append(blocks, media.Block{Type: "image", MIME: http.DetectContentType(data), Data: base64.StdEncoding.EncodeToString(data)})
+	}
+	for _, ref := range m.Files {
+		file, err := s.media.FileBlock(id, ref, key)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, file)
+	}
+	return blocks, nil
+}
+
 func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
-	// The v2 prompt joins running work. Only the queue scheduler waits for idle.
 	key := v.owner + "-" + m.ID
 	var receipt string
-	var err error
-	ids := m.imageIDs()
-	if len(m.Settings) != 0 {
-		err = v.applyPromptSettings(m.Settings)
+	var undo map[string]string
+	blocks, err := s.promptBlocks(id, key, m)
+	rich, supported := v.client.(interface {
+		PromptBlocks([]media.Block, string) (string, error)
+	})
+	if err == nil && len(blocks) != 0 && !supported {
+		err = errors.New("attachment input unavailable")
 	}
-	settingsFailed := err != nil
-	if err == nil && len(ids) == 0 && len(m.Files) == 0 {
-		receipt, err = v.client.Prompt(m.Text, key)
-	} else if err == nil {
-		blocks := make([]media.Block, 0, 1+len(ids)+len(m.Files))
-		if strings.TrimSpace(m.Text) != "" {
-			blocks = append(blocks, media.Block{Type: "text", Text: m.Text})
+	settingsFailed := false
+	if err == nil {
+		undo, err = s.prepareSettings(id, v, m.Settings)
+		settingsFailed = err != nil
+	}
+	if err == nil {
+		s.writeMu.Lock()
+		if s.writers[id] != v || (!v.until.IsZero() && time.Now().After(v.until)) {
+			err = errWriterRetired
+		} else {
+			s.recordAttempt(id, promptTitle(m))
 		}
-		for _, imageID := range ids {
-			var data []byte
-			data, err = s.media.Read(id, imageID)
-			if err != nil {
-				break
-			}
-			blocks = append(blocks, media.Block{Type: "image", MIME: http.DetectContentType(data), Data: base64.StdEncoding.EncodeToString(data)})
+		s.writeMu.Unlock()
+	}
+	if err == nil {
+		if len(blocks) == 0 {
+			receipt, err = v.client.Prompt(m.Text, key)
+		} else {
+			receipt, err = rich.PromptBlocks(blocks, key)
 		}
-		if err == nil {
-			for _, ref := range m.Files {
-				var file media.Block
-				file, err = s.media.FileBlock(id, ref)
-				if err != nil {
-					break
-				}
-				blocks = append(blocks, file)
-			}
+		if err == nil && receipt == "" {
+			err = errors.New("missing prompt receipt")
 		}
-		if err == nil {
-			rich, ok := v.client.(interface {
-				PromptBlocks([]media.Block, string) (string, error)
-			})
-			if ok {
-				receipt, err = rich.PromptBlocks(blocks, key)
-			} else {
-				err = errors.New("attachment input unavailable")
-			}
+	}
+	restored := false
+	if err != nil && len(undo) > 0 {
+		var protocol acp.ProtocolError
+		if !errors.As(err, &protocol) && !errors.Is(err, errWriterRetired) && !v.client.Busy() {
+			restored = v.restorePromptSettings(undo) == nil
+		}
+		if !restored {
+			settingsFailed = true
 		}
 	}
 	s.lockOutbox(id)
@@ -593,6 +788,9 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 		return
 	}
 	if err != nil {
+		if restored {
+			v.box.Restore = nil
+		}
 		s.failDelivery(id, v, m.ID, settingsFailed)
 		var protocol acp.ProtocolError
 		if errors.As(err, &protocol) {
@@ -607,12 +805,10 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 			continue
 		}
 		next := v.box
+		next.Restore = nil
 		next.Items = append([]queuedMessage(nil), v.box.Items[:i]...)
 		next.Items = append(next.Items, v.box.Items[i+1:]...)
 		next.Receipts = append(slices.Clip(next.Receipts), deliveryReceipt{m.ID, m.hash(), receipt})
-		if len(next.Receipts) > 128 {
-			next.Receipts = next.Receipts[len(next.Receipts)-128:]
-		}
 		if s.saveOutbox(id, v, next) != nil {
 			if s.writers[id] == v {
 				v.box.Items[i].Failed = true
@@ -620,7 +816,7 @@ func (s *Server) deliver(id string, v *writeSession, m queuedMessage) {
 			}
 			return
 		}
-		v.lastKey, v.lastHash, v.receipt = m.ID, digest(m.Text), receipt
+		v.lastKey = m.ID
 		s.recordTitle(id, promptTitle(m))
 		if len(v.box.Items) > 0 {
 			v.wakeDispatch()

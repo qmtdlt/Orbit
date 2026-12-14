@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 	"strings"
+	"time"
+
+	"github.com/qmtdlt/Orbit/services/orbit-core/internal/media"
 )
 
 // Writer owns a dedicated adapter. Calls are serialized by the session owner.
@@ -60,6 +62,10 @@ func (c *Client) setupWriter(method, id, cwd string) (*Writer, string, error) {
 	c.BindPermissionSession(w.session, func() {
 		w.live.mu.Lock()
 		defer w.live.mu.Unlock()
+		// Give the adapter a fresh startup window after approval.
+		if !w.live.awaitingStart.IsZero() {
+			w.live.awaitingStart = time.Now()
+		}
 		w.live.signal()
 	})
 	go w.listen()
@@ -136,6 +142,15 @@ func (w *Writer) Busy() bool {
 	// that gap. A retained idempotent receipt alone has no user_message.
 	return w.live.running || (w.live.promptMessageID != "" && w.live.phase != "idle")
 }
+
+// A receipt confirms insertion, not that generation has started. Keep this
+// separate from Busy so an echoed command still blocks queue dispatch.
+func (w *Writer) AwaitingStartSince() time.Time {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	return w.live.awaitingStart
+}
+
 func (w *Writer) Done() <-chan struct{} { return w.done }
 func (w *Writer) Close()                { w.client.Close() }
 

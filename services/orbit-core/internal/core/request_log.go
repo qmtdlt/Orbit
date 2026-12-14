@@ -71,6 +71,13 @@ func archiveProblem(w http.ResponseWriter, ctx context.Context, stage string, er
 		send(w, http.StatusNotFound, map[string]string{"code": "session_missing", "error": "该会话已移除或归档"})
 		return
 	}
+	if errors.Is(err, history.ErrHistoryLimit) || ((stage == "history_read" || stage == "history_sync") && errors.Is(err, acp.ErrFrameTooLarge)) {
+		if result, ok := w.(*requestResult); ok {
+			result.reason = stage + ": history_limit"
+		}
+		send(w, http.StatusRequestEntityTooLarge, map[string]string{"code": "history_limit", "error": "对话历史超出读取上限，请在电脑端查看完整记录"})
+		return
+	}
 	if result, ok := w.(*requestResult); ok {
 		result.reason = stage
 		var rpc acp.RPCError
@@ -82,8 +89,6 @@ func archiveProblem(w http.ResponseWriter, ctx context.Context, stage string, er
 			result.reason += ": " + rpc.Error()
 		case errors.As(err, &protocol):
 			result.reason += ": " + protocol.Error()
-		case errors.Is(err, history.ErrHistoryLimit):
-			result.reason += ": history_limit"
 		case err != nil:
 			// Adapter errors can embed paths and chat content.
 			result.reason += fmt.Sprintf(": %T", err)

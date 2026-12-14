@@ -9,6 +9,60 @@ import (
 	"unicode/utf8"
 )
 
+func TestLiveDeltaUsesUTF8OffsetsAndIndependentRevisions(t *testing.T) {
+	var w Writer
+	l := &w.live
+	l.reply.WriteString("甲乙")
+	l.thought.WriteString("note")
+	l.epoch, l.activityVersion, l.thoughtVersion, l.planVersion = 2, 3, 4, 5
+	l.activity = []Activity{{ID: "tool", Status: "completed"}}
+	l.latestActivityID, l.phase = "tool", "idle"
+	l.plan = []PlanStep{{Content: "step"}}
+	known := LiveVersions{Epoch: 2, Offset: len("甲"), ActivityVersion: 3, ThoughtVersion: 4, PlanVersion: 5}
+	delta, _ := w.SnapshotSince(known)
+	if !delta.Append || delta.Text != "乙" || delta.Thought != "" || delta.Plan != nil || delta.Activity != nil || delta.LatestActivityID != "tool" {
+		t.Fatalf("unexpected delta %+v", delta)
+	}
+	known.Offset, known.PlanVersion = 1, 0
+	replay, _ := w.SnapshotSince(known)
+	if replay.Append || replay.Text != "甲乙" || len(replay.Plan) != 1 || replay.Thought != "" {
+		t.Fatal("split UTF-8 offset or independent plan refresh mishandled")
+	}
+	replay.Plan[0].Content = "changed"
+	full, _ := w.Snapshot()
+	if full.Text != "甲乙" || full.Thought != "note" || len(full.Activity) != 1 || full.Plan[0].Content != "step" {
+		t.Fatal("delta damaged the full snapshot")
+	}
+}
+
+func TestPromptStartClockOnlyTracksAnEchoWithoutTurnState(t *testing.T) {
+	var writer Writer
+	l := &writer.live
+	l.event("user_message", "", "historical", nil)
+	l.finishReplay()
+	if !writer.AwaitingStartSince().IsZero() {
+		t.Fatal("replayed prompt armed the startup timer")
+	}
+	for _, state := range []string{"running", "requires_action", "idle", "unknown"} {
+		l.event("user_message", "", "new", nil)
+		start := writer.AwaitingStartSince()
+		l.event("user_message_chunk", "", "new", nil)
+		if start.IsZero() || start != writer.AwaitingStartSince() || !writer.Busy() {
+			t.Fatal("an echoed chunk failed to preserve the original start time")
+		}
+		l.event("state_update", state, "", nil)
+		if !writer.AwaitingStartSince().IsZero() {
+			t.Fatalf("%s left the startup timer armed", state)
+		}
+		l.event("state_update", "idle", "", nil)
+	}
+	l.event("state_update", "running", "", nil)
+	l.event("user_message", "", "steer", nil)
+	if !writer.AwaitingStartSince().IsZero() {
+		t.Fatal("steering an active turn armed the startup timer")
+	}
+}
+
 func TestStopTargetsActiveTurn(t *testing.T) {
 	var w Writer
 	w.live.event("user_message", "", "", nil)

@@ -66,7 +66,7 @@ func (s *Server) archiveSession(w http.ResponseWriter, r *http.Request) {
 			problem(w, 504, "等待对话关闭超时，请稍后重试")
 			return
 		}
-		if !s.archiveAuthorized(w, r, d) {
+		if !s.sameWriteGrant(w, r, d) {
 			return
 		}
 	}
@@ -85,7 +85,7 @@ func (s *Server) archiveSession(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, true)
 }
 
-func (s *Server) archiveAuthorized(w http.ResponseWriter, r *http.Request, d Device) bool {
+func (s *Server) sameWriteGrant(w http.ResponseWriter, r *http.Request, d Device) bool {
 	fresh, ok := s.authorized(w, r)
 	if ok && (fresh.ID != d.ID || fresh.Grant != d.Grant) {
 		problem(w, 403, "设备授权已变化")
@@ -97,7 +97,7 @@ func (s *Server) archiveAuthorized(w http.ResponseWriter, r *http.Request, d Dev
 func (s *Server) releaseForArchive(w http.ResponseWriter, r *http.Request, id string, d Device) (<-chan struct{}, bool) {
 	s.lockOutbox(id)
 	defer s.writeMu.Unlock()
-	if !s.archiveAuthorized(w, r, d) {
+	if !s.sameWriteGrant(w, r, d) {
 		return nil, false
 	}
 	v := s.writers[id]
@@ -106,12 +106,8 @@ func (s *Server) releaseForArchive(w http.ResponseWriter, r *http.Request, id st
 		return nil, false
 	}
 	// A failed queue can survive an idle writer or a Core restart.
-	devices, _ := s.p.state()
-	for _, device := range devices {
-		if !device.CanPrompt {
-			continue
-		}
-		box, err := s.loadOutbox(id, device)
+	for _, device := range s.p.outboxOwners() {
+		box, err := s.readOutboxLocked(id, device)
 		if err != nil {
 			problem(w, 500, "无法确认待发送消息的状态")
 			return nil, false
@@ -121,9 +117,31 @@ func (s *Server) releaseForArchive(w http.ResponseWriter, r *http.Request, id st
 			return nil, false
 		}
 	}
+	// A pending upload may have started while we checked the on-disk queues.
+	if !s.sameWriteGrant(w, r, d) {
+		return nil, false
+	}
+	if s.writers[id] != v || (v != nil && !v.canRelease(false)) {
+		problem(w, 409, "对话仍在处理中，请稍后重试")
+		return nil, false
+	}
 	if v == nil {
 		return nil, true
 	}
 	s.stopWriter(id, v)
 	return v.closed, true
+}
+
+// A member awaiting renewal still owns any already-accepted messages.
+// Include it only for queue checks, never in the active credential list.
+func (p *pairs) outboxOwners() []Device {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var owners []Device
+	for _, d := range p.devices {
+		if d.CanPrompt && (p.active(d) || p.renewable(d)) {
+			owners = append(owners, d)
+		}
+	}
+	return owners
 }

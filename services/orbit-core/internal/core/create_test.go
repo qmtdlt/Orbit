@@ -129,6 +129,69 @@ func TestCreateSessionPermissionAndRetry(t *testing.T) {
 	}
 }
 
+type firstPromptArchive struct {
+	Archive
+	listed bool
+	reads  int
+	err    error
+}
+
+func (a *firstPromptArchive) HasSession(_ context.Context, id string) (bool, error) {
+	return a.listed && id == "codex", nil
+}
+
+func (a *firstPromptArchive) Follow(_ context.Context, id, cursor string) (history.Batch, error) {
+	a.reads++
+	return history.Batch{Reset: true, Cursor: "next", Changes: []history.Change{{ID: "first", Message: history.Message{Text: "already saved", Role: "user"}}}}, a.err
+}
+
+func TestFirstPromptWithoutReceiptUsesRealHistory(t *testing.T) {
+	const origin = "https://orbit.example"
+	a := &firstPromptArchive{}
+	s, err := New(a, filepath.Join(t.TempDir(), "devices.json"), origin, "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, device, ok := s.p.claim(s.p.inviteNew(), "phone")
+	if !ok || s.p.decide(device.ID, true) != nil {
+		t.Fatal("pair")
+	}
+	s.creates["key"] = &creation{row: history.Session{ID: "codex"}, until: time.Now().Add(time.Minute)}
+	update := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", origin+"/v1/sessions/codex/updates", strings.NewReader("{}"))
+		r.Header.Set("Origin", origin)
+		r.AddCookie(&http.Cookie{Name: cookieName, Value: token})
+		w := httptest.NewRecorder()
+		s.Public().ServeHTTP(w, r)
+		return w
+	}
+	if w := update(); w.Code != 404 || a.reads != 0 {
+		t.Fatal("a released blank session should not replay")
+	}
+	m := queuedMessage{ID: "first-prompt-1234", Mode: "queue", Text: "already saved"}
+	v := &writeSession{
+		client: &failingPrompt{err: acp.ProtocolError("lost receipt")},
+		owner:  device.ID, lease: "original", operating: true, delivering: m.ID, stop: make(chan struct{}),
+		box: outbox{path: filepath.Join(t.TempDir(), "outbox.json"), Items: []queuedMessage{m}},
+	}
+	s.writers["codex"] = v
+	s.deliver("codex", v, m)
+	if s.writers["codex"] != nil || len(v.box.Items) != 1 || !v.box.Items[0].Failed || v.box.Items[0].ID != m.ID {
+		t.Fatal("lost receipt should retire this writer and retain the original message for review")
+	}
+	if w := update(); w.Code != 404 || a.reads != 0 {
+		t.Fatal("the adapter has not published the session")
+	}
+	a.listed = true
+	if w := update(); w.Code != 200 || a.reads != 1 || !strings.Contains(w.Body.String(), "already saved") {
+		t.Fatalf("lost receipt hid a listed session: %d %s", w.Code, w.Body.String())
+	}
+	a.err = history.ErrHistoryLimit
+	if w := update(); w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), "history_limit") {
+		t.Fatalf("unrecoverable history must have a distinct error: %d %s", w.Code, w.Body.String())
+	}
+}
+
 type defaultsWriter struct {
 	stubWriter
 	applied []string

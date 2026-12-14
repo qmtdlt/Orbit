@@ -79,6 +79,7 @@ type RouteCell = Arc<OnceCell<(Instant, Result<Arc<Route>>)>>;
 #[derive(Default)]
 pub struct Bridge {
     pending: Mutex<HashMap<String, (Instant, Credential)>>,
+    renewals: Mutex<HashMap<String, (Instant, String, Credential)>>,
     credentials: Mutex<HashMap<String, Credential>>,
     routes: Mutex<HashMap<String, HashMap<Policy, RouteCell>>>,
 }
@@ -230,6 +231,7 @@ pub async fn poll_pair(state: State<'_, Bridge>, id: String) -> Result<Value> {
 #[tauri::command]
 pub fn forget(state: State<'_, Bridge>, id: String) -> Result<()> {
     state.pending.lock().unwrap().remove(&id);
+    state.renewals.lock().unwrap().remove(&id);
     let mut credentials = state.credentials.lock().unwrap();
     match entry(&id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => {}
@@ -425,24 +427,70 @@ impl Bridge {
             }
         }
     }
-    pub async fn ssh_route(&self, id: &str, policy: Policy) -> Result<Route> {
+    pub async fn ssh_route(&self, id: &str, policy: Policy, port: u16) -> Result<Route> {
         let c = self.credential(id)?;
         if c.local {
             return Err("请从右上角打开本地终端".into());
         }
-        // An explicit SSH address may be usable even while Core is offline.
+        // Probe only TCP reachability. OpenSSH handles the one authenticated
+        // connection, so key mismatches and auth failures never trigger retries.
         if policy != Policy::TailscaleOnly {
             if let Some(ip) = c.manual {
-                return Ok(Route {
-                    client: client().build().map_err(network)?,
-                    base: c.origin.clone(),
-                    label: "局域网",
-                    host: ip.to_string(),
-                    alias: format!("orbit-{:x}", Sha256::digest(c.origin.as_bytes())),
-                });
+                if policy == Policy::LanOnly || ssh_reachable(ip, port).await? {
+                    if self.credentials.lock().unwrap().get(id) != Some(&c) {
+                        return Err("电脑配置已改变，请重试".into());
+                    }
+                    return Ok(Route {
+                        client: client().build().map_err(network)?,
+                        base: c.origin.clone(),
+                        label: "局域网",
+                        host: ip.to_string(),
+                        alias: format!("orbit-{:x}", Sha256::digest(c.origin.as_bytes())),
+                    });
+                }
             }
         }
-        self.route(id, &c, policy).await.map(|r| (*r).clone())
+        let route = self.route(id, &c, policy).await?;
+        if policy == Policy::Automatic && route.label == "局域网" {
+            let ip = route.host.parse::<Ipv4Addr>().map_err(|_| "SSH 地址无效")?;
+            if Some(ip) == c.manual || !ssh_reachable(ip, port).await? {
+                return self
+                    .route(id, &c, Policy::TailscaleOnly)
+                    .await
+                    .map(|r| (*r).clone());
+            }
+        }
+        if self.credentials.lock().unwrap().get(id) != Some(&c) {
+            return Err("电脑配置已改变，请重试".into());
+        }
+        Ok((*route).clone())
+    }
+}
+
+async fn ssh_reachable(ip: Ipv4Addr, port: u16) -> Result<bool> {
+    use std::io::ErrorKind;
+    match tokio::time::timeout(
+        Duration::from_millis(1500),
+        tokio::net::TcpStream::connect((ip, port)),
+    )
+    .await
+    {
+        Err(_) => Ok(false),
+        Ok(Ok(_)) => Ok(true),
+        Ok(Err(e))
+            if matches!(
+                e.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::TimedOut
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::NetworkDown
+                    | ErrorKind::AddrNotAvailable
+            ) =>
+        {
+            Ok(false)
+        }
+        Ok(Err(e)) => Err(format!("无法探测 SSH 连接，{e}")),
     }
 }
 
@@ -466,7 +514,10 @@ fn allowed(path: &str, post: bool) -> bool {
             | (true, ["workspace", "invite"])
             | (true, ["sessions", _, "outbox", "file"])
             | (true, ["folders" | "workspace" | "access"])
-            | (false, ["sessions", _, "images", _])
+            | (
+                false,
+                ["sessions", _, "images", _] | ["sessions", _, "writer"]
+            )
             | (true, ["projects" | "transcriptions"])
             | (
                 true,
@@ -540,9 +591,13 @@ pub async fn request(
         serde_json::from_slice::<Value>(&bytes)
             .map_err(|_| format!("Core 响应格式错误（{status}）"))?
     };
-    if status.is_success() && path == "host" {
+    {
         let mut cache = state.credentials.lock().unwrap();
-        if let Some(old) = cache.get_mut(&id) {
+        let old = cache
+            .get_mut(&id)
+            .filter(|old| old.ticket == cred.ticket)
+            .ok_or("电脑凭据已更新，请重新同步")?;
+        if status.is_success() && path == "host" {
             cred.manual = old.manual;
             cred.update(&data);
             if old.pin != cred.pin || old.port != cred.port || old.addresses != cred.addresses {
@@ -641,6 +696,32 @@ pub fn binding(state: State<'_, Bridge>, id: String) -> Result<String> {
     ))
 }
 
+// Called only after the client has verified the signed roster. The replacement
+// ticket must also have been issued for this exact expired ticket by Core.
+#[tauri::command]
+pub fn renew(state: State<'_, Bridge>, id: String, replacement: String) -> Result<()> {
+    let (issued, digest, mut next) = state
+        .renewals
+        .lock()
+        .unwrap()
+        .remove(&replacement)
+        .ok_or("续期凭据无效")?;
+    state.credential(&id)?;
+    let mut cache = state.credentials.lock().unwrap();
+    let old = cache.get(&id).ok_or("电脑已移除")?;
+    if issued.elapsed() > Duration::from_secs(300)
+        || old.origin != next.origin
+        || digest != format!("{:x}", Sha256::digest(old.ticket.as_bytes()))
+    {
+        return Err("原电脑授权已改变，无法续期".into());
+    }
+    next.manual = old.manual;
+    next.save(&id)?;
+    cache.insert(id.clone(), next);
+    state.routes.lock().unwrap().remove(&id);
+    Ok(())
+}
+
 async fn on_this_machine(origin: &str) -> bool {
     let Ok(c) = client().build() else {
         return false;
@@ -662,6 +743,7 @@ async fn on_this_machine(origin: &str) -> bool {
 // These two endpoints carry no device cookie. Never pass an issued ticket to the WebView.
 #[tauri::command]
 pub async fn exchange(
+    state: State<'_, Bridge>,
     origin: String,
     policy: Policy,
     lan: Option<Value>,
@@ -715,10 +797,105 @@ pub async fn exchange(
     if action == "claim" && body.get("proof").is_some() {
         cred.ticket = field(&v, "ticket")?.into();
         let id = Uuid::new_v4().to_string();
-        cred.save(&id)?;
+        let renewal = v["renewedFrom"]
+            .as_str()
+            .filter(|s| s.len() == 64 && Some(*s) == body["previousBinding"].as_str());
+        let local = cred.local;
+        if let Some(binding) = renewal {
+            let mut renewals = state.renewals.lock().unwrap();
+            renewals.retain(|_, (t, _, _)| t.elapsed().as_secs() < 300);
+            renewals.insert(id.clone(), (Instant::now(), binding.into(), cred));
+        } else {
+            cred.save(&id)?;
+        }
         return Ok(
-            json!({"id":id,"local":cred.local,"envelope":v["envelope"],"computerName":v["computerName"],"hostOrder":v["hostOrder"]}),
+            json!({"id":id,"local":local,"renewedFrom":renewal,"envelope":v["envelope"],"computerName":v["computerName"],"hostOrder":v["hostOrder"]}),
         );
     }
-    Ok(json!({"nonce":v["nonce"],"host":v["host"],"reply":v["reply"]}))
+    Ok(json!({"nonce":v["nonce"],"host":v["host"],"renewal":v["renewal"],"reply":v["reply"]}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_status_is_read_only() {
+        assert!(allowed("sessions/one/writer", false));
+        assert!(!allowed("sessions/one/writer", true));
+    }
+
+    #[test]
+    fn automatic_ssh_uses_the_selected_port_and_fixed_routes_never_switch() {
+        let bridge = Bridge::default();
+        let id = "manual";
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cred = Credential {
+            origin: "https://host.example".into(),
+            ticket: String::new(),
+            local: false,
+            pin: String::new(),
+            port: 0,
+            addresses: vec![],
+            manual: Some(Ipv4Addr::LOCALHOST),
+        };
+        bridge.credentials.lock().unwrap().insert(id.into(), cred);
+        tauri::async_runtime::block_on(async {
+            let lan = bridge.ssh_route(id, Policy::Automatic, port).await.unwrap();
+            assert_eq!(lan.host, "127.0.0.1");
+            let remote = bridge
+                .ssh_route(id, Policy::TailscaleOnly, port)
+                .await
+                .unwrap();
+            assert_eq!(remote.host, "host.example");
+            drop(listener);
+            let fallback = bridge.ssh_route(id, Policy::Automatic, port).await.unwrap();
+            assert_eq!(fallback.host, remote.host);
+            assert_eq!(fallback.alias, lan.alias);
+            let fixed = bridge.ssh_route(id, Policy::LanOnly, port).await.unwrap();
+            assert_eq!(fixed.host, lan.host);
+        });
+    }
+
+    #[test]
+    fn route_cache_respects_policy_credentials_and_late_failures() {
+        // Local automatic mode and an empty LAN pin require no network or keychain.
+        let bridge = Bridge::default();
+        let id = "host";
+        let cred = Credential {
+            origin: "https://host.example".into(),
+            ticket: String::new(),
+            local: true,
+            pin: String::new(),
+            port: 0,
+            addresses: vec![],
+            manual: None,
+        };
+        bridge
+            .credentials
+            .lock()
+            .unwrap()
+            .insert(id.into(), cred.clone());
+        tauri::async_runtime::block_on(async {
+            let old = bridge.route(id, &cred, Policy::Automatic).await.unwrap();
+            assert_eq!(old.base, LOCAL);
+            assert!(bridge.route(id, &cred, Policy::LanOnly).await.is_err());
+            let remote = bridge
+                .route(id, &cred, Policy::TailscaleOnly)
+                .await
+                .unwrap();
+            assert_eq!(remote.base, cred.origin);
+            let cached = bridge.route(id, &cred, Policy::Automatic).await.unwrap();
+            assert!(Arc::ptr_eq(&old, &cached));
+            bridge.failed_route(id, Policy::Automatic, &old);
+            let fresh = bridge.route(id, &cred, Policy::Automatic).await.unwrap();
+            assert!(!Arc::ptr_eq(&old, &fresh));
+            bridge.failed_route(id, Policy::Automatic, &old);
+            let still_fresh = bridge.route(id, &cred, Policy::Automatic).await.unwrap();
+            assert!(Arc::ptr_eq(&fresh, &still_fresh));
+            bridge.credentials.lock().unwrap().remove(id);
+            assert!(bridge.route(id, &cred, Policy::Automatic).await.is_err());
+        });
+    }
 }

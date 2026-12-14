@@ -1,6 +1,6 @@
 import { bytesToHex } from '@noble/hashes/utils.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { api, type Tab } from './workspace'
+import { api, indexFirstDraft, unindexFirstDraft, type Tab } from './workspace'
 import { load, encodedSave } from './store'
 export type Settings = Record<string, string>
 export interface QueueItem {
@@ -40,6 +40,7 @@ export interface Draft {
   outgoing?: (Omit<LocalSend, 'files'> & { files: StoredFile[] })[]
   settings?: Settings
   edit?: string
+  editChanged?: boolean
 }
 
 export function isImageUpload(file: File) {
@@ -73,7 +74,7 @@ export function unpackFile(f: StoredFile) {
   return file
 }
 export function loadDraft(t: Tab) {
-  return load<Draft>(t.host.id, 'draft/' + t.session.id)
+  return load<Draft>(t.host.id, 'draft/' + (t.draftPrefix || '') + t.session.id)
 }
 function packFiles(files: File[], reuse: boolean) {
   return Promise.all(
@@ -83,6 +84,8 @@ function packFiles(files: File[], reuse: boolean) {
     }),
   )
 }
+// A clear completing after the next edit must not remove the new draft's index.
+const latestDraftSave = new Map<string, symbol>()
 export function saveDraft(
   t: Tab,
   text: string,
@@ -90,13 +93,18 @@ export function saveDraft(
   settings: Settings,
   outgoing: LocalSend[],
   edit?: string,
+  editChanged = false,
 ) {
+  if (t.host.revoked || t.draftPrefix !== t.host.draftPrefix)
+    return Promise.reject(Error('电脑授权已改变，请重新打开对话'))
   const copy = files.slice(),
     options = { ...settings },
     pending = outgoing.map((item) => ({ ...item, files: item.files.slice() }))
-  return encodedSave(
+  const keepFirst = t.firstId && (text || copy.length || pending.length || edit)
+  const index = keepFirst ? indexFirstDraft(t, text || copy[0]?.name || pending[0]?.text || '') : undefined
+  const saved = encodedSave(
     t.host.id,
-    'draft/' + t.session.id,
+    'draft/' + (t.draftPrefix || '') + t.session.id,
     async (reuse) => {
       if (!text && !copy.length && !pending.length && !edit && !Object.keys(options).length) return
       return {
@@ -106,6 +114,7 @@ export function saveDraft(
           pending.map(async (item) => ({ ...item, files: await packFiles(item.files, reuse) })),
         ),
         edit,
+        editChanged: edit ? editChanged : undefined,
         files: await packFiles(copy, reuse),
       }
     },
@@ -116,6 +125,18 @@ export function saveDraft(
     },
     !pending.length && !edit && !!(text || copy.length || Object.keys(options).length),
   )
+  const key = t.host.id + '/' + (t.draftPrefix || '') + t.session.id
+  const token = Symbol()
+  latestDraftSave.set(key, token)
+  // Unlink the index only after a successful commit. A failed clear must
+  // leave the previous encrypted snapshot reachable.
+  return Promise.all([index, saved])
+    .then(async () => {
+      if (!keepFirst && latestDraftSave.get(key) === token) await unindexFirstDraft(t)
+    })
+    .finally(() => {
+      if (latestDraftSave.get(key) === token) latestDraftSave.delete(key)
+    })
 }
 export async function queueFiles(tab: Tab, path: string, item: QueueItem, lease: string) {
   const files: File[] = []

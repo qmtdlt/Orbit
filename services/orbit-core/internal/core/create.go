@@ -117,6 +117,11 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	timer.Stop()
 	s.lockOutbox(id)
+	var box outbox
+	var readErr error
+	if err == nil {
+		box, readErr = s.readOutboxLocked(id, d)
+	}
 	fresh, allowed := s.authorized(w, r)
 	if err != nil || !allowed || ctx.Err() != nil || fresh.ID != d.ID || fresh.Grant != d.Grant {
 		delete(s.creates, key)
@@ -142,8 +147,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row := history.Session{ID: id, Project: project, Title: "新会话", Updated: time.Now().UTC().Format(time.RFC3339Nano)}
-	box, err := s.loadOutbox(id, d)
-	if err != nil {
+	if readErr != nil || s.writers[id] != nil || s.archiving[id] {
 		delete(s.creates, key)
 		s.writeMu.Unlock()
 		cancel()
@@ -153,6 +157,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	record.row = row
 	v := &writeSession{box: box, owner: d.ID, lease: secret(18), client: client, cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), wake: make(chan struct{}, 1), lastSeen: time.Now(), until: fresh.Until}
+	v.holdRecovered()
 	record.lease = v.lease
 	enablePermissionUI(r, v)
 	s.attachNotifications(id, v)
@@ -169,13 +174,15 @@ func (s *Server) newSessionState(id string) (known, empty bool) {
 		if !c.archived && c.row.ID == id {
 			v := s.writers[id]
 			if !c.sent && v == nil {
-				if c.attempted && strings.HasPrefix(id, "agy-") {
+				// Both adapters may commit the first prompt before the
+				// acknowledgement arrives. Let the actual catalog decide.
+				if c.attempted {
 					return false, false
 				}
 				// No writer and no durable history. Keep the phone's draft.
 				return false, true
 			}
-			empty := v != nil && v.lease == c.lease && !c.sent && v.lastKey == ""
+			empty := v != nil && v.lease == c.lease && !c.sent && v.lastKey == "" && (!c.attempted || v.delivering != "")
 			// Antigravity reads the open writer directly, including its first turn.
 			if empty && strings.HasPrefix(id, "agy-") {
 				empty = false

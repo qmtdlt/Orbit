@@ -81,3 +81,49 @@ func TestSessionImages(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskFilesAreVerifiedAndIsolated(t *testing.T) {
+	s := Store(t.TempDir())
+	original := []byte("original")
+	ref := FileRef{Name: "example.txt", ID: ID(original)}
+	if err := s.PutFile("chat", ref, original); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.FileBlock("chat", ref, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.FileBlock("chat", ref, "second")
+	if err != nil || second.URI == first.URI {
+		t.Fatal("tasks share an editable file", err)
+	}
+	if retry, err := s.FileBlock("chat", ref, "first"); err != nil || retry.URI != first.URI {
+		t.Fatal("retry changed the input URI", err)
+	}
+	mention := "[@example.txt](" + first.URI + ")"
+	if name, ok := s.MentionedFile("chat", mention); !ok || name != ref.Name {
+		t.Fatal("lost the original attachment name")
+	}
+	if _, ok := s.MentionedFile("other", mention); ok {
+		t.Fatal("cross-session mention")
+	}
+	cache, err := s.filePath("chat", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWrite(cache, []byte("modified")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FileBlock("chat", ref, "third"); err == nil {
+		t.Fatal("sent a modified attachment")
+	}
+	if err := s.PutFile("chat", ref, []byte("modified")); err == nil {
+		t.Fatal("accepted an incorrect upload digest")
+	}
+	if err := s.PutFile("chat", ref, original); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := s.ReadFile("chat", ref); err != nil || !bytes.Equal(data, original) {
+		t.Fatal("upload did not repair cache", err)
+	}
+}

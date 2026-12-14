@@ -136,6 +136,8 @@ type ProtocolError string
 
 func (e ProtocolError) Error() string { return string(e) }
 
+const ErrFrameTooLarge ProtocolError = "adapter frame exceeded 32 MiB"
+
 type RPCError int
 
 func (e RPCError) Error() string { return fmt.Sprintf("RPC error %d", int(e)) }
@@ -197,8 +199,11 @@ func (c *Client) nextResponse(notify func(string, json.RawMessage)) (frame, erro
 			return frame{}, err
 		}
 	}
+	if errors.Is(c.reader.Err(), bufio.ErrTooLong) {
+		return frame{}, ErrFrameTooLarge
+	}
 	if c.reader.Err() != nil {
-		return frame{}, ProtocolError("stdio read failed or frame exceeded 32 MiB")
+		return frame{}, ProtocolError("stdio read failed")
 	}
 	return frame{}, ProtocolError("agent closed stdout before response")
 }

@@ -1,5 +1,52 @@
 # Orbit 后端缺陷与性能审查
 
+## 2026-12-14 功能修复进展
+
+**B01–B13 已修改代码，B14 已在性能优化阶段处理。** 下方记录的是静态核对结果。构建、回归、设备联调和性能测量均未执行。原始审查保留问题触发条件和修改前的证据。
+
+| 编号 | 处理方式和源码入口 | 重点回归场景 |
+| --- | --- | --- |
+| B01 | [Core 续期](../../services/orbit-core/internal/core/workspace.go#L323)核验同一成员、工作空间、电脑和连续写权限，再复用设备 ID 与授权编号。[iOS](../../apps/orbit-mobile/ios/Orbit/Connection.swift#L446) 和 [PC](../../apps/orbit-desktop/src/space.ts#L239) 在 401 后隔离工作空间记录，确认原票据摘要才恢复。 | 自然过期、续期响应丢失、续期碰上旧租约、移除成员、降权再授权和跨设备归档。 |
+| B02 | [Core](../../services/orbit-core/internal/core/outbox.go#L663) 先校验附件，再保存原配置并应用设置。失败时回滚，无法确认时保留恢复记录，后续消息必须先通过恢复校验。[PC](../../apps/orbit-desktop/src/outgoing.ts#L30) 与 [iOS](../../apps/orbit-mobile/ios/Orbit/Chat.swift#L73) 在可能受前一条影响时按条保存选项。 | B 的附件丢失、模型切换后其他选项不兼容、回滚期间断线，检查 C 实际使用的批准方式。 |
+| B03 | 同步发送和队列发送都在[调用助手前](../../services/orbit-core/internal/core/outbox.go#L731)记录尝试。回执中断后[查询实际目录](../../services/orbit-core/internal/core/create.go#L170)和历史，保留原请求编号。 | 首条消息写入后断开、空会话释放、目录延迟出现。 |
+| B04 | [撤回](../../services/orbit-core/internal/core/outbox.go#L427)与编号留存一次落盘。30 天内同号重发返回 409 和 `request_withdrawn`。编辑后使用新编号。 | 重试晚于撤回、重新接手、重复撤回。 |
+| B05 | [等待启动计时](../../services/orbit-core/internal/core/writer.go#L240)独立于回执。回显后 75 秒仍未启动时，由下一轮巡检释放写入器。已确认回执保留，未确认项待核对。 | 有回执和无回执的停滞、长工具调用、等待审批、正常跨回合。 |
+| B06 | [PC 编辑核对](../../apps/orbit-desktop/src/outgoing.ts#L51)跟踪取回之后的改动，只清除确认未修改的副本。无法判断的旧副本保留。 | 移除请求丢失后改文字、加附件、改设置，重启再核对原队列或回执。 |
+| B07 | [独立状态查询](../../services/orbit-core/internal/core/recovered.go#L18)和 `updates` 均能读取原授权的持久队列。重新接手时暂停恢复的队列，使用现有的重试操作确认队首后才继续。 | 重启后先阅读、再打开设置、撤回队首、手动恢复，确保后续失败项仍然暂停。 |
+| B08 | [同步文本发送](../../services/orbit-core/internal/core/writer.go#L395)复用队列的持久投递标记和回执。Antigravity 被挤出最近 128 条的回执在本地再保留 30 天供查重。 | 丢失确认后换租约、重启、再发送 128 条后原号重试，均不应再次调用助手。 |
+| B09 | [最近历史](../../services/orbit-core/internal/history/window.go#L20)在完整重放超过 5 万条或正文超过 16 MiB 后保留最多 512 条和 2 MiB 正文，用游标继续同步。无法恢复时返回 413 和 `history_limit`，两端改查写入状态。 | 恰好达限、超过一条、超长中文单条、游标失效和无可用游标。 |
+| B10 | [iOS 编辑副本](../../apps/orbit-mobile/ios/Orbit/Chat.swift#L276)保存原设置及发送方式。恢复后只对这条消息生效，[重发前](../../apps/orbit-mobile/ios/Orbit/Chat.swift#L1236)核对支持的选项。 | B 和 C 使用不同模型，正常取回和断线恢复后分别只修改 B 的正文。 |
+| B11 | [PC 首条草稿索引](../../apps/orbit-desktop/src/workspace.ts#L291)独立于在线目录。原空会话失效时，先排除已提交或待核对的任务，用户确认后[将草稿转到同一项目的新会话](../../apps/orbit-desktop/src/session.ts#L531)，不会自动发送。 | 带附件草稿关窗、刷新、重启，核对新会话写盘失败时原件仍在。 |
+| B12 | [PC SSH](../../apps/orbit-desktop/src-tauri/src/core_api.rs#L430) 在智能模式先探测局域网 SSH 端口。网络不可达或超时才换路线，OpenSSH 仅启动一次。 | 手动地址失效、Core 离线但 SSH 可达、固定模式、指纹或认证失败。 |
+| B13 | [Core 文件附件](../../services/orbit-core/internal/media/files.go#L115)在缓存复用和交付前校验摘要。每条消息使用独立文件副本，同一请求重试沿用相同路径，重新上传原件可修复损坏的缓存。 | 同长度替换缓存、两个任务修改同名文件、历史中的附件名和跨会话隔离。 |
+
+**升级注意**　建议先升级 Core，再更新两端。[工作空间续期](../development/orbit-workspace.md)依赖新版协议，独立配对和管理端不自动继承。已被旧版清掉的数据无法重建。PC 新索引从新版保存开始生效，升级前已失去会话 ID 的草稿无法自动定位。Core 为文件附件保留任务副本，会增加磁盘占用。
+
+**回归源码**　已补充 [Core 队列](../../services/orbit-core/internal/core/recovered_test.go)、[工作空间续期](../../services/orbit-core/internal/core/workspace_test.go#L307)、[超大历史](../../services/orbit-core/internal/history/window_test.go)、[附件](../../services/orbit-core/internal/media/store_test.go#L85)、[iOS](../../apps/orbit-mobile/ios/OrbitTests/OfflineCacheTests.swift) 和 [PC](../../apps/orbit-desktop/tests/outgoing.test.mjs) 用例。静态检查覆盖 TypeScript 类型、Swift 语法、Go 和 Rust 格式、接口 YAML 以及差异空白。
+
+## 2026-12-14 性能优化进展
+
+**F01–F10 已落到代码，实际收益待测。** 这轮同时处理了 B14 中部分刷新覆盖离线索引的问题。B01–B13 的修复见上表。下方原始审查保留改动前的代码位置和开销估算。
+
+| 编号 | 改动和源码入口 | 回归时重点观察 |
+| --- | --- | --- |
+| F01 | [Core 队列](../../services/orbit-core/internal/core/outbox.go#L97)按会话串行读写。落盘时释放全局锁，写入成功才发布队列版本、返回 202。 | A 落盘慢时 B 的延迟。同一会话并发撤回、重试和接手后的顺序。 |
+| F02 | [Antigravity 历史](../../services/orbit-core/internal/history/antigravity.go#L342)未变化且游标相同时直接返回空增量。历史变化后在会话锁外计算哈希。 | 空查询的 CPU 和分配量。修改、回滚后的游标。 |
+| F03 | [PC 同步](../../apps/orbit-desktop/src/session.ts#L604)在后台空闲 15 秒后停止续发请求。回到前台先核对租约再允许发送。待审批、排队、未确认发送和需要保留首条草稿的会话继续跟踪。[Core](../../services/orbit-core/internal/history/agents.go#L257)合并同一 Antigravity 会话的并发加载。 | 打开多个标签后静置 10 分钟，记录请求数、适配器启动数及任务完成通知。 |
+| F04 | [历史分块](../../services/orbit-core/internal/history/codex.go#L536)按消息复用字符串缓冲区，完整替换时重建。 | 长回复累计分配量。新分块不能修改已经发出的快照。 |
+| F05、B14 | [目录刷新](../../services/orbit-core/internal/history/display.go#L101)按助手合并请求。等满 1.5 秒且至少一侧成功时可先返回部分结果，失败退避 5 秒。归档单独分配并发名额。iOS 和 PC 保留未完成刷新一侧的离线记录。 | 单侧慢、掉线、恢复，以及成功返回空列表时的目录内容。 |
+| F06 | [PC 选路](../../apps/orbit-desktop/src-tauri/src/core_api.rs#L300)共享同一电脑和连接模式的探测，局域网最多同时探测 4 个地址，探测预算 2.7 秒。业务请求仍只提交一次。 | 冷启动、切网、手动改地址和两种固定模式。 |
+| F07 | [PC 草稿](../../apps/orbit-desktop/src-tauri/src/vault.rs#L135)将附件和草稿清单分开加密保存。只修改文字时复用附件，[合并](../../apps/orbit-desktop/src/store.ts#L35)尚未开始的连续编辑保存。 | 写入量、关窗后恢复、磁盘写入失败、附件删除和重加。 |
+| F08 | [iOS 发送](../../apps/orbit-mobile/ios/Orbit/Chat.swift#L255)在后台编码、写盘和计算图片摘要，上传复用 Base64。 | 大附件发送的主线程耗时。保存失败时不发请求，不覆盖后来输入的文字。 |
+| F09 | [PC](../../apps/orbit-desktop/src/session.ts#L731)回传工具、思考和计划版本。[Core](../../services/orbit-core/internal/acp/live.go#L267)只复制变化的字段和所需正文。 | 长回复流量、中文字符边界、新回合清空旧状态。 |
+| F10 | [Core](../../services/orbit-core/internal/core/writer.go#L95)按租约和队列版本省略未改变的队列与回执。[iOS](../../apps/orbit-mobile/ios/Orbit/Chat.swift#L617)和 [PC](../../apps/orbit-desktop/src/session.ts#L658)按请求时快照合并。 | 旧版 Core、队列清空、切换租约及投递状态变化。 |
+
+**兼容与限制**　PC 可读取旧版草稿。首次用新版保存带附件的草稿后，降级到旧版可能无法读取附件。iOS 写盘失败且输入区已有新内容时，原消息仅在内存中保留，退出应用前需重试保存。
+
+**验证状态**　完成 TypeScript 静态类型检查、Swift 语法解析、Go 和 Rust 格式检查、接口 YAML 解析及差异检查。已补回归和[性能基准源码](../../services/orbit-core/internal/history/performance_test.go#L167)。未构建、运行测试、启动模拟器或采集性能数据。
+
+## 原始审查记录
+
 2026-12-14 · 本地 `main` · 基线 `14b4d32` 加审查时的未提交改动
 
 本次静态审查列出 **14 项功能问题（6 项 P1、8 项 P2）和 10 项性能问题**。优先处理票据到期丢数据、队列设置串到下一条任务、已写入历史的会话误报 404。性能上先查 Core 的全局写锁、Antigravity 历史读取和 PC 后台轮询，三者可能同时拖慢前台发送。

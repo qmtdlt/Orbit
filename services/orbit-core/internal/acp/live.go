@@ -130,6 +130,7 @@ type liveFeed struct {
 	version          uint64
 	phase, id        string
 	promptMessageID  string
+	awaitingStart    time.Time
 	reply            bytes.Buffer
 	overflow         bool
 	activity         []Activity
@@ -320,6 +321,7 @@ func unfinishedTool(step Activity) bool {
 // Called before the listener starts. A resume can replay many historic
 // running/idle pairs. Only preserve a still-running turn, with unknown start.
 func (l *liveFeed) finishReplay() {
+	l.awaitingStart = time.Time{}
 	l.turn = TurnStatus{}
 	if l.running {
 		l.turn.TurnID = 1
@@ -434,12 +436,19 @@ func (l *liveFeed) applyEvent(kind, state, id string, content json.RawMessage, s
 			// change which prompt started the turn.
 			if l.promptMessageID == "" && id != "" {
 				l.promptMessageID = id
+				if !l.running {
+					l.awaitingStart = time.Now()
+				}
 				l.signal()
 			}
 			return
 		}
 		l.resetPreview(id)
+		if id != "" {
+			l.awaitingStart = time.Now()
+		}
 	case "state_update":
+		l.awaitingStart = time.Time{}
 		// codex-acp's foreground states also include idle and unknown.
 		if state == "running" || state == "requires_action" {
 			if l.running {

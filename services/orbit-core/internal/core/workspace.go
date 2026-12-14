@@ -296,6 +296,44 @@ func (p *pairs) active(d Device) bool {
 	}
 	return !d.CanPrompt || p.space.effectivePrompt(d)
 }
+
+func (d *Device) setPrompt(allow bool) {
+	if allow == d.CanPrompt {
+		return
+	}
+	if d.CanPrompt {
+		d.GrantChanged = true
+		d.RenewedFrom = ""
+	}
+	d.CanPrompt = allow
+	d.Grant = ""
+	if allow {
+		d.Grant = secret(12)
+	}
+}
+
+// Only a verified claim can use this metadata. An expired cookie remains
+// invalid for every authenticated API, including workspace sync.
+func (p *pairs) renewable(d Device) bool {
+	return d.WorkspaceKey != "" && d.WorkspaceRoot == p.space.trust.roster.Root &&
+		d.CanPrompt && d.Grant != "" && !d.GrantChanged &&
+		p.space.permits(d.WorkspaceKey) && p.space.effectivePrompt(d)
+}
+
+func (p *pairs) renewal(binding, member string) (Device, bool) {
+	if len(binding) != 64 {
+		return Device{}, false
+	}
+	for key, d := range p.devices {
+		// A claim response can be lost after rotating the cookie. Allow the
+		// same signed member to finish renewal from the old binding again.
+		if (key == binding && !time.Now().Before(d.Until) || d.RenewedFrom == binding) &&
+			d.WorkspaceKey == member && p.renewable(d) {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
 func (s *workspaceStore) permits(key string) bool {
 	t := s.trust
 	m, ok := t.roster.member(key)
@@ -477,15 +515,11 @@ func (p *pairs) reconcileWorkspace() error {
 		}
 		canPrompt := p.space.effectivePrompt(d)
 		if canPrompt != d.CanPrompt {
-			d.CanPrompt = canPrompt
-			d.Grant = ""
-			if canPrompt {
-				d.Grant = secret(12)
-			}
+			d.setPrompt(canPrompt)
 			next[k] = d
 			changed = true
 		}
-		if !p.active(d) {
+		if !p.active(d) && !p.renewable(d) {
 			delete(next, k)
 			changed = true
 		}
@@ -634,9 +668,10 @@ func (s *Server) syncWorkspace(w http.ResponseWriter, req *http.Request) {
 // administrator-approved root and a one-use proof bound to this specific Core.
 func (s *Server) workspaceClaim(w http.ResponseWriter, req *http.Request) {
 	var b struct {
-		Key, Nonce string
-		Proof      []byte
-		Envelope   signedRoster
+		Key, Nonce      string
+		PreviousBinding string
+		Proof           []byte
+		Envelope        signedRoster
 	}
 	if !readBody(w, req, &b, 160<<10) {
 		return
@@ -669,7 +704,7 @@ func (s *Server) workspaceClaim(w http.ResponseWriter, req *http.Request) {
 		}
 		n := secret(24)
 		p.space.challenges[n] = now.Add(time.Minute)
-		send(w, 200, map[string]string{"nonce": n, "host": p.space.hostID})
+		send(w, 200, map[string]string{"nonce": n, "host": p.space.hostID, "renewal": "1"})
 		return
 	}
 	r, ok := b.Envelope.verify()
@@ -703,6 +738,9 @@ func (s *Server) workspaceClaim(w http.ResponseWriter, req *http.Request) {
 	if d.CanPrompt {
 		d.Grant = secret(12)
 	}
+	if old, ok := p.renewal(b.PreviousBinding, m.Key); ok {
+		d.ID, d.Grant, d.RenewedFrom = old.ID, old.Grant, b.PreviousBinding
+	}
 	next := p.live()
 	for k, old := range next {
 		if old.WorkspaceKey == m.Key {
@@ -710,6 +748,7 @@ func (s *Server) workspaceClaim(w http.ResponseWriter, req *http.Request) {
 			if !old.CanPrompt {
 				d.CanPrompt = false
 				d.Grant = ""
+				d.RenewedFrom = ""
 			}
 			delete(next, k)
 		}
@@ -719,7 +758,19 @@ func (s *Server) workspaceClaim(w http.ResponseWriter, req *http.Request) {
 		problem(w, 500, "保存设备失败")
 		return
 	}
-	send(w, 200, map[string]any{"ticket": token, "envelope": t.Envelope, "computerName": p.space.computerName(), "hostOrder": p.space.hostOrder()})
+	reply := map[string]any{"ticket": token, "envelope": t.Envelope, "computerName": p.space.computerName(), "hostOrder": p.space.hostOrder()}
+	if d.RenewedFrom != "" {
+		// The expiry sweep runs every ten seconds. A successful renewal
+		// within that interval must also extend the live writer for this
+		// exact grant, or its dispatcher will silently ignore new work.
+		for id, v := range s.writers {
+			if v.owner == d.ID && v.box.path == s.outboxPath(id, d) {
+				v.until = d.Until
+			}
+		}
+		reply["renewedFrom"] = d.RenewedFrom
+	}
+	send(w, 200, reply)
 }
 
 func workspaceDenied(w http.ResponseWriter) {
@@ -761,10 +812,7 @@ func (p *pairs) adoptPairing(hash, key string) error {
 		d.WorkspaceRoot = t.roster.Root
 		d.WorkspaceKey = key
 		d.CanShare, d.SharePrompt = false, false
-		d.CanPrompt = p.space.effectivePrompt(d)
-		if !d.CanPrompt {
-			d.Grant = ""
-		}
+		d.setPrompt(p.space.effectivePrompt(d))
 		next[hash] = d
 	}
 	if err := p.save(next); err != nil {

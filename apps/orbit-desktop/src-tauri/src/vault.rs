@@ -93,7 +93,11 @@ fn visit_files(
     }
     if let Some(items) = value.get_mut("outgoing").and_then(Value::as_array_mut) {
         for item in items {
-            for file in item.get_mut("files").and_then(Value::as_array_mut).ok_or(ERROR)? {
+            for file in item
+                .get_mut("files")
+                .and_then(Value::as_array_mut)
+                .ok_or(ERROR)?
+            {
                 visit(file)?;
             }
         }
@@ -281,4 +285,98 @@ pub async fn vault(
     .await
     .map_err(|_| ERROR)?
     .map_err(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const AAD: &str = "4:hostdraft/session";
+
+    fn test_key() -> LessSafeKey {
+        LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &[7; 32]).unwrap())
+    }
+
+    #[test]
+    fn legacy_draft_is_readable_and_edit_reuses_encrypted_pending_attachments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("manifest");
+        let k = test_key();
+        let before = json!({
+            "text":"draft",
+            "files":[{"name":"a","data":"YQ=="}],
+            "outgoing":[{"requestId":"x","files":[{"name":"b","data":"Yg=="},{"name":"again","data":"YQ=="}]}]
+        });
+        let legacy = read_draft(&k, &path, AAD, &before.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&legacy).unwrap(), before);
+        let result = write_draft(&k, &path, AAD, &legacy).unwrap().unwrap();
+        let ids: Vec<String> = serde_json::from_str(&result).unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], ids[2]);
+        let dir = path.with_extension("files");
+        let a = dir.join(&ids[0]);
+        let b = dir.join(&ids[1]);
+        let cipher = fs::read(&a).unwrap();
+        let data = read_entry(&k, &path, AAD).unwrap().unwrap();
+        let mut snapshot: Value = serde_json::from_str(&data).unwrap();
+        assert!(snapshot["files"][0].get("data").is_none());
+        assert_eq!(snapshot["files"][0]["blob"], ids[0]);
+        assert_eq!(snapshot["outgoing"][0]["files"][0]["blob"], ids[1]);
+        snapshot["text"] = json!("new draft");
+        snapshot["files"] = json!([]);
+        assert!(write_draft(&k, &path, AAD, &snapshot.to_string())
+            .unwrap()
+            .is_none());
+        // A fresh AES-GCM nonce would have changed the ciphertext on a rewrite.
+        assert_eq!(fs::read(&a).unwrap(), cipher);
+        let data = read_entry(&k, &path, AAD).unwrap().unwrap();
+        let restored: Value =
+            serde_json::from_str(&read_draft(&k, &path, AAD, &data).unwrap()).unwrap();
+        assert_eq!(restored["text"], "new draft");
+        assert_eq!(restored["outgoing"][0]["files"][0]["data"], "Yg==");
+        assert_eq!(restored["outgoing"][0]["files"][1]["data"], "YQ==");
+        assert!(read_draft(&k, &path, "another-draft", &data).is_err());
+        snapshot["outgoing"] = json!([]);
+        write_draft(&k, &path, AAD, &snapshot.to_string()).unwrap();
+        assert!(!a.exists() && !b.exists());
+    }
+
+    #[test]
+    fn failed_or_missing_attachment_does_not_replace_previous_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("manifest");
+        let k = test_key();
+        let before = json!({"text":"old", "files":[{"data":"YQ=="}]}).to_string();
+        write_draft(&k, &path, AAD, &before).unwrap();
+        let manifest = fs::read(&path).unwrap();
+        let missing = json!({"files":[{"data":"Yg=="},{"blob":"0".repeat(64)}]});
+        assert_eq!(
+            write_draft(&k, &path, AAD, &missing.to_string())
+                .unwrap()
+                .as_deref(),
+            Some("missing-blob")
+        );
+        let invalid = json!({"files":[{"blob":"../bad"}]});
+        assert!(write_draft(&k, &path, AAD, &invalid.to_string()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), manifest);
+        let data = read_entry(&k, &path, AAD).unwrap().unwrap();
+        let original = read_draft(&k, &path, AAD, &data).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&original).unwrap()["files"][0]["data"],
+            "YQ=="
+        );
+        let id = serde_json::from_str::<Value>(&data).unwrap()["files"][0]["blob"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fs::remove_file(path.with_extension("files").join(id)).unwrap();
+        assert!(read_draft(&k, &path, AAD, &data).is_err());
+        assert_eq!(
+            write_draft(&k, &path, AAD, &data).unwrap().as_deref(),
+            Some("missing-blob")
+        );
+        write_draft(&k, &path, AAD, &before).unwrap();
+        assert_eq!(read_draft(&k, &path, AAD, &data).unwrap(), original);
+    }
 }

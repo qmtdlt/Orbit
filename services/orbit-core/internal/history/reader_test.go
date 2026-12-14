@@ -92,6 +92,24 @@ func TestWarmReadRetriesOnlyBrokenProtocol(t *testing.T) {
 	if !errors.Is(err, acp.ErrSessionUnavailable) || calls != 1 {
 		t.Fatalf("application error: calls=%d, err=%v", calls, err)
 	}
+	calls = 0
+	_, err = withReader(t.Context(), r, &r.listReader, func(*acp.Client) (int, error) {
+		calls++
+		return 0, acp.ErrFrameTooLarge
+	})
+	if !errors.Is(err, acp.ErrFrameTooLarge) || calls != 1 || r.listReader.take() != nil {
+		t.Fatal("oversized frame was retried or the broken reader was returned to the pool")
+	}
+}
+
+func TestFollowDoesNotApplyAnUnresumableDelta(t *testing.T) {
+	r := testReader(t)
+	for _, id := range []string{"missing-cursor", "frozen-cursor"} {
+		b, err := r.Follow(t.Context(), id, "old")
+		if err != nil || !b.Reset || b.Cursor != "next" || len(b.Changes) != 0 {
+			t.Fatalf("%s did not recover from a complete replay: %+v %v", id, b, err)
+		}
+	}
 }
 
 func TestCancelledReadDiscardsAdapter(t *testing.T) {

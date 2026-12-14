@@ -325,7 +325,7 @@ func fromReplay(full Batch, cursor string) Batch {
 	if cursor == full.Cursor {
 		return Batch{Cursor: cursor, Changes: []Change{}}
 	}
-	return Batch{Reset: true, Cursor: full.Cursor, Changes: append([]Change{}, full.Changes...)}
+	return Batch{Reset: true, Truncated: full.Truncated, Cursor: full.Cursor, Changes: append([]Change{}, full.Changes...)}
 }
 func (a *Agents) Read(ctx context.Context, id string) ([]Message, error) {
 	if !strings.HasPrefix(id, agyPrefix) {
@@ -334,6 +334,9 @@ func (a *Agents) Read(ctx context.Context, id string) ([]Message, error) {
 	b, err := a.Follow(ctx, id, "")
 	if err != nil {
 		return nil, err
+	}
+	if b.Truncated {
+		return nil, ErrHistoryLimit
 	}
 	rows := make([]Message, 0, len(b.Changes))
 	for _, c := range b.Changes {

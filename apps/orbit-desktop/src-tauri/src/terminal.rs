@@ -99,7 +99,9 @@ pub async fn start(
         {
             return Err("请填写 SSH 用户名和端口".into());
         }
-        let endpoint = bridge.ssh_route(&target.id, target.policy).await?;
+        let endpoint = bridge
+            .ssh_route(&target.id, target.policy, target.port)
+            .await?;
         route = endpoint.label;
         if endpoint.host.starts_with('-')
             || !endpoint

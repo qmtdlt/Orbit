@@ -29,6 +29,10 @@ func secret(n int) string {
 func digest(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
 
 type Device struct {
+	// A fresh claim may recover an expired member's data only if its
+	// write grant has been continuous throughout this ticket's lifetime.
+	GrantChanged  bool      `json:"grantChanged,omitempty"`
+	RenewedFrom   string    `json:"renewedFrom,omitempty"`
 	WorkspaceRoot string    `json:"workspaceRoot,omitempty"`
 	WorkspaceKey  string    `json:"workspaceKey,omitempty"`
 	PushToken     string    `json:"pushToken,omitempty"`
@@ -76,6 +80,18 @@ func loadPairs(path string) (*pairs, error) {
 
 // Persist before publishing a new authorization state to concurrent requests.
 func (p *pairs) save(next map[string]Device) error {
+	// Most changes start with live() so expired cookies are never considered
+	// authenticated. Retain one inactive binding per still-authorized member
+	// through unrelated changes (e.g. another device registering for push).
+	replaced := make(map[string]bool)
+	for _, d := range next {
+		replaced[d.WorkspaceKey] = true
+	}
+	for key, d := range p.devices {
+		if !replaced[d.WorkspaceKey] && !time.Now().Before(d.Until) && p.renewable(d) {
+			next[key] = d
+		}
+	}
 	if err := savePrivate(p.path, next); err != nil {
 		return err
 	}
@@ -162,10 +178,7 @@ func (p *pairs) allowPromptLocked(id string, allow, remote bool) error {
 					return err
 				}
 			}
-			if allow && !d.CanPrompt {
-				d.Grant = secret(12)
-			}
-			d.CanPrompt = allow
+			d.setPrompt(allow)
 			next[key] = d
 			return p.save(next)
 		}
@@ -202,6 +215,7 @@ func (p *pairs) state() ([]Device, *request) {
 	list := []Device{}
 	for _, d := range p.live() {
 		d.PushToken = ""
+		d.RenewedFrom = ""
 		list = append(list, d)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Until.Before(list[j].Until) })
@@ -250,8 +264,8 @@ func (p *pairs) revoke(id string) error {
 }
 func (p *pairs) revokeLocked(id string) error {
 	next := p.live()
-	for key, d := range next {
-		if d.ID == id {
+	for key, d := range p.devices {
+		if d.ID == id && (p.active(d) || p.renewable(d)) {
 			if err := p.blockWorkspaceDevice(d); err != nil {
 				return err
 			}

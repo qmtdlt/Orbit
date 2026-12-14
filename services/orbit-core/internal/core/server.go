@@ -55,7 +55,8 @@ type Server struct {
 	slots        chan struct{}
 	catalogSlots chan struct{}
 	archiveSlots chan struct{}
-	saving       map[string]chan struct{} // in-flight outbox commits, guarded by writeMu
+	outboxIO     map[string]chan struct{} // guarded by writeMu
+	diskVersions map[string]string        // detached queues only, guarded by writeMu
 	createSlots  chan struct{}
 	writeMu      sync.Mutex
 	writers      map[string]*writeSession
@@ -274,6 +275,11 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 		info := map[string]string{"accountUsage": "1", "addProject": "1", "removeProject": "1", "sessionDefaults": "1", "completionPush": push, "name": name, "os": runtime.GOOS, "conversationIndex": "1", "agent": agent, "mobileProtocol": "2", "createSession": "1", "chatDelivery": "1", "queuedSettings": "1", "multiImage": "1", "chatFiles": "1", "outboxSendNow": "1", "outboxFile": "1", "htmlPreview": "1", "mode": mode, "deviceId": d.ID}
 		info["apiUsage"] = "1"
 		info["releaseWhenIdle"] = "1"
+		info["writerStatus"] = "1"
+		info["writeScope"] = "read"
+		if d.CanPrompt {
+			info["writeScope"] = digest("orbit-write-v1/" + d.ID + "/" + d.Grant)
+		}
 		info["workspaceHost"] = s.p.space.hostID
 		info["workspaceNames"] = "1"
 		info["workspaceOrder"] = "1"
@@ -313,6 +319,7 @@ func (s *Server) mobileAPI(m *http.ServeMux) http.Handler {
 	api.HandleFunc("POST /v1/projects/{id}/sessions", s.createSession)
 	api.HandleFunc("GET /v1/sessions/{sid}/events", s.library)
 	api.HandleFunc("POST /v1/sessions/{sid}/updates", s.library)
+	api.HandleFunc("GET /v1/sessions/{sid}/writer", s.readWriter)
 	api.HandleFunc("POST /v1/sessions/{sid}/archive", s.archiveSession)
 	api.HandleFunc("POST /v1/sessions/{sid}/takeover", s.takeover)
 	api.HandleFunc("POST /v1/sessions/{sid}/prompts", s.prompt)
@@ -374,14 +381,20 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if r.Method == http.MethodPost {
+			const updatesBodyLimit = 1 << 20
 			var request struct{ Cursor, OutboxVersion string }
-			if !readBody(w, r, &request, 1<<20) {
+			if !readBody(w, r, &request, updatesBodyLimit) {
 				return
 			}
 			batch := history.Batch{Reset: true, Changes: []history.Change{}}
 			if !empty {
 				var err error
 				batch, err = s.archive.Follow(ctx, id, request.Cursor)
+				// A read cursor can include many child sessions. Leave room
+				// for the envelope and queue version on the next request.
+				if err == nil && len(batch.Cursor) > updatesBodyLimit-1024 {
+					err = history.ErrHistoryLimit
+				}
 				if err != nil {
 					archiveProblem(w, ctx, "history_sync", err, "消息同步失败")
 					return
@@ -394,10 +407,14 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 				problem(w, 401, "请重新配对这台设备")
 				return
 			}
+			state, ok := s.readWriterState(w, r, d, request.OutboxVersion)
+			if !ok {
+				return
+			}
 			send(w, 200, struct {
 				history.Batch
 				Writer writerStatus `json:"writer"`
-			}{batch, s.writerStateSince(id, d, request.OutboxVersion)})
+			}{batch, state})
 			return
 		}
 		msgs, err := s.archive.Read(ctx, id)

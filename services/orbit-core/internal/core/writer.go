@@ -18,19 +18,20 @@ const writerIdle = 5 * time.Minute
 var requestKey = regexp.MustCompile("^[a-zA-Z0-9_-]{16,80}$")
 
 type writeSession struct {
-	box                        outbox
-	boxRevision                uint64
-	delivering                 string
-	deliverySince              time.Time
-	owner, lease               string
-	client                     history.Writer
-	cancel                     context.CancelFunc
-	stop, closed, wake         chan struct{}
-	lastSeen, until            time.Time
-	operating, stopping        bool
-	pendingWrites              int
-	releaseWhenIdle            bool
-	lastKey, lastHash, receipt string
+	box                 outbox
+	boxRevision         uint64
+	held                int // recovered prefix, paused until explicit retry of its head
+	delivering          string
+	deliverySince       time.Time
+	owner, lease        string
+	client              history.Writer
+	cancel              context.CancelFunc
+	stop, closed, wake  chan struct{}
+	lastSeen, until     time.Time
+	operating, stopping bool
+	pendingWrites       int
+	releaseWhenIdle     bool
+	lastKey             string
 }
 type writerStatus struct {
 	Permissions         []acp.Permission      `json:"permissions,omitempty"`
@@ -92,7 +93,8 @@ func (s *Server) writerState(id string, d Device) writerStatus {
 }
 
 func (s *Server) writerStateSince(id string, d Device, known string) writerStatus {
-	s.lockOutbox(id)
+	// During a save readers may still use the last committed snapshot.
+	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if !d.CanPrompt {
 		return writerStatus{State: "readOnly"}
@@ -178,7 +180,17 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, s.writerState(id, d))
 		return
 	}
-	box, err := s.loadOutbox(id, d)
+	box, err := s.readOutboxLocked(id, d)
+	fresh, allowed := s.authorized(w, r)
+	if !allowed {
+		s.writeMu.Unlock()
+		return
+	}
+	if fresh.ID != d.ID || fresh.Grant != d.Grant || s.archiving[id] {
+		s.writeMu.Unlock()
+		problem(w, 409, "对话或授权已变化，请稍后重试")
+		return
+	}
 	if err != nil {
 		s.writeMu.Unlock()
 		problem(w, 500, "无法读取此会话的待发送消息")
@@ -186,6 +198,7 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	v := &writeSession{box: box, owner: d.ID, lease: secret(18), cancel: cancel, stop: make(chan struct{}), closed: make(chan struct{}), wake: make(chan struct{}, 1), lastSeen: time.Now(), until: d.Until, operating: true}
+	v.holdRecovered()
 	s.writers[id] = v
 	s.writeMu.Unlock()
 
@@ -225,11 +238,20 @@ func (s *Server) takeover(w http.ResponseWriter, r *http.Request) {
 // Called with writeMu held. ACP v2 acknowledges insertion, whereas v1 waits
 // for the whole answer. Never count time spent waiting for the user's approval.
 func (v *writeSession) deliveryExpired(now time.Time) bool {
-	if v.delivering == "" || v.deliverySince.IsZero() {
+	if p, ok := v.client.(permissionWriter); ok && len(p.PendingPermissions()) > 0 {
+		if v.delivering != "" {
+			v.deliverySince = now
+		}
 		return false
 	}
-	if p, ok := v.client.(permissionWriter); ok && len(p.PendingPermissions()) > 0 {
-		v.deliverySince = now
+	// The adapter can echo a command and then stall before announcing a
+	// turn. Its receipt may already have cleared delivering and deliverySince.
+	if source, ok := v.client.(interface{ AwaitingStartSince() time.Time }); ok && !v.stopping {
+		if t := source.AwaitingStartSince(); !t.IsZero() {
+			return now.Sub(t) >= 75*time.Second
+		}
+	}
+	if v.delivering == "" || v.deliverySince.IsZero() {
 		return false
 	}
 	if source, ok := v.client.(interface{ LastActivity() time.Time }); ok {
@@ -311,7 +333,9 @@ func (s *Server) watchWriter(id string, v *writeSession) {
 				return
 			}
 			if v.deliveryExpired(now) {
-				s.failDelivery(id, v, v.delivering, false)
+				if v.delivering != "" {
+					s.failDelivery(id, v, v.delivering, false)
+				}
 				s.stopWriter(id, v)
 			} else if now.After(v.until) || (now.Sub(v.lastSeen) > writerIdle && v.canRelease(true)) {
 				s.stopWriter(id, v)
@@ -414,16 +438,17 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		s.writeMu.Unlock()
 		return
 	}
-	hash := digest(b.Text)
-	if v.lastKey == b.RequestID && v.lastHash != hash {
+	// Legacy text submissions keep their synchronous HTTP response, but
+	// share the durable queue's retry identity, in-flight marker and receipts.
+	m := queuedMessage{ID: b.RequestID, Mode: "queue", Text: b.Text, Attempting: true}
+	hash := m.hash()
+	if status, reply := v.enqueueResult(m.ID, hash); status != 0 {
 		s.writeMu.Unlock()
-		problem(w, 409, "同一发送编号不能修改正文")
-		return
-	}
-	if v.lastKey == b.RequestID && v.receipt != "" {
-		receipt := v.receipt
-		s.writeMu.Unlock()
-		send(w, 200, map[string]string{"messageId": receipt})
+		if status == 202 {
+			problem(w, 409, "这条消息已在队列中，请先核对投递状态")
+		} else {
+			send(w, status, reply)
+		}
 		return
 	}
 	if v.operating || v.stopping || v.client.Busy() || len(v.box.Items) > 0 {
@@ -431,34 +456,25 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "当前正在回复，请稍后重试")
 		return
 	}
+	next := v.box
+	next.Items = []queuedMessage{m}
+	if err := s.saveOutbox(id, v, next); err != nil {
+		s.writeMu.Unlock()
+		problem(w, 507, "无法确认待发送消息，请核对队列")
+		return
+	}
 	v.operating = true
-	v.lastKey, v.lastHash, v.receipt = b.RequestID, hash, ""
-	v.delivering, v.deliverySince = b.RequestID, time.Now()
+	v.delivering, v.deliverySince = m.ID, time.Now()
 	s.writeMu.Unlock()
-
-	// Finish admission even if the HTTP reply is lost. ACP's durable message key
-	// is scoped to the device and session and survives a new adapter process.
-	receipt, err := v.client.Prompt(b.Text, v.owner+"-"+b.RequestID)
+	s.deliver(id, v, m)
 	s.writeMu.Lock()
-	if cleaner, ok := v.client.(interface{ ClearInFlight() }); ok {
-		cleaner.ClearInFlight()
-	}
-	v.delivering, v.deliverySince = "", time.Time{}
-	v.operating = false
-	v.receipt = receipt
-	if receipt != "" && err == nil {
-		s.recordTitle(id, b.Text)
-	}
-	v.lastSeen = time.Now()
-	if err != nil {
-		s.stopWriter(id, v)
-	}
+	status, reply := v.enqueueResult(m.ID, hash)
 	s.writeMu.Unlock()
-	if err != nil {
+	if status != 200 {
 		problem(w, 502, "发送结果待确认，请核对对话后再重试这条消息")
 		return
 	}
-	send(w, 200, map[string]string{"messageId": receipt})
+	send(w, 200, reply)
 }
 
 func formatSessionTitle(text string) string {

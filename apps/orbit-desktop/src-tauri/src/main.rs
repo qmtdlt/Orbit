@@ -76,6 +76,7 @@ fn main() {
             open_api_report,
             vault::vault,
             core_api::exchange,
+            core_api::renew,
             core_api::binding,
             core_api::manual_lan,
             core_api::pair,

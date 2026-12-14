@@ -359,9 +359,10 @@ type Change struct {
 }
 
 type Batch struct {
-	Reset   bool     `json:"reset"`
-	Cursor  string   `json:"cursor"`
-	Changes []Change `json:"changes"`
+	Reset     bool     `json:"reset"`
+	Truncated bool     `json:"truncated,omitempty"`
+	Cursor    string   `json:"cursor"`
+	Changes   []Change `json:"changes"`
 }
 
 type transcript struct {
@@ -369,6 +370,8 @@ type transcript struct {
 	messages  []Change
 	positions map[string]int
 	builders  map[int]*strings.Builder
+	recent    bool // permit a bounded suffix for a reset, never for /events
+	window    uint64
 	revision  uint64
 	size      int
 	err       error
@@ -504,7 +507,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		return
 	}
 	if !exists {
-		if len(t.messages) >= 50000 {
+		if !t.recent && len(t.messages) >= historyMessages {
 			t.err = ErrHistoryLimit
 			return
 		}
@@ -522,7 +525,7 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		msg.Files = nil
 	}
 	t.size += b.Len()
-	if t.size > 16<<20 {
+	if !t.recent && t.size > historyBytes {
 		t.err = ErrHistoryLimit
 		return
 	}
@@ -550,6 +553,9 @@ func (t *transcript) observe(target string, method string, raw json.RawMessage) 
 		if role == "user" || !slices.Contains(msg.Images, id) {
 			msg.Images = append(msg.Images, id)
 		}
+	}
+	if t.recent {
+		t.trimHistory()
 	}
 }
 

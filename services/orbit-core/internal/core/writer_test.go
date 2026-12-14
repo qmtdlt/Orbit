@@ -63,6 +63,36 @@ func TestWriterReleaseWaitsForWork(t *testing.T) {
 	}
 }
 
+type echoWriter struct {
+	stubWriter
+	since       time.Time
+	permissions []acp.Permission
+}
+
+func (w *echoWriter) AwaitingStartSince() time.Time                        { return w.since }
+func (w *echoWriter) PendingPermissions() []acp.Permission                 { return w.permissions }
+func (w *echoWriter) ClaimPermission(string, string) (func() error, error) { panic("unused") }
+
+func TestEchoTimeoutWithAndWithoutReceipt(t *testing.T) {
+	now := time.Now()
+	c := &echoWriter{since: now}
+	c.busy.Store(true)
+	for _, delivering := range []string{"unconfirmed", ""} {
+		v := writeSession{client: c, delivering: delivering}
+		if delivering != "" {
+			v.deliverySince = now
+		}
+		if v.deliveryExpired(now.Add(74*time.Second)) || !v.deliveryExpired(now.Add(75*time.Second)) {
+			t.Fatalf("stalled turn had no independent timeout for delivering=%q", delivering)
+		}
+		c.permissions = []acp.Permission{{ID: "waiting"}}
+		if v.deliveryExpired(now.Add(time.Hour)) {
+			t.Fatal("stopped before permission was answered")
+		}
+		c.permissions = nil
+	}
+}
+
 func TestDeliveryExpiryExcludesActiveTurnsAndApprovalWait(t *testing.T) {
 	now := time.Now()
 	v := writeSession{client: &stubWriter{}, delivering: "message", deliverySince: now.Add(-2 * time.Minute)}

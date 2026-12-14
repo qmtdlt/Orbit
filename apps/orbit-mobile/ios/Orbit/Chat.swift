@@ -49,9 +49,13 @@ struct Writer: Decodable {
 
     mutating func reuseOutbox(from previous: Writer) {
         guard let version = previous.outboxVersion, version == outboxVersion,
-              let lease = previous.lease, lease == self.lease else { return }
+              previous.lease == lease, lease != nil || (previous.state == "available" && state == "available") else { return }
         outbox = previous.outbox
         receipts = previous.receipts
+    }
+
+    func hasAccepted(_ requestID: String) -> Bool {
+        receipts?[requestID] != nil || outbox?.contains(where: { $0.id == requestID }) == true
     }
 
     func allowsSubmission(chatDelivery: Bool) -> Bool {
@@ -67,21 +71,26 @@ struct Writer: Decodable {
     }
 
     func settingsForNextPrompt(_ selections: [String: String], options: [Option]) -> [String: String]? {
-        guard !selections.isEmpty else { return nil }
         let changed = selections.contains { id, value in
             options.first(where: { $0.id == id })?.currentValue != value
         }
-        // Reverting to the current value may still require a change after an earlier queued prompt.
+        // A later queued message must still use the displayed values if a
+        // previous message changes the writer before this one is delivered.
         guard changed || outbox?.contains(where: { $0.settings != nil }) == true else { return nil }
         var settings = selections
-        // Keep the displayed approval policy even if a model change resets it.
-        if settings["mode"] == nil {
-            settings["mode"] = options.first(where: { $0.id == "mode" })?.currentValue
+        for option in options where PromptIntent.supported.contains(option.id) && settings[option.id] == nil {
+            if !option.currentValue.isEmpty { settings[option.id] = option.currentValue }
         }
-        return settings
+        return settings.isEmpty ? nil : settings
     }
 }
-struct Batch: Decodable { let reset: Bool; let cursor: String; let changes: [Message]; var writer: Writer }
+struct Batch: Decodable {
+    let reset: Bool
+    let cursor: String
+    let changes: [Message]
+    var writer: Writer
+    var truncated: Bool?
+}
 struct Option: Decodable, Identifiable {
     var id: String { configId }
     let configId, currentValue: String
@@ -262,6 +271,34 @@ struct PendingPrompt: Decodable, Sendable {
     }
 }
 
+// An edited queue entry carries its own one-shot choices. They must not
+// overwrite the next-turn selection or be cleared by a writer lease change.
+struct PromptIntent {
+    static let supported: Set<String> = ["model", "reasoning_effort", "fast-mode", "mode"]
+    let mode: ChatSendMode?
+    var settings: [String: String]
+
+    init(_ prompt: PendingPrompt) {
+        mode = prompt.mode.flatMap(ChatSendMode.init(rawValue:))
+        settings = prompt.settings ?? [:]
+    }
+
+    func validate(options: [Option]) throws {
+        let switchingModel = settings["model"].map { model in
+            model != options.first(where: { $0.id == "model" })?.currentValue
+        } ?? false
+        for (id, value) in settings {
+            // These choices are replaced on model change. Core validates
+            // them against the new model before actually executing the prompt.
+            if switchingModel && (id == "reasoning_effort" || id == "fast-mode") { continue }
+            guard Self.supported.contains(id), let option = options.first(where: { $0.id == id }),
+                  option.currentValue == value || option.options.contains(where: { $0.value == value }) else {
+                throw OrbitFailure(message: "此消息的发送设置已不可用，请检查模型、思考程度、速度和操作批准后重发。")
+            }
+        }
+    }
+}
+
 private typealias Pending = PendingPrompt
 
 private struct OutgoingMessage {
@@ -327,19 +364,21 @@ private struct OutgoingMessage {
     var writer = Writer(state: "loading")
     var live: Live?
     private let preferences: SessionPreferences
+    private var draftIntent: PromptIntent?
     private var nextSettings: [String: String] {
         guard let pending = core.nextTurnSettings[sessionID], pending.lease == writer.lease else { return [:] }
         return pending.values
     }
     var composerOptions: [Option] {
-        let selections = nextSettings
+        let selections = draftIntent?.settings ?? nextSettings
         return (live?.options ?? []).map { option in
             guard let value = selections[option.id] else { return option }
             return Option(configId: option.id, currentValue: value, options: option.options)
         }
     }
     var needsNewTurn: Bool {
-        writer.settingsForNextPrompt(nextSettings, options: live?.options ?? []) != nil
+        if let draftIntent { return draftIntent.mode == .queued || !draftIntent.settings.isEmpty }
+        return !nextSettings.isEmpty && writer.settingsForNextPrompt(nextSettings, options: live?.options ?? []) != nil
     }
     var canSelectSettings: Bool {
         writer.lease != nil && !action && (writer.state == "ready" || writer.state == "busy")
@@ -356,6 +395,12 @@ private struct OutgoingMessage {
         guard canSelectSettings, let lease = writer.lease,
               let option = live?.options?.first(where: { $0.id == id }),
               option.options.contains(where: { $0.value == value }) else { return }
+        if var intent = draftIntent {
+            intent.settings[id] = value
+            intent.settings = writer.settingsForNextPrompt(intent.settings, options: live?.options ?? []) ?? intent.settings
+            draftIntent = intent
+            return
+        }
         if writer.state == "ready", live?.running != true {
             await perform("config", body: ["configId": id, "value": value])
             return
@@ -529,6 +574,7 @@ private struct OutgoingMessage {
         guard !Task.isCancelled, !closed else { return }
         var firstSync = true
         var unlistedCount = 0
+        var historyLimited = false
         if !restoredHistory {
             let savedPending = await Pending.read(pendingFile)
             let saved = await core.cache.transcript(sessionID)
@@ -549,6 +595,7 @@ private struct OutgoingMessage {
                 revision += 1
             }
         }
+        var checkGrant = pending != nil || core.unconfirmed.hasPendingMessage(for: sessionID)
         while !Task.isCancelled {
             let generation = writeGeneration
             let canRecoverEdit = (checkEdit || queuedEditID != nil) && !core.queueEditsInFlight.contains(sessionID)
@@ -556,19 +603,38 @@ private struct OutgoingMessage {
             historyPass += 1
             let pass = historyPass
             do {
+                if checkGrant {
+                    // A ticket can remain valid while its write grant changes.
+                    // Check before reconciling receipts or exposing a recovered edit.
+                    try await core.refreshHost(force: true)
+                    guard core.isPaired, !Task.isCancelled else { return }
+                    checkGrant = false
+                }
                 // Only echo a version advertised by this writer. Use the
                 // original snapshot if a local queue edit races the response.
                 let previous = writer
                 var fields = ["cursor": cursor]
                 fields["outboxVersion"] = previous.outboxVersion
                 var batch: Batch
-                do {
-                    batch = try await core.request(base + "updates", fields)
-                } catch let failure as OrbitFailure where failure.status == 400 && previous.outboxVersion != nil {
-                    // A downgraded Core rejects unknown fields.
-                    batch = try await core.request(base + "updates", ["cursor": cursor])
+                if historyLimited {
+                    // Do not keep replaying an unreadable transcript. Preserve
+                    // the cached history while still following writer changes.
+                    let status: Writer = try await core.request(base + "writer")
+                    batch = Batch(reset: false, cursor: cursor, changes: [], writer: status)
+                } else {
+                    do {
+                        batch = try await core.request(base + "updates", fields)
+                    } catch let failure as OrbitFailure where failure.status == 400 && previous.outboxVersion != nil {
+                        // A downgraded Core rejects unknown fields.
+                        batch = try await core.request(base + "updates", ["cursor": cursor])
+                    }
+                    batch.writer.reuseOutbox(from: previous)
                 }
-                batch.writer.reuseOutbox(from: previous)
+                if let scope = core.record.writeScope, (scope == "read") != (batch.writer.state == "readOnly") {
+                    // A permission change can arrive in updates before /host.
+                    // Renew the grant namespace before reusing a pending draft.
+                    try await core.refreshHost(force: true)
+                }
                 if !batch.changes.isEmpty { await layouts.prepare(batch.changes) }
                 guard !Task.isCancelled, core.isPaired else { return }
                 // Older hosts do not return delivery IDs. Only match new history rows
@@ -624,16 +690,17 @@ private struct OutgoingMessage {
                     needsCreatedLease = false
                     setWriter(batch.writer)
                 }
-                if !action, let item = pending,
-                   batch.writer.receipts?[item.requestId] != nil || batch.writer.outbox?.contains(where: { $0.id == item.requestId }) == true {
+                if !action, let item = pending, batch.writer.hasAccepted(item.requestId) {
                     clearPending(accepted: true)
                     notice = nil
                 }
-                syncError = nil
+                syncError = historyLimited ? "会话历史超过读取上限，仍可查看队列状态。" : nil
+                if batch.truncated == true && batch.reset { notice = "会话较长，已加载最近的消息。" }
                 syncDisconnected = false
                 core.refreshHostAfterSync()
                 if saveHistory { await core.cache.save(history, cursor: cursor, for: sessionID) }
-                if canRecoverEdit, generation == writeGeneration, batch.writer.lease != nil,
+                if canRecoverEdit, generation == writeGeneration,
+                   batch.writer.lease != nil || batch.writer.state == "available",
                    let receipts = batch.writer.receipts,
                    queuedEditID == nil || batch.writer.outbox?.contains(where: { $0.id == queuedEditID }) != true {
                     let edit = await Pending.read(editFile)
@@ -659,16 +726,21 @@ private struct OutgoingMessage {
                 guard !Task.isCancelled, core.isPaired else { return }
                 syncDisconnected = error is URLError
                 if let failure = error as? OrbitFailure {
+                    if failure.code == "history_limit" && !historyLimited {
+                        historyLimited = true
+                        continue
+                    }
                     syncError = failure.code == "core_busy" ? "电脑正忙，稍后自动重试。" : failure.message
                     if failure.status == 404 || failure.status == 401 {
                         guard generation == writeGeneration else { continue }
                         writeGeneration += 1
                         setWriter(Writer(state: "loading"))
                         sessionUnavailable = failure.status == 404
-                        if sessionUnavailable {
+                        if sessionUnavailable && unlistedCount == 0 {
                             Task { _ = try? await core.refreshHost(force: true) }
                         }
-                        if failure.code == "session_missing" || failure.status == 401 {
+                        if failure.status == 401 { return }
+                        if failure.code == "session_missing" {
                             history = []
                             cursor = ""
                             revision += 1
@@ -679,7 +751,10 @@ private struct OutgoingMessage {
                         // Preserve the cursor, the visible history and any unsent text.
                         unlistedCount += 1
                         syncError = "电脑暂时找不到这个会话。"
-                        if unlistedCount >= 3 { return }
+                        // After a lost first receipt the durable row can precede
+                        // catalog visibility. Keep the same request ID throughout.
+                        let firstUnconfirmed = pending != nil || FileManager.default.fileExists(atPath: firstFile.path)
+                        if unlistedCount >= (firstUnconfirmed ? 9 : 3) { return }
                     }
                 } else if let network = error as? URLError {
                     syncError = OrbitHTTP.connectionMessage(network) + "正在重连。"
@@ -690,7 +765,8 @@ private struct OutgoingMessage {
             guard !Task.isCancelled else { return }
             if historyRequested && syncError == nil { continue }
             let settling = live?.phase == "idle" && writer.state == "busy" && writer.delivering != nil
-            let delay: Duration = syncError != nil ? .seconds(syncDisconnected || unlistedCount > 0 ? 2 : 5)
+            let retrySeconds = unlistedCount > 0 ? min(10, unlistedCount * 2) : (syncDisconnected ? 2 : 5)
+            let delay: Duration = syncError != nil ? .seconds(retrySeconds)
                 : (previews.awaitingHistory || settling ? .milliseconds(450) : .seconds(3))
             let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
             historyWait = wait
@@ -968,8 +1044,13 @@ private struct OutgoingMessage {
             if lease == nil && needsCreatedLease {
                 // A newly created session already owns a writer, even before
                 // the first history request has returned its lease.
-                let batch: Batch? = try? await core.request(base + "updates", ["cursor": ""])
-                lease = batch?.writer.lease
+                if core.hostInfo["writerStatus"] == "1" {
+                    let status: Writer? = try? await core.request(base + "writer")
+                    lease = status?.lease
+                } else {
+                    let batch: Batch? = try? await core.request(base + "updates", ["cursor": ""])
+                    lease = batch?.writer.lease
+                }
             }
             guard let lease else { return }
             var fields: [String: Any] = ["lease": lease]
@@ -1012,6 +1093,7 @@ private struct OutgoingMessage {
         draft = edit.text
         images = edit.pictures
         files = edit.files ?? []
+        draftIntent = PromptIntent(edit)
         discardEdit()
         notice = nil
     }
@@ -1021,14 +1103,17 @@ private struct OutgoingMessage {
             next.draft = draft
             next.images = images
             next.files = files
+            next.draftIntent = draftIntent
         } else if let item = pending {
             next.draft = item.text
             next.images = item.pictures
             next.files = item.files ?? []
+            next.draftIntent = PromptIntent(item)
         } else if let item = await Pending.read(firstFile) {
             next.draft = item.text
             next.images = item.pictures
             next.files = item.files ?? []
+            next.draftIntent = PromptIntent(item)
         }
     }
 
@@ -1043,8 +1128,8 @@ private struct OutgoingMessage {
     // Editing takes a message out of Core's queue. Never remove it until all
     // attachments are available, or populate the composer before Core agrees.
     func updateQueue(_ operation: QueueAction, id: String) async -> Bool {
-        guard !action, pending == nil, !loadingAttachment, let lease = writer.lease else { return false }
-        guard let item = writer.waitingItems.first(where: { $0.id == id }), writer.delivering != id else {
+        guard !action, pending == nil, !loadingAttachment else { return false }
+        guard writer.waitingItems.contains(where: { $0.id == id }), writer.delivering != id else {
             notice = "消息已开始投递或已移出队列。"
             requestHistory()
             return false
@@ -1064,6 +1149,13 @@ private struct OutgoingMessage {
             requestHistory()
         }
         do {
+            // A restarted Core can expose our durable queue before a writer
+            // exists. It stays paused until an explicit retry, even on takeover.
+            let lease = try await acquireWriter()
+            guard !closed, writer.lease == lease, writer.delivering != id,
+                  let item = writer.waitingItems.first(where: { $0.id == id }) else {
+                throw OrbitFailure(message: "消息状态已更新，请重新确认队列。")
+            }
             if operation == .edit {
                 editingQueueID = id
                 let restored: QueuedAttachments
@@ -1077,12 +1169,13 @@ private struct OutgoingMessage {
                       writer.outbox?.contains(where: { $0.id == id }) == true else {
                     throw OrbitFailure(message: "消息状态已更新，无法取回。")
                 }
-                let backup = Pending(requestId: id, text: item.text, images: restored.images, files: restored.files)
+                let backup = Pending(requestId: id, text: item.text, mode: item.mode, settings: item.settings,
+                                     images: restored.images, files: restored.files)
                 edit = backup
                 queuedEditID = nil
                 _ = try await backup.prepare(savingTo: editFile, forUpload: false)
                 guard core.isPaired else {
-                    discardEdit()
+                    if !core.awaitingRenewal { discardEdit() }
                     throw CancellationError()
                 }
                 try Task.checkCancellation()
@@ -1109,7 +1202,7 @@ private struct OutgoingMessage {
                     try? FileManager.default.removeItem(at: firstFile)
                 }
                 if let edit {
-                    if Task.isCancelled { checkEdit = true }
+                    if Task.isCancelled || closed || !core.isPaired { checkEdit = true }
                     else { restore(edit) }
                 }
             case .sendNow:
@@ -1151,12 +1244,18 @@ private struct OutgoingMessage {
             guard !hasAttachments else { notice = "请先移除附件，目标只支持文字。"; return false }
             guard objective.utf16.count <= 4000 else { notice = "目标最多 4000 个字符。"; return false }
         }
-        let settings = writer.settingsForNextPrompt(nextSettings, options: live?.options ?? [])
-        if settings != nil && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1") {
+        let mode = queueOnly ? ChatSendMode.queued : (draftIntent?.mode ?? requested)
+        let selected = draftIntent?.settings ?? nextSettings
+        let settings: [String: String]?
+        if let draftIntent, !draftIntent.settings.isEmpty {
+            settings = draftIntent.settings
+        } else {
+            settings = mode == .queued ? writer.settingsForNextPrompt(selected, options: live?.options ?? []) : nil
+        }
+        if settings != nil && !core.hostInfo.isEmpty && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1") {
             notice = "当前电脑端不支持带新设置排队，请等本轮结束后发送，或更新 Orbit Core。"
             return false
         }
-        let mode = queueOnly ? ChatSendMode.queued : requested
         let item = Pending(requestId: UUID().uuidString, text: text,
                            mode: core.chatDelivery || core.hostInfo.isEmpty ? mode.rawValue : nil,
                            settings: settings, images: images, files: files)
@@ -1166,6 +1265,7 @@ private struct OutgoingMessage {
         }
         pending = item
         let original = draft
+        draftIntent = nil
         draft = ""
         images = []
         files = []
@@ -1208,6 +1308,7 @@ private struct OutgoingMessage {
             guard core.isPaired, core.pendingRequestIDs[sessionID] == item.requestId else { return }
             if !closed && draft.isEmpty && !hasAttachments && !loadingAttachment {
                 draft = original ?? item.text
+                draftIntent = PromptIntent(item)
                 images = item.pictures
                 files = item.files ?? []
                 core.pendingRequestIDs[sessionID] = nil
@@ -1223,7 +1324,7 @@ private struct OutgoingMessage {
         }
         guard core.isPaired else {
             // Unpairing may have removed the directory during background encoding.
-            if needsSave { try? FileManager.default.removeItem(at: pendingFile) }
+            if needsSave && !core.awaitingRenewal { try? FileManager.default.removeItem(at: pendingFile) }
             return
         }
         guard core.pendingRequestIDs[sessionID] == item.requestId else { return }
@@ -1231,9 +1332,37 @@ private struct OutgoingMessage {
         var submitted = false
         do {
             // A cold-start chat can acquire its lease before /host returns.
-            if core.hostInfo.isEmpty { try await core.refreshHost() }
+            if core.hostInfo.isEmpty || original == nil { try await core.refreshHost(force: true) }
+            if original == nil, core.hostInfo["writerStatus"] == "1" {
+                // A previous response can be lost just before ticket renewal.
+                // Reconcile the original ID before sending a retry or taking a lease.
+                let status: Writer = try await core.request(base + "writer")
+                guard core.isPaired else { return }
+                writeGeneration += 1
+                setWriter(status)
+                if status.hasAccepted(item.requestId) {
+                    resolveOutgoing(item.requestId, as: status.receipts?[item.requestId])
+                    clearPending(accepted: true)
+                    requestHistory()
+                    return
+                }
+            }
+            if item.settings != nil && (!core.chatDelivery || core.hostInfo["queuedSettings"] != "1") {
+                throw OrbitFailure(message: "电脑不支持这条消息的设置，请更新 Orbit Core。")
+            }
             let lease = try await acquireWriter()
             guard writer.lease == lease, core.isPaired else { requestHistory(); return }
+            if original != nil, item.settings != nil {
+                let options: [Option]
+                if let current = live?.options, liveConfirmed {
+                    options = current
+                } else {
+                    let current: Live = try await core.request(base + "live", ["lease": lease, "after": 0])
+                    options = current.options ?? []
+                }
+                try PromptIntent(item).validate(options: options)
+                guard writer.lease == lease, core.isPaired else { requestHistory(); return }
+            }
             let mode = core.chatDelivery ? item.mode : nil
             let showInTranscript = mode != "queue" || (writer.state == "ready" && live?.running != true)
             if showInTranscript {
@@ -1269,7 +1398,15 @@ private struct OutgoingMessage {
             awaitingStart = nil
             // An unsuccessful first connection cannot have submitted a prompt.
             // A retry may already have reached Core. Preserve its original ID.
+            guard core.isPaired else { return }
             let status = (error as? OrbitFailure)?.status ?? 0
+            if (error as? OrbitFailure)?.code == "request_withdrawn" {
+                resolveOutgoing(item.requestId, as: nil)
+                clearPending()
+                notice = "这条消息已撤回，未重复发送。"
+                requestHistory()
+                return
+            }
             let safeToEdit = submitted ? [400, 413, 429, 507].contains(status) : original != nil
             if !closed && safeToEdit {
                 resolveOutgoing(item.requestId, as: nil)
@@ -1277,6 +1414,7 @@ private struct OutgoingMessage {
                 // composer is still empty. Never replace the next draft.
                 if draft.isEmpty && !hasAttachments && !loadingAttachment {
                     draft = original ?? item.text
+                    draftIntent = PromptIntent(item)
                     images = item.pictures
                     files = item.files ?? []
                     clearPending()

@@ -43,6 +43,9 @@ paths:
                   chatFiles: {const: '1', description: 支持在提问时附带原文件}
                   outboxSendNow: {const: '1', description: 支持把已排队的消息立刻送入当前会话}
                   outboxFile: {const: '1', description: 支持取回待发送消息中的原文件}
+                  writerStatus: {const: '1', description: 支持独立读取写入状态和本设备的持久队列}
+                  writeScope: {type: string, description: 当前写授权的标识，只读时为 read。标识变化后不得复用旧待发记录。}
+                  queuedSettings: {const: '1', description: 支持按条保存会话设置}
                   releaseWhenIdle: {const: '1', description: 支持关闭对话时请求空闲后自动释放写入权}
         default: {$ref: '#/components/responses/Error'}
   /v1/usage/{provider}:
@@ -197,7 +200,7 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/Project'}
                   unavailableAgents:
-                    description: 暂时无法列出会话的助手。保留手动添加的项目，会话数量可能不完整。
+                    description: 本次未完成刷新的助手。可能返回上次成功的快照或只有手工添加的项目。客户端保留该助手缺失的离线记录，直到一次成功的完整刷新。
                     type: array
                     items: {type: string, enum: [Codex, Antigravity]}
                   sessions:
@@ -346,11 +349,74 @@ paths:
         '409':
           description: 其他设备占用、正在处理、仍有待发送消息或归档中。
         default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/writer:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    get:
+      description: 独立查询写入状态，无需加载历史或申请租约。没有写入器时，有提问权限的原设备能看到本次授权下已保存的队列及回执。
+      responses:
+        '200':
+          description: 当前会话写入状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Writer'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/sessions/{id}/updates:
+    parameters:
+      - {$ref: '#/components/parameters/session'}
+    post:
+      description: 历史内容和待发送队列分别同步。客户端保留了同一授权、同一租约或同为 available 时的完整队列和回执，才可回传服务端提供的 outboxVersion。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                cursor: {type: string, description: 上次读取的历史游标，初次读取可为空}
+                outboxVersion: {type: string, description: 上次收到的队列版本。旧版 Core 未提供时省略。}
+      responses:
+        '200':
+          description: reset 为 true 时替换历史。版本相同的队列沿用请求时的快照，其余写入状态始终使用本次响应。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reset, cursor, changes, writer]
+                properties:
+                  reset: {type: boolean}
+                  truncated: {type: boolean, description: 重置时只返回最近一段历史，最多 512 条、正文合计最多 2 MiB。仍使用响应游标继续增量读取。}
+                  cursor: {type: string}
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, role, text]
+                      properties:
+                        id: {type: string}
+                        role: {type: string}
+                        text: {type: string}
+                        append: {type: boolean}
+                        images: {type: array, items: {type: string}}
+                        files: {type: array, items: {type: string}}
+                  writer: {$ref: '#/components/schemas/Writer'}
+        '413':
+          description: history_limit 表示无法安全恢复历史或取得可用游标。停止重复全量请求，可单独查询 writer。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, error]
+                properties:
+                  code: {const: history_limit}
+                  error: {type: string}
+        default: {$ref: '#/components/responses/Error'}
   /v1/sessions/{id}/takeover:
     parameters:
       - {$ref: '#/components/parameters/session'}
     post:
-      description: 在首次发送或使用会话设置等操作时申请写入权。单纯阅读和编辑草稿无需调用。同一设备再次申请返回已有状态。
+      description: 在首次发送或使用会话设置等操作时申请写入权。单纯阅读和编辑草稿无需调用。同一设备再次申请返回已有状态。接手时从磁盘恢复的队列保持暂停，原设备可以移除、编辑或显式重试队首。
       requestBody:
         required: true
         content:
@@ -380,6 +446,7 @@ paths:
                 requestId: {type: string, pattern: '^[a-zA-Z0-9_-]{16,80}$', description: 每条新提问使用唯一编号。重试沿用原编号和正文。}
                 text: {type: string, description: 最多 32768 个 UTF-8 字节。带附件时可为空。}
                 mode: {enum: [queue, steer], description: chatDelivery 为字符串 1 时可用。queue 等待当前回合结束，steer 可加入当前回合。省略时沿用旧的同步文本发送。}
+                settings: {$ref: '#/components/schemas/PromptSettings'}
                 image:
                   $ref: '#/components/schemas/ImageBlock'
                 images:
@@ -427,7 +494,7 @@ paths:
               properties:
                 lease: {type: string}
                 id: {type: string}
-                action: {enum: [retry, remove, sendNow], description: sendNow 优先投递指定的排队消息，沿用原消息编号和附件。}
+                action: {enum: [retry, remove, sendNow], description: retry 重试队首可恢复暂停的队列。remove 同时保留 30 天的撤回记录，编辑后重新发送需换用新编号。sendNow 优先投递指定的排队消息，沿用原消息编号和附件。}
       responses:
         '200': {description: 已更新待发送消息}
         default: {$ref: '#/components/responses/Error'}
@@ -539,6 +606,8 @@ paths:
                 epoch: {type: integer, minimum: 0}
                 offset: {type: integer, minimum: 0, description: 已收到的当前回复 UTF-8 字节数}
                 activityVersion: {type: integer, minimum: 1, description: 仅在同一租约上回传上次收到的工具记录版本。旧主机未提供版本时省略。}
+                thoughtVersion: {type: integer, minimum: 1, description: 同一租约上收到的思考内容版本，未提供时省略。}
+                planVersion: {type: integer, minimum: 1, description: 同一租约上收到的计划版本，未提供时省略。}
       responses:
         '200':
           description: 当前回合的实时预览。append 为 true 时追加正文，否则替换预览。历史以 updates 为准。
@@ -565,6 +634,16 @@ paths:
                   permissions: {$ref: '#/components/schemas/PendingPermissions'}
                   latestActivityId: {type: string, description: 最近一次收到工具更新的活动编号}
                   activityVersion: {type: integer, minimum: 1, description: 与请求版本相同时可省略 activity 并沿用已有记录。其他情况以本次列表为准，缺失视为空。}
+                  thoughtVersion: {type: integer, minimum: 1, description: 版本与请求相同且缺少 thought 时沿用旧值，否则使用当前响应。}
+                  thought: {type: string}
+                  planVersion: {type: integer, minimum: 1, description: 版本与请求相同且缺少 plan 时沿用旧值，否则使用当前响应。}
+                  plan:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        content: {type: string}
+                        status: {type: string}
                   activity:
                     type: array
                     items:
@@ -710,6 +789,15 @@ components:
         type: {const: image}
         mimeType: {enum: [image/jpeg, image/png, image/gif]}
         data: {type: string, contentEncoding: base64, description: 单张最多 8 MiB。}
+    PromptSettings:
+      type: object
+      description: 仅 queue 模式可用。按发送时选项核对并应用，未确认时保留失败项。
+      additionalProperties: false
+      properties:
+        model: {type: string}
+        reasoning_effort: {type: string}
+        fast-mode: {type: string}
+        mode: {type: string}
     QueuedMessage:
       type: object
       required: [id, text, mode]
@@ -717,6 +805,8 @@ components:
         id: {type: string}
         text: {type: string}
         mode: {enum: [queue, steer]}
+        settings: {$ref: '#/components/schemas/PromptSettings'}
+        settingsFailed: {type: boolean, description: 配置或恢复原设置时未能核对成功}
         image: {type: string, description: 单张图片编号}
         images: {type: array, items: {type: string}, description: 多张图片按选择顺序排列的编号}
         files:
@@ -727,7 +817,7 @@ components:
             properties:
               id: {type: string, pattern: '^[a-f0-9]{64}$'}
               name: {type: string}
-        failed: {type: boolean, description: 投递未确认，可以用原编号重试或移除}
+        failed: {type: boolean, description: 投递未确认或恢复的队首等待确认。核对历史后可以用原编号重试或移除。}
         sendNow: {type: boolean, description: 已请求优先投递，无需等待当前回复结束}
     PendingPermissions:
       type: array
@@ -754,6 +844,7 @@ components:
       required: [state]
       properties:
         permissions: {$ref: '#/components/schemas/PendingPermissions'}
+        outboxVersion: {type: string, description: 队列和回执版本，含无租约的已保存状态。与请求相同时省略 outbox 且 receipts 为 null，客户端复用两者。换租约或版本变化后缺失的 outbox 表示队列已空。}
         outbox: {type: array, items: {$ref: '#/components/schemas/QueuedMessage'}}
         suggestion:
           type: object
@@ -776,4 +867,4 @@ components:
             required: [error]
             properties:
               error: {type: string}
-              code: {type: string, description: session_occupied 表示另一台 Orbit 设备占用，thread_active_writer 表示外部 Codex 仍持有会话。保留草稿并允许稍后重试。session_unlisted 表示目录暂未列出会话，客户端应保留历史。session_missing 表示助手已确认会话被移除或归档。}
+              code: {type: string, description: request_withdrawn 表示该编号已撤回，不可原号重发。session_occupied 表示另一台 Orbit 设备占用，thread_active_writer 表示外部 Codex 仍持有会话。保留草稿并允许稍后重试。session_unlisted 表示目录暂未列出会话，客户端应保留历史。session_missing 表示助手已确认会话被移除或归档。}

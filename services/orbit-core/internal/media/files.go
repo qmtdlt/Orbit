@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -60,14 +61,24 @@ func (s Store) filePath(session string, ref FileRef) (string, error) {
 }
 
 func (s Store) PutFile(session string, ref FileRef, data []byte) error {
+	if len(data) > MaxAttachmentBytes || ID(data) != ref.ID {
+		return os.ErrInvalid
+	}
 	path, err := s.filePath(session, ref)
 	if err != nil {
 		return err
 	}
-	if _, err = os.Stat(path); os.IsNotExist(err) {
-		return AtomicWrite(path, data)
+	if _, err = s.ReadFile(session, ref); err == nil {
+		return nil
 	}
-	return err
+	// A fresh upload can repair a damaged cache. Do not follow an
+	// unexpected non-regular entry or overwrite it as part of a retry.
+	if info, statErr := os.Lstat(path); statErr == nil && !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	} else if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	return AtomicWrite(path, data)
 }
 
 // ReadFile rejects local attachments that have changed since they were queued.
@@ -101,16 +112,26 @@ func (s Store) ReadFile(session string, ref FileRef) ([]byte, error) {
 	return data, nil
 }
 
-func (s Store) FileBlock(session string, ref FileRef) (Block, error) {
+func (s Store) FileBlock(session string, ref FileRef, requestKey string) (Block, error) {
+	data, err := s.ReadFile(session, ref)
+	if err != nil {
+		return Block{}, err
+	}
 	path, err := s.filePath(session, ref)
 	if err != nil {
 		return Block{}, err
 	}
-	if _, err = os.Stat(path); err != nil {
+	// A tool can edit its input long after the prompt is acknowledged.
+	// Never expose the shared content-addressed file to a running task.
+	// Repeating the same request must also reproduce the same file URI.
+	path = filepath.Join(filepath.Dir(path), "turn-"+ID([]byte(requestKey)), filepath.Base(path))
+	if err = AtomicWrite(path, data); err != nil {
 		return Block{}, err
 	}
 	return Block{Type: "resource_link", Name: ref.Name, URI: fileURI(path)}, nil
 }
+
+var turnDirectory = regexp.MustCompile(`^turn-[a-f0-9]{64}$`)
 
 func fileURI(local string) string {
 	local = filepath.ToSlash(local)
@@ -139,6 +160,15 @@ func (s Store) MentionedFile(session, text string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	local, err := s.filePath(session, FileRef{Name: name, ID: path.Base(path.Dir(uri.Path))})
+	dir := path.Dir(uri.Path)
+	turn := ""
+	if candidate := path.Base(dir); turnDirectory.MatchString(candidate) {
+		turn = candidate
+		dir = path.Dir(dir)
+	}
+	local, err := s.filePath(session, FileRef{Name: name, ID: path.Base(dir)})
+	if err == nil && turn != "" {
+		local = filepath.Join(filepath.Dir(local), turn, filepath.Base(local))
+	}
 	return name, err == nil && fileURI(local) == link
 }

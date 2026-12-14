@@ -109,7 +109,7 @@ enum OrbitHTTP {
     // project sessions URL as a GET creates a conversation.
     static func readTimeout(_ path: String, body: [String: Any]?) -> TimeInterval? {
         switch (route(path), body == nil) {
-        case ("v1/host", true): return 7
+        case ("v1/host", true), ("v1/sessions/{id}/writer", true): return 7
         case ("v1/sessions/{id}/images/{image}", true), ("v1/sessions/{id}/reply-image", false): return 45
         case ("v1/sessions/{id}/outbox/file", false): return 105
         case ("v1/conversations", true), ("v1/projects", true), ("v1/projects/{id}/sessions", true): return 30
@@ -267,6 +267,52 @@ struct PairedHost: Codable, Equatable {
     var lan: LANIdentity?
     var workspaceHost: String?
 
+    // Kept in the local keychain only. A retired credential must not be reused
+    // for HTTP, even if its original storage namespace survives ticket rotation.
+    var originalScope: String?
+    var promptScope: String?
+    var writeScope: String?
+    var renewal: Renewal?
+    struct Renewal: Codable, Equatable {
+        let root, member: String
+    }
+    var dataKey: String { originalScope ?? credentials.ticket }
+    var promptKey: String { promptScope ?? dataKey }
+
+    var ticketBinding: String {
+        SHA256.hash(data: Data(credentials.ticket.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func matches(_ host: SpaceHost, identity: Renewal) -> Bool {
+        renewal == identity && workspaceHost == host.id && !host.removed && credentials.origin == host.origin
+    }
+
+    mutating func inheritRoute(from previous: PairedHost) {
+        policy = previous.policy ?? policy
+        if previous.lan?.key == lan?.key { lan?.lastAddress = previous.lan?.lastAddress }
+    }
+
+    mutating func inheritData(from previous: PairedHost, renewedFrom: String?) -> Bool {
+        guard previous.ticketBinding == renewedFrom, workspaceHost != nil,
+              previous.workspaceHost == workspaceHost, previous.credentials.origin == credentials.origin else { return false }
+        originalScope = previous.dataKey
+        promptScope = previous.promptScope
+        writeScope = previous.writeScope
+        nickname = previous.nickname ?? nickname
+        inheritRoute(from: previous)
+        return true
+    }
+
+    // A write grant can be revoked and reissued without changing the ticket.
+    // Never let a previous pending send cross that boundary.
+    mutating func updateWriteScope(_ value: String?) -> Bool {
+        guard let value, value != writeScope else { return false }
+        let changed = writeScope != nil || value == "read"
+        writeScope = value
+        if changed { promptScope = UUID().uuidString }
+        return changed
+    }
+
     var originKey: String {
         let url = credentials.origin
         return (url.host ?? "").lowercased() + ":" + String(url.port ?? 443)
@@ -281,7 +327,7 @@ struct SessionPreferences {
     init(host: PairedHost, agent: ProjectAgent, defaults: UserDefaults = .standard) {
         // Preserve existing model and effort keys. Approval belongs to one pairing only.
         let prefix = agent == .antigravity ? "orbit.last.agy." : "orbit.last."
-        let scope = Data((host.originKey + "/" + host.credentials.ticket).utf8)
+        let scope = Data((host.originKey + "/" + host.promptKey).utf8)
         self.prefix = prefix
         modeKey = prefix + "mode." + Data(SHA256.hash(data: scope)).base64EncodedString()
         self.defaults = defaults
@@ -316,6 +362,9 @@ struct SessionPreferences {
     let history = RecentHistory()
     let workspace = Workspace()
     private(set) var devices: [Connection] = []
+    // Save suspended and active pairings together. A crash cannot publish a
+    // rotated ticket without its namespace or expose a suspended connection.
+    @ObservationIgnored private var suspended: [PairedHost] = []
     private(set) var loaded = false
     var notice: String?
 
@@ -382,7 +431,8 @@ struct SessionPreferences {
                 records = []
             }
             Vault.remove("paired")
-            devices = records.map { Connection(record: $0, store: self) }
+            suspended = records.filter { $0.renewal != nil }
+            devices = records.filter { $0.renewal == nil }.map { Connection(record: $0, store: self) }
             loaded = true
             notice = nil
             do {
@@ -393,11 +443,52 @@ struct SessionPreferences {
         } catch { notice = error.localizedDescription }
     }
 
-    func add(_ record: PairedHost) throws {
+    fileprivate func suspend(_ device: Connection) {
+        guard device.isPaired, let root = workspace.roster?.root, !workspace.localKey.isEmpty,
+              device.record.workspaceHost != nil else { return }
+        var retired = device.record
+        retired.renewal = .init(root: root, member: workspace.localKey)
+        let next = devices.filter { $0 !== device }
+        do {
+            try Vault.save(next.map(\.record) + suspended + [retired], key: "paired-hosts")
+            suspended.append(retired)
+            devices = next
+            device.suspendForRenewal()
+            notice = "正在重新确认电脑访问权限。"
+        } catch { notice = error.localizedDescription }
+    }
+
+    func previousPairing(for host: SpaceHost) -> PairedHost? {
+        guard let root = workspace.roster?.root else { return nil }
+        let identity = PairedHost.Renewal(root: root, member: workspace.localKey)
+        return suspended.first { $0.matches(host, identity: identity) }
+    }
+
+    func forgetSuspended(where remove: (PairedHost) -> Bool) throws {
+        let removed = suspended.filter(remove)
+        guard !removed.isEmpty else { return }
+        let next = suspended.filter { !remove($0) }
+        try Vault.save(devices.map(\.record) + next, key: "paired-hosts")
+        suspended = next
+        for record in removed {
+            Connection(record: record, store: self).discardCache()
+            history.forget(host: record.originKey)
+        }
+    }
+
+    func add(_ newRecord: PairedHost, renewedFrom: String? = nil) throws {
+        var record = newRecord
         guard loaded else { throw OrbitFailure(message: "请先解锁并重新读取设备列表。") }
         if let existing = devices.first(where: { $0.record.credentials == record.credentials }) {
             try update(existing, name: record.name, os: record.os, lan: record.lan)
             return
+        }
+        let previous = suspended.first { $0.originKey == record.originKey }
+        var continuity = false
+        if let previous, let roster = workspace.roster,
+           let host = roster.hosts.first(where: { $0.id == record.workspaceHost }),
+           previous.matches(host, identity: .init(root: roster.root, member: workspace.localKey)) {
+            continuity = record.inheritData(from: previous, renewedFrom: renewedFrom)
         }
         let connection = Connection(record: record, store: self)
         let replaced = devices.first { $0.record.originKey == record.originKey }
@@ -411,8 +502,14 @@ struct SessionPreferences {
         } else {
             next.append(connection)
         }
-        try Vault.save(next.map(\.record), key: "paired-hosts")
+        let waiting = suspended.filter { $0.originKey != record.originKey }
+        try Vault.save(next.map(\.record) + waiting, key: "paired-hosts")
+        suspended = waiting
         devices = next
+        if let previous, !continuity {
+            Connection(record: previous, store: self).discardCache()
+            history.forget(host: previous.originKey)
+        }
         replaced?.discardCache()
         notice = nil
         workspace.schedule(self, enroll: workspace.owner)
@@ -426,7 +523,7 @@ struct SessionPreferences {
             if reason == nil, let id = record.workspaceHost {
                 try workspace.pause(id, paused: true, store: self)
             }
-            try Vault.save(next.map(\.record), key: "paired-hosts")
+            try Vault.save(next.map(\.record) + suspended, key: "paired-hosts")
             devices = next
             device.discardCache()
             history.forget(host: record.originKey)
@@ -439,7 +536,7 @@ struct SessionPreferences {
 
     func update(_ device: Connection, name: String? = nil, os: String? = nil, pushRegistered: Bool? = nil,
                 nickname: String? = nil, policy: ConnectionPolicy? = nil, lan: LANIdentity? = nil,
-                workspaceHost: String? = nil) throws {
+                workspaceHost: String? = nil, writeScope: String? = nil) throws {
         guard let index = devices.firstIndex(where: { $0 === device }) else { throw CancellationError() }
         var record = device.record
         record.name = name?.isEmpty == false ? name : record.name
@@ -448,6 +545,7 @@ struct SessionPreferences {
         record.policy = policy ?? record.policy
         record.lan = lan ?? record.lan
         record.workspaceHost = workspaceHost ?? record.workspaceHost
+        let changedGrant = record.updateWriteScope(writeScope)
         if let nickname {
             let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
             record.nickname = trimmed.isEmpty ? nil : trimmed
@@ -455,7 +553,13 @@ struct SessionPreferences {
         guard record != device.record else { return }
         var records = devices.map(\.record)
         records[index] = record
-        try Vault.save(records, key: "paired-hosts")
+        try Vault.save(records + suspended, key: "paired-hosts")
+        if changedGrant {
+            devices[index] = Connection(record: record, store: self)
+            device.invalidatePrompts()
+            device.suspendRouting()
+            throw CancellationError()
+        }
         device.record = record
         if workspace.owner && (nickname != nil || policy != nil) { workspace.schedule(self) }
     }
@@ -474,7 +578,7 @@ struct SessionPreferences {
             next.append(device)
         }
         guard next.map(\.id) != devices.map(\.id) else { return }
-        try Vault.save(next.map(\.record), key: "paired-hosts")
+        try Vault.save(next.map(\.record) + suspended, key: "paired-hosts")
         devices = next
     }
 
@@ -492,7 +596,7 @@ struct SessionPreferences {
         }.map(\.0)
         guard next.map(\.id) != devices.map(\.id) else { return }
         do {
-            try Vault.save(next.map(\.record), key: "paired-hosts")
+            try Vault.save(next.map(\.record) + suspended, key: "paired-hosts")
             devices = next
         } catch {
             notice = error.localizedDescription
@@ -563,36 +667,49 @@ struct SessionPreferences {
         self.record = record
         cache = OfflineCache(record)
         activity = ConversationActivity(record)
-        unconfirmed = UnconfirmedFiles(record.credentials)
+        unconfirmed = UnconfirmedFiles(record.credentials, scope: record.promptKey)
         self.store = store
     }
 
-    func discardCache() {
-        Vault.remove(record.sshKey)
+    private(set) var awaitingRenewal = false
+
+    fileprivate func suspendForRenewal() {
+        awaitingRenewal = true
+        libraryRequest?.cancel()
+        hostRequest?.cancel()
+        router.reset()
+    }
+
+    fileprivate func invalidatePrompts(removingCache: Bool = false) {
         for agent in ProjectAgent.allCases {
             SessionPreferences(host: record, agent: agent).discardApproval()
         }
-        activity.discard()
         let visits = store?.history.conversations.ids.filter { $0.host == record.originKey }.map(\.item) ?? []
         let sessions = Set(visits).union(cachedLibrary?.index.sessions.map(\.id) ?? [])
             .union(pendingRequestIDs.keys).union(queueEditsInFlight)
         unconfirmed.discard(legacySessions: sessions)
-        chatImages.invalidate()
         queueEditsInFlight.removeAll()
         pendingRequestIDs.removeAll()
         unsavedPrompts.removeAll()
         nextTurnSettings.removeAll()
-        libraryRequest?.cancel()
-        hostRequest?.cancel()
-        router.reset()
-        cachedLibrary = nil
         Task { [cache, unconfirmed] in
             if let index = await cache.library() {
                 let remaining = Set(index.sessions.map(\.id)).subtracting(sessions)
                 if !remaining.isEmpty { unconfirmed.discard(legacySessions: remaining) }
             }
-            await cache.invalidate()
+            if removingCache { await cache.invalidate() }
         }
+    }
+
+    func discardCache() {
+        Vault.remove(record.sshKey)
+        invalidatePrompts(removingCache: true)
+        activity.discard()
+        chatImages.invalidate()
+        libraryRequest?.cancel()
+        hostRequest?.cancel()
+        router.reset()
+        cachedLibrary = nil
     }
 
     var refreshInFlight: Bool { hostRequest != nil || libraryRequest != nil }
@@ -684,7 +801,7 @@ struct SessionPreferences {
         htmlPreview = info["htmlPreview"] == "1"
         let lan = LANIdentity(info: info, previous: record.lan)
         let changed = lan != nil && lan != record.lan
-        try store?.update(self, name: info["name"], os: info["os"], lan: lan)
+        try store?.update(self, name: info["name"], os: info["os"], lan: lan, writeScope: info["writeScope"])
         router.considerLAN(for: record, force: changed)
         hostInfo = info
         hostUpdated = Date()
@@ -808,7 +925,7 @@ struct SessionPreferences {
                     continue
                 } else if error.status == 401 {
                     if record.workspaceHost != nil, let store {
-                        store.remove(self, reason: "正在重新确认电脑访问权限。")
+                        store.suspend(self)
                         store.workspace.schedule(store)
                     } else {
                         store?.remove(self, reason: "这台电脑需要重新配对。")

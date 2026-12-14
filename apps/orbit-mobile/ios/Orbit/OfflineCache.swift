@@ -12,7 +12,7 @@ actor OfflineCache {
     private var active = true
 
     init(_ host: PairedHost) {
-        let scope = host.originKey + "/" + host.credentials.ticket
+        let scope = host.originKey + "/" + host.dataKey
         directory = URL.cachesDirectory.appending(path: "OrbitHistory", directoryHint: .isDirectory)
             .appending(path: Self.digest(scope), directoryHint: .isDirectory)
     }
@@ -87,10 +87,10 @@ struct UnconfirmedFiles {
     private let ticket: String
     private let directory: URL
 
-    init(_ credentials: Credentials, root: URL = URL.applicationSupportDirectory.appending(path: "Unconfirmed", directoryHint: .isDirectory)) {
+    init(_ credentials: Credentials, scope: String? = nil, root: URL = URL.applicationSupportDirectory.appending(path: "Unconfirmed", directoryHint: .isDirectory)) {
         self.root = root
-        ticket = credentials.ticket
-        directory = root.appending(path: Self.digest("pairing/" + credentials.ticket), directoryHint: .isDirectory)
+        ticket = scope ?? credentials.ticket
+        directory = root.appending(path: Self.digest("pairing/" + ticket), directoryHint: .isDirectory)
     }
 
     private static func digest(_ value: String) -> String {

@@ -7,6 +7,7 @@ import {
   makeHost,
   persist,
   refresh,
+  restoreFirstDrafts,
   removeHost,
   notify,
   CoreError,
@@ -37,6 +38,8 @@ interface Result {
   sentOrder?: number
   pending?: boolean
   bound?: boolean
+  renewedFrom?: string
+  renewalId?: string
   id?: string
   local?: boolean
 }
@@ -235,13 +238,28 @@ function exchange<T>(c: Computer | Offer, action: string, body: object) {
 }
 async function claim(c: Computer, state: Identity) {
   const key = localKey.value
-  const challenge = await exchange<{ host: string; nonce: string }>(c, 'claim', { key })
+  const previous = hosts.value.find((d) => d.revoked && d.shared === c.id && d.origin === c.origin)
+  const target = previous ? { ...c, policy: previous.policy } : c
+  if (previous?.manual && c.lan) target.lan = { ...c.lan, addresses: [previous.manual, ...c.lan.addresses] }
+  const challenge = await exchange<{ host: string; nonce: string; renewal?: string }>(target, 'claim', {
+    key,
+  })
   if (!challenge.nonce || challenge.host !== c.id) throw Error('电脑身份已改变，请在管理端核对')
   const proof = crypto.sign(
     state.secret,
     ['orbit-claim-v1', c.id, roster.value!.root, challenge.nonce].join(':'),
   )
-  return exchange<Result>(c, 'claim', { key, nonce: challenge.nonce, proof, envelope: state.envelope })
+  const previousBinding =
+    previous && challenge.renewal === '1' ? await invoke<string>('binding', { id: previous.id }) : undefined
+  const result = await exchange<Result>(target, 'claim', {
+    key,
+    nonce: challenge.nonce,
+    proof,
+    envelope: state.envelope,
+    previousBinding,
+  })
+  if (previousBinding && result.renewedFrom === previousBinding) result.renewalId = previous!.id
+  return result
 }
 async function talk(c: Computer, enroll: boolean): Promise<Result> {
   const state = identity.value!,
@@ -465,19 +483,32 @@ async function applyResult(c: Computer, result: Result) {
     }
     if (result.id && !h) {
       const old = hosts.value.find((d) => d.origin === c.origin && d.revoked)
-      if (old) await removeHost(old)
-      h = makeHost({
-        id: result.id,
-        origin: c.origin,
-        local: !!result.local,
-        os: updated.os || '',
-        name: rosterTitle(updated),
-        shared: c.id,
-        policy: updated.policy,
-        user: updated.ssh?.username || '',
-        port: updated.ssh?.port || 22,
-      })
-      hosts.value.push(h)
+      if (result.renewedFrom) {
+        if (!old || old.id !== result.renewalId || old.shared !== c.id) throw Error('原配对已变化，无法续期')
+        await invoke('renew', { id: old.id, replacement: result.id })
+        const index = hosts.value.indexOf(old)
+        if (index < 0) throw Error('电脑已移除')
+        // Never un-revoke the old object. Its pending HTTP responses and
+        // editor callbacks still refer to the expired credential.
+        h = makeHost({ ...old, local: !!result.local, revoked: false })
+        hosts.value[index] = h
+        persist()
+        await restoreFirstDrafts(h).catch(notify)
+      } else {
+        if (old) await removeHost(old)
+        h = makeHost({
+          id: result.id,
+          origin: c.origin,
+          local: !!result.local,
+          os: updated.os || '',
+          name: rosterTitle(updated),
+          shared: c.id,
+          policy: updated.policy,
+          user: updated.ssh?.username || '',
+          port: updated.ssh?.port || 22,
+        })
+        hosts.value.push(h)
+      }
       persist()
       void refresh(h)
     } else if (result.id) throw Error('已存在此电脑的配对')

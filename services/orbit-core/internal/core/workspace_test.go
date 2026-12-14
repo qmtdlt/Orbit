@@ -303,3 +303,89 @@ func TestPairOnceAndManageFromPhone(t *testing.T) {
 		t.Fatal("disconnected workspace silently re-enrolled")
 	}
 }
+
+func TestRenewOnlyContinuousWorkspaceGrant(t *testing.T) {
+	s, _, _ := recoveryServer(t)
+	pub, private, _ := ed25519.GenerateKey(rand.Reader)
+	root, signer, _ := ed25519.GenerateKey(rand.Reader)
+	key := base64.StdEncoding.EncodeToString(pub)
+	rootID := base64.StdEncoding.EncodeToString(root)
+	host := s.p.space.hostID
+	data, _ := json.Marshal(map[string]any{"root": rootID, "revision": 1,
+		"clients": []workspaceMember{{Key: key, Name: "Mac", Prompt: true}},
+		"hosts":   []map[string]string{{"id": host}}})
+	envelope := signedRoster{data, ed25519.Sign(signer, data)}
+	roster, ok := envelope.verify()
+	if !ok || s.p.saveWorkspace(workspaceTrust{Owner: "owner", Prompt: true, Envelope: envelope, roster: roster}) != nil {
+		t.Fatal("unable to initialize workspace")
+	}
+	claim := func(binding string) (string, string) {
+		t.Helper()
+		nonce := secret(24)
+		s.p.space.challenges = map[string]time.Time{nonce: time.Now().Add(time.Minute)}
+		body, _ := json.Marshal(map[string]any{"key": key, "nonce": nonce, "envelope": envelope,
+			"proof":           ed25519.Sign(private, []byte("orbit-claim-v1:"+host+":"+rootID+":"+nonce)),
+			"previousBinding": binding})
+		req := httptest.NewRequest("POST", recoveryOrigin+"/workspace/claim", bytes.NewReader(body))
+		req.Header.Set("Origin", recoveryOrigin)
+		rec := httptest.NewRecorder()
+		s.Public().ServeHTTP(rec, req)
+		var reply struct{ Ticket, RenewedFrom string }
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &reply) != nil || reply.Ticket == "" {
+			t.Fatal("claim failed", rec.Code)
+		}
+		return reply.Ticket, reply.RenewedFrom
+	}
+	expire := func(ticket string) {
+		t.Helper()
+		d := s.p.devices[digest(ticket)]
+		d.Until = time.Now().Add(-time.Minute)
+		s.p.devices[digest(ticket)] = d
+		if err := s.p.save(s.p.live()); err != nil {
+			t.Fatal(err)
+		}
+		restarted, err := New(nil, s.p.path, recoveryOrigin, "localhost")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s = restarted
+		if s.p.valid(ticket) {
+			t.Fatal("expired ticket authenticated")
+		}
+	}
+	first, _ := claim("")
+	d, _ := s.p.device(first)
+	expire(first)
+	if owners := s.p.outboxOwners(); len(owners) != 2 {
+		t.Fatal("archive ignored the expired member's saved queue")
+	}
+	s.writers["still-open"] = &writeSession{owner: d.ID, box: outbox{path: s.outboxPath("still-open", d)}, until: time.Now().Add(-time.Second)}
+	renewed, from := claim(digest(first))
+	current, ok := s.p.device(renewed)
+	if from != digest(first) || !ok || current.ID != d.ID || current.Grant != d.Grant || renewed == first {
+		t.Fatal("lost data ownership on expiry")
+	}
+	if !s.writers["still-open"].until.Equal(current.Until) {
+		t.Fatal("expired writer cannot dispatch after renewal")
+	}
+	delete(s.writers, "still-open")
+	retry, from := claim(digest(first))
+	if from != digest(first) || s.p.valid(renewed) || !s.p.valid(retry) {
+		t.Fatal("lost claim response broke renewal")
+	}
+	if s.p.allowPrompt(d.ID, false) != nil || s.p.allowPrompt(d.ID, true) != nil {
+		t.Fatal("cannot change grant")
+	}
+	expire(retry)
+	fresh, from := claim(digest(retry))
+	other, ok := s.p.device(fresh)
+	if !ok || from != "" || other.ID == d.ID || other.Grant == d.Grant {
+		t.Fatal("restored an interrupted grant")
+	}
+	if s.p.revoke(other.ID) != nil || s.p.valid(fresh) {
+		t.Fatal("revocation failed")
+	}
+	if _, ok := s.p.renewal(digest(fresh), key); ok {
+		t.Fatal("revoked membership remained renewable")
+	}
+}
