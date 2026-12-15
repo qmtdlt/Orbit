@@ -1,5 +1,9 @@
 # Orbit 文档索引
 
+[当前交接与里程碑](STATUS.md) · 续做时先确定组件、代码基准和已验证范围。查一个功能时可直接进下表的专题文档。
+
+[安卓真机部署与网盘发布](operations/android.md) · 区分装到指定手机和上传私有安装包。
+
 [手动发布 GitHub Release](development/release.md) · 各端打包、签名、Agent 触发命令和官网下载地址。
 
 [Orbit 架构方案 v1.3](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0002](decisions/0002-tailscale.md) 确定通过 Tailscale 配对和远程访问。[ADR 0003](decisions/0003-lan-routing.md) 补充原生 iOS 客户端的局域网优先策略。
@@ -10,7 +14,7 @@
 
 采用单仓库。Orbit ACP Probe、Core 的 Codex 只读接口、电脑配对页及手机浏览器阅读页已实现。[手机验收与接口说明](development/orbit-core-mobile-reader.md) · [P0 本机兼容性记录](validation/orbit-acp-compatibility.md)
 
-| 名称 | 计划路径（相对仓库根） | 边界 |
+| 名称 | 源码位置（相对仓库根） | 边界 |
 | --- | --- | --- |
 | Orbit Core | `services/orbit-core/` | 主机上的 Go 服务，使用本机已有的 Agent 登录状态，管理会话并写入 SQLite 事件日志。入口为 `cmd/orbit-core/`。 |
 | Orbit Desktop | `apps/orbit-desktop/` | Windows、macOS 桌面客户端。Vue 负责界面，Tauri 负责系统集成。[开发、配对和终端说明](../apps/orbit-desktop/README.md) |
@@ -29,6 +33,7 @@
 
 | 内容 | 归档位置 | 写入时机与示例 |
 | --- | --- | --- |
+| 进度与交接 | [STATUS.md](STATUS.md) | 只保留在办事项、关键节点和验证缺口。详细依据链接到专题文档。 |
 | 项目入口与云端开发入口 | `README.md` | 让首次进入仓库的人能找到方案并打开开发环境。 |
 | 当前设计与架构图 | `docs/architecture/` | 整体方案使用固定文件名 `orbit-architecture.html`。专题可用 `orbit-core-session-recovery.md`。 |
 | 架构决策（ADR） | `docs/decisions/` | 跨组件约束或技术取舍确定时，用递增编号记录背景、选择及后果。首份为 `0001-orbit-relay.md`。 |
