@@ -1,9 +1,9 @@
 {
   "packages": {
     "Orbit-Android.apk": {
-      "sha256": "d1a6d8efb9d6e506583ce830cf71d182159d9ff5d9a3aa32bfcc906e27002b58",
-      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.1/Orbit-Android.apk",
-      "version": "0.6.1"
+      "sha256": "1f751583951635cc9e52958b3dd557c4c4f5f923c05ab527078daa2d2be91027",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.2/Orbit-Android.apk",
+      "version": "0.6.2"
     },
     "Orbit-Core-linux-amd64.tar.gz": {
       "sha256": "e7d112a6911c1d780c909c79b2dd8ee5305c6d09a56ac97354b0b975be1b9f54",
