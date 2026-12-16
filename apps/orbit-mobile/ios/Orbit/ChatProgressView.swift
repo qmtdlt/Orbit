@@ -1,6 +1,6 @@
 import SwiftUI
 
-private let stepMotionSize = CGSize(width: 15, height: 12)
+private let stepMotionSize = CGSize(width: 22.5, height: 18)
 
 struct CodexActivityRows: View {
     let steps: [Live.Activity]
@@ -30,13 +30,12 @@ struct CodexActivityRows: View {
                 Group {
                     if running {
                         CodexMotionView(motion: step.presentation.motion, fallback: step.icon, active: motionEnabled)
-                            .frame(width: stepMotionSize.width, height: stepMotionSize.height)
                     } else {
                         Image(systemName: step.icon)
                             .font(.caption)
                     }
                 }
-                .frame(width: 16, height: 18)
+                .frame(width: stepMotionSize.width, height: stepMotionSize.height)
                 .accessibilityHidden(true)
                 if expanded {
                     Text(verbatim: step.codexDetail)
@@ -71,8 +70,7 @@ struct ChatProgressView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var motionEnabled: Bool { scenePhase == .active && !reduceMotion }
     private var sweeping: Bool { progress.animated && motionEnabled }
-    private static let motionScale: CGFloat = 1 / 3
-    private static let motionSize = CGSize(width: 50 * motionScale, height: 40 * motionScale)
+    private static let motionSize = CGSize(width: 25, height: 20)
     private var summaryTitle: String { progress.summaryTitle(antigravity: antigravity) }
     private var staticResult: Bool { !antigravity && progress.isResult }
     private var codexPhase: Bool { !antigravity && progress.live && !progress.hasDetails }

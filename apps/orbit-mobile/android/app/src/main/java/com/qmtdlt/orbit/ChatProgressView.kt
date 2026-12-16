@@ -81,7 +81,7 @@ private fun planIcon(status: String) = when (status) {
     SelectionContainer { Text(thought, modifier, fontSize = 13.sp, color = Muted, lineHeight = 18.sp) }
 }
 
-private val stepMotionSize = DpSize(15.dp, 12.dp)
+private val stepMotionSize = DpSize(22.5.dp, 18.dp)
 
 @Composable internal fun CodexSteps(steps: List<Live.Activity>, active: Boolean, expandedId: String?,
                                     expand: (String?) -> Unit) {
@@ -99,7 +99,7 @@ private val stepMotionSize = DpSize(15.dp, 12.dp)
                     verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     // Keep the first line aligned when the animation becomes a static icon.
-                    Box(Modifier.size(16.dp, 21.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(stepMotionSize.width, 21.dp), contentAlignment = Alignment.Center) {
                         if (running) {
                             val motion = remember(step) { step.motionId }
                             CodexStatusIcon(motion, active, activityIcon(step.kind), stepMotionSize)
@@ -152,7 +152,7 @@ private val stepMotionSize = DpSize(15.dp, 12.dp)
     Column(Modifier.testTag("chat-progress")) {
         val antigravity = agent == ProjectAgent.antigravity
         val scale = if (antigravity) 2f / 3f else 1f
-        val iconSize = DpSize(25.dp * scale, 20.dp * scale)
+        val iconSize = DpSize(37.5.dp * scale, 30.dp * scale)
         Row(Modifier.fillMaxWidth().testTag("tool-activity-summary").heightIn(min = if (antigravity && !progress.hasDetails) 24.dp else 44.dp)
             .clickable(progress.hasDetails) { expand(!expanded) },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

@@ -32,7 +32,7 @@ svg { width:1em; height:1em; stroke:currentColor; stroke-width:1.85; fill:none;
 #demo.interactive { display:flex; flex-direction:column; height:100%; min-height:360px; overflow:hidden }
 #demo:not(.interactive) nav,#demo:not(.interactive) footer,#demo:not(.interactive) .tabs { display:none }
 #demo:not(.interactive) main { overflow:visible }
-#demo:not(.interactive) .step::before { content:'›_'; font:600 13px monospace; width:16px; flex:none }
+#demo:not(.interactive) .step::before { content:'›_'; font:600 13px monospace; width:22.5px; text-align:center; flex:none }
 summary { cursor:pointer; list-style:none }
 summary::-webkit-details-marker { display:none }
 details[open] .text { white-space:pre-wrap; overflow-wrap:anywhere }
@@ -80,9 +80,9 @@ main > * + * { margin-top:22px }
 .step .text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
 .step[aria-expanded=true] { align-items:flex-start; padding:8px 0 }
 .step[aria-expanded=true] .text, .record { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text }
-canvas { width:15px; height:12px }
-.step canvas { margin-inline:.5px }
-.step[aria-expanded=true] canvas { margin-top:4.5px }
+canvas { width:22.5px; height:18px }
+.step > svg { margin-inline:3.25px }
+.step[aria-expanded=true] > :is(canvas,svg) { margin-top:1.5px }
 .phase,.summary,.current { font-weight:500 }
 .ios .current { font-weight:400 }
 @media(prefers-reduced-motion:no-preference) {
