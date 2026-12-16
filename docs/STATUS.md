@@ -8,7 +8,7 @@
 
 ### 对话进度动画尺寸
 
-2026-12-16 · `main` 基于 `eb021fe`。用户反馈 Android v0.6.1 的动画过小，三端[对话状态动画](../packages/orbit-motion/README.md#播放)宽高均在上次调整后增大 50%。手机操作动画由 15 × 12 调为 22.5 × 18，静态图标共用同宽列，保留原有最小行高。[离线示例](design/codex-progress.html)已同步。本次仅静态核对，未构建、运行测试、装机或发布，官网下载的 v0.6.1 仍为上次尺寸。
+2026-12-16 · `main` 的 `0070164` 将三端[对话状态动画](../packages/orbit-motion/README.md#播放)宽高增大 50%。手机操作动画由 15 × 12 调为 22.5 × 18，静态图标共用同宽列，保留原有最小行高。[离线示例](design/codex-progress.html)已同步。Android 已随 v0.6.2 发布并核对官网下载包。iOS 和桌面端仅静态核对，未构建或发布。未运行测试或装机，真机显示比例待确认。
 
 ### 手机端 Codex 工作进度
 
@@ -47,6 +47,7 @@
 - 2026-12-14 · `908350b` 实现工作空间共享剪贴板，见[直连与授权决定](decisions/0004-workspace-clipboard.md)。`7c54341` 补充快捷提示词拉取和会话配置记忆。
 - 2026-12-15 · `d8f5580` 加入视频上传与聊天命令相关改动，并调整进度、剪贴板和终端。以上是代码节点，发布情况按[发布手册](development/release.md)另行核对。
 - 2026-12-16 · `296e805` [部署官网](https://github.com/qmtdlt/Orbit/actions/runs/49736444050)，17 个线上文件与提交一致。`8224849` [单独发布 Android](https://github.com/qmtdlt/Orbit/actions/runs/49737640514) [v0.6.1](https://github.com/qmtdlt/Orbit/releases/tag/v0.6.1)。从 [官网下载区](https://qmtdlt.github.io/Orbit/#downloads) 实际链接下载并验证 APK，版本 0.6.1，构建号 1005，签名证书与 v0.6.0 相同。公开清单与发布快照一致，其他八个包和 GitHub Latest 保留 v0.6.0。
+- 2026-12-16 · `0070164` [单独发布 Android](https://github.com/qmtdlt/Orbit/actions/runs/49740879725) [v0.6.2](https://github.com/qmtdlt/Orbit/releases/tag/v0.6.2)。首次构建遇到 Maven 限流，重试成功。从[官网下载区](https://qmtdlt.github.io/Orbit/#downloads)的安卓按钮链接下载 APK，核实版本 0.6.2、构建号 1006、签名证书与 v0.6.1 一致，SHA-256 与发布附件和公开清单一致。其他八个包和 GitHub Latest 保留 v0.6.0。
 
 ## 如何维护
 
