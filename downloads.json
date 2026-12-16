@@ -1,0 +1,50 @@
+{
+  "packages": {
+    "Orbit-Android.apk": {
+      "sha256": "d1a6d8efb9d6e506583ce830cf71d182159d9ff5d9a3aa32bfcc906e27002b58",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.1/Orbit-Android.apk",
+      "version": "0.6.1"
+    },
+    "Orbit-Core-linux-amd64.tar.gz": {
+      "sha256": "e7d112a6911c1d780c909c79b2dd8ee5305c6d09a56ac97354b0b975be1b9f54",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-linux-amd64.tar.gz",
+      "version": "0.6.0"
+    },
+    "Orbit-Core-linux-arm64.tar.gz": {
+      "sha256": "9470f667df838ab1768fe07bf2fcd5a15cb2e3749a2e90f075c08a2474f692c3",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-linux-arm64.tar.gz",
+      "version": "0.6.0"
+    },
+    "Orbit-Core-macos-amd64.dmg": {
+      "sha256": "ac2ffecb7cf10dcb360363171523d71b47b56cece54e8f4e1beb0748da3ac8a3",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-macos-amd64.dmg",
+      "version": "0.6.0"
+    },
+    "Orbit-Core-macos-arm64.dmg": {
+      "sha256": "64138390dfc69952f2b5ef96fc0374c60b4f76a65b9da949d410d7acb0357fc3",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-macos-arm64.dmg",
+      "version": "0.6.0"
+    },
+    "Orbit-Core-windows-amd64.exe": {
+      "sha256": "f7d57dc4e9bf29d06cfb0f9748ed2ec1eaea762540e00566d5e71f3c85bf3b75",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-windows-amd64.exe",
+      "version": "0.6.0"
+    },
+    "Orbit-Windows-amd64.exe": {
+      "sha256": "c79d9ef77dd1ccc34e4471d0e415724c219d584a1b0abe0b5a13ef5a43fdb7a8",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Windows-amd64.exe",
+      "version": "0.6.0"
+    },
+    "Orbit-macOS-amd64.dmg": {
+      "sha256": "f7c29662be803c9935e6259be7720fd71f588771ab4531bff2340e85a9cda221",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-macOS-amd64.dmg",
+      "version": "0.6.0"
+    },
+    "Orbit-macOS-arm64.dmg": {
+      "sha256": "68008f987f9a7efe7db451800c5e3b72b03aa00085815487d8a283f30044e69c",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-macOS-arm64.dmg",
+      "version": "0.6.0"
+    }
+  },
+  "schemaVersion": 1
+}
