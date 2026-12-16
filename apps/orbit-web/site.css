@@ -232,10 +232,11 @@ dialog code { color: var(--blue); font-family: var(--mono); overflow-wrap: anywh
 #zoom .pc { width: clamp(930px, min(92vw,127svh), 1320px) }
 #zoom .tablet { width: clamp(790px, min(95vw,112svh), 1040px) }
 #zoom .phone { width: clamp(290px, min(90vw,43svh), 450px) }
-/* Latest release downloads */
+/* Per-platform downloads */
 .downloads { border-top: 1px solid var(--line); padding-bottom: 0 }
 .download-heading, .download-help { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap }
 .download-heading a, .download-help > * { display: inline-flex; align-items: center; gap: 5px; color: var(--blue); font-size: 15px; min-height: 44px }
+#download-fallback { margin-top: 12px; color: var(--muted); font-size: 14px }
 .download-jump { display: none }
 .download-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: clamp(38px,6vw,84px); margin-top: 44px }
 .download-columns h3 { display: flex; align-items: center; gap: 12px }
@@ -246,6 +247,7 @@ dialog code { color: var(--blue); font-family: var(--mono); overflow-wrap: anywh
 .packages a > svg { width: 21px; height: 21px; flex: none }
 .packages span { font-weight: 550 }
 .packages small { color: var(--muted); font-size: 14px; font-weight: 400; margin-left: 5px }
+.packages .package-version { display: block; color: var(--muted); font: 13px/1.4 var(--mono) }
 .packages em { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; color: var(--blue); font: 13px var(--mono) }
 .packages em svg { width: 18px; height: 18px }
 .ios-source em { font-family: inherit }

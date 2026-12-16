@@ -80,6 +80,57 @@ private fun planIcon(status: String) = when (status) {
     val modifier = if (thought.length > 800) Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()) else Modifier
     SelectionContainer { Text(thought, modifier, fontSize = 13.sp, color = Muted, lineHeight = 18.sp) }
 }
+
+private val stepMotionSize = DpSize(15.dp, 12.dp)
+
+@Composable internal fun CodexSteps(steps: List<Live.Activity>, active: Boolean, expandedId: String?,
+                                    expand: (String?) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        steps.forEach { step ->
+            key(step.id) {
+                val expanded = expandedId == step.id
+                val running = step.status == "in_progress"
+                val color = stepColor(step.status)
+                val caption = remember(step) { step.codexCaption }
+                Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).testTag("tool-activity-step-${step.id}")
+                    .clickable(onClickLabel = if (expanded) "收起操作" else "展开操作") {
+                        expand(if (expanded) null else step.id)
+                    }.padding(vertical = 5.dp),
+                    verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Keep the first line aligned when the animation becomes a static icon.
+                    Box(Modifier.size(16.dp, 21.dp), contentAlignment = Alignment.Center) {
+                        if (running) {
+                            val motion = remember(step) { step.motionId }
+                            CodexStatusIcon(motion, active, activityIcon(step.kind), stepMotionSize)
+                        } else {
+                            Glyph(activityIcon(step.kind), size = 16, color = color)
+                        }
+                    }
+                    when {
+                        expanded -> SelectionContainer(Modifier.weight(1f)) {
+                            Text(step.codexDetail, color = color, fontSize = 15.sp, lineHeight = 21.sp)
+                        }
+                        running -> ProgressText(caption, active, Modifier.weight(1f, fill = false))
+                        else -> Text(caption, color = color, fontSize = 15.sp, lineHeight = 21.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable internal fun CodexPhase(phase: CodexProgress.Phase, active: Boolean) {
+    Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        phase.motionId?.let { motion ->
+            CodexStatusIcon(motion, active, activityIcon(if (motion == "thinking") "sparkles" else "gear"), stepMotionSize)
+        }
+        ProgressText(phase.title, active && phase.motionId != null)
+    }
+}
+
 @Composable private fun PlanSummary(plan: List<Live.PlanStep>, expanded: Boolean, active: Boolean, iconSize: DpSize) {
     val completed = plan.count { it.status == "completed" }
     val label = if (expanded) "计划" else (plan.firstOrNull { it.status == "in_progress" }
@@ -101,20 +152,26 @@ private fun planIcon(status: String) = when (status) {
     Column(Modifier.testTag("chat-progress")) {
         val antigravity = agent == ProjectAgent.antigravity
         val scale = if (antigravity) 2f / 3f else 1f
-        val iconSize = DpSize(50.dp * scale, 40.dp * scale)
+        val iconSize = DpSize(25.dp * scale, 20.dp * scale)
         Row(Modifier.fillMaxWidth().testTag("tool-activity-summary").heightIn(min = if (antigravity && !progress.hasDetails) 24.dp else 44.dp)
             .clickable(progress.hasDetails) { expand(!expanded) },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            key(progress.motionId) {
-                CodexStatusIcon(progress.motionId, active, activityIcon(progress.icon), iconSize)
+            val motion = progress.motionId
+            if (motion == null) {
+                Glyph(activityIcon(progress.icon), size = 16, color = Muted)
+                Text(progress.title, Modifier.weight(1f, fill = false), color = Muted, fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium, lineHeight = 21.sp)
+            } else {
+                key(motion) { CodexStatusIcon(motion, active, activityIcon(progress.icon), iconSize) }
+                ProgressText(progress.title, progress.animated && active, Modifier.weight(1f, fill = false))
             }
-            ProgressText(progress.title, progress.animated && active, Modifier.weight(1f, fill = false))
             if (progress.live && progress.steps.isNotEmpty() && !progress.title.startsWith("正在执行 "))
                 Text("· ${progress.steps.size} 项", fontSize = 12.sp, color = Muted, maxLines = 1)
             if (progress.hasDetails) Glyph(if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight, size = 15, color = Muted)
         }
         if (progress.hasDetails && (expanded || progress.hasLivePreview)) {
-            Row(Modifier.fillMaxWidth().padding(start = iconSize.width / 2, bottom = 6.dp).height(IntrinsicSize.Min)
+            val railInset = if (progress.motionId == null) 8.dp else iconSize.width / 2
+            Row(Modifier.fillMaxWidth().padding(start = railInset, bottom = 6.dp).height(IntrinsicSize.Min)
                 .clickable(!expanded) { expand(true) }) {
                 VerticalDivider(color = Rail)
                 Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -142,7 +199,8 @@ private fun planIcon(status: String) = when (status) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Glyph(activityIcon(it.kind), size = 16, color = stepColor(it.status))
                                 if (expanded) SelectionContainer {
-                                    Text(it.caption, fontSize = 13.sp, color = if (it.status == "failed") Danger else Muted, lineHeight = 18.sp)
+                                    Text(if (antigravity) it.caption else it.codexDetail, fontSize = 13.sp,
+                                        color = if (it.status == "failed") Danger else Muted, lineHeight = 18.sp)
                                 }
                                 else ProgressText(it.summary, it.status == "in_progress" && active)
                             }

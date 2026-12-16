@@ -78,111 +78,111 @@ class ChatTurnTest {
         }
     }
 
-    @Test fun runningActionsWinOverEarlierCompletions() {
+    private fun codex(live: Live) = ChatProgress.running(live, ProjectAgent.codex) as CodexProgress
+    private fun antigravity(live: Live) = ChatProgress.running(live, ProjectAgent.antigravity) as ChatProgress?
+
+    @Test fun antigravitySummarizesActiveToolsAheadOfCompletedOnes() {
         val command = Live.Activity("a", "git diff --name-only\n-- Chat.swift", "in_progress", "execute")
         val file = Live.Activity("b", "Read /work/Chat.swift", "in_progress", "read")
         val done = file.copy(id = "c", status = "completed")
         val live = Live(1, "working", activity = listOf(command, done))
-        assertEquals("正在运行 git diff", ChatProgress.running(live)?.title)
+        assertEquals("正在运行 git diff", antigravity(live)?.title)
         assertTrue(command.caption.contains("--name-only"))
         assertEquals("正在读取 Chat.swift", file.summary)
-        assertEquals("正在执行 2 项操作", ChatProgress.running(live.copy(activity = listOf(command, file, done)))?.title)
-        assertNull(ChatProgress.running(live.copy(phase = "idle")))
+        assertEquals("正在执行 2 项操作", antigravity(live.copy(activity = listOf(command, file, done)))?.title)
+        assertNull(antigravity(live.copy(phase = "idle")))
     }
 
-    @Test fun onlyAntigravityPreviewsDetailsAndHidesTheRowDuringReplies() {
+    @Test fun antigravityPreviewsCurrentStepsAndHidesTheRowDuringReplies() {
         val previous = Live.Activity("first", "git status", "completed", "execute", "answer")
         val current = Live.Activity("next", "Read file", "completed", "read")
         val snapshot = Live(2, "working", activity = listOf(previous, current), messageId = "answer",
             thought = "**检查**\n\n核对状态", plan = listOf(Live.PlanStep("检查", "in_progress")))
-        for (agent in listOf(ProjectAgent.codex, ProjectAgent.antigravity)) {
-            val progress = requireNotNull(ChatProgress.running(snapshot, agent))
-            assertEquals(listOf(current), progress.steps)
-            assertEquals(agent == ProjectAgent.antigravity, progress.hasLivePreview)
-            assertEquals("检查", progress.thoughtSnippet?.heading)
-            assertEquals("核对状态", progress.thoughtSnippet?.body)
-            assertEquals(snapshot.plan, progress.plan)
-        }
-        val answering = snapshot.copy(phase = "answering")
-        assertNull(ChatProgress.running(answering, ProjectAgent.antigravity))
-        assertEquals("正在处理…", ChatProgress.running(answering)?.title)
+        val progress = requireNotNull(antigravity(snapshot))
+        assertEquals(listOf(current), progress.steps)
+        assertTrue(progress.hasLivePreview)
+        assertEquals("检查", progress.thoughtSnippet?.heading)
+        assertEquals("核对状态", progress.thoughtSnippet?.body)
+        assertEquals(snapshot.plan, progress.plan)
+        assertNull(antigravity(snapshot.copy(phase = "answering")))
     }
 
-    @Test fun shortToolsAreCoalescedButDetailsAlwaysUpdate() {
-        val timing = CodexProgressTiming()
-        val waiting = Live(1, "answering", text = "收到")
-        val command = Live.Activity("a", "git diff", "in_progress", "execute")
-        val tool = waiting.copy(activity = listOf(command))
-        val done = waiting.copy(activity = listOf(command.copy(status = "completed", beforeMessageId = "r")))
-        timing.receive(waiting, null, 0)
-        timing.receive(tool, waiting, 1360)
-        timing.receive(done, tool, 1460)
-        assertEquals(done.activity, timing.progress(done)?.steps)
-        assertEquals("正在处理…", timing.progress(done)?.title)
-        assertEquals(2000L, timing.deadline)
-        timing.advance(done, 2000)
-        assertEquals("已运行 git diff", timing.progress(done)?.title)
-        timing.receive(done, done, 3000)
-        assertEquals(4000L, timing.deadline)
-        timing.advance(done, 4000)
-        assertEquals("正在处理…", timing.progress(done)?.title)
-        assertNull(timing.deadline)
-    }
-
-    @Test fun recentTextExpiresWithoutMoreEventsAndIdleEndsImmediately() {
-        val timing = CodexProgressTiming()
-        val thinking = Live(1, "thinking")
-        val reply = thinking.copy(phase = "answering", messageId = "r", text = "收到")
-        val longer = reply.copy(text = "收到消息")
-        timing.receive(thinking, null, 0)
-        assertEquals("正在思考…", timing.progress(thinking)?.title)
-        timing.receive(reply, thinking, 3000)
-        timing.receive(longer, reply, 4000)
-        timing.advance(longer, 5000)
-        assertEquals("正在回复…", timing.progress(longer)?.title)
-        assertEquals(6000L, timing.deadline)
-        timing.advance(longer, 6000)
-        assertEquals("正在处理…", timing.progress(longer)?.title)
-        val idle = longer.copy(phase = "idle")
-        timing.receive(idle, longer, 6100)
-        assertNull(timing.progress(idle))
-        assertNull(timing.deadline)
-    }
-
-    @Test fun quickCommandAfterSilenceDoesNotFlashOrLeakToNextTurn() {
-        val timing = CodexProgressTiming()
+    @Test fun codexShowsShortToolsImmediatelyAndTracksTheCurrentPhase() {
         val waiting = Live(1, "working", turnId = 1)
-        val step = Live.Activity("a", "cd src && ls", "in_progress", "execute")
-        val tool = waiting.copy(activity = listOf(step))
-        val done = waiting.copy(activity = listOf(step.copy(status = "completed")))
-        timing.receive(waiting, null, 0)
-        timing.receive(tool, waiting, 11000)
-        assertEquals("正在处理…", timing.progress(tool)?.title)
-        assertEquals(11200L, timing.deadline)
-        timing.receive(done, tool, 11100)
-        assertEquals("已运行命令", timing.progress(done)?.title)
-        val next = Live(2, "thinking", turnId = 2)
-        timing.receive(next, done, 11200)
-        assertEquals("正在思考…", timing.progress(next)?.title)
-        assertTrue(timing.progress(next)!!.steps.isEmpty())
+        assertEquals(CodexProgress.Phase.Working, codex(waiting).phase)
+        val command = Live.Activity("a", "git diff\n--name-only", "in_progress", "execute")
+        val active = codex(waiting.copy(activity = listOf(command)))
+        assertNull(active.phase)
+        assertNull(active.details)
+        assertEquals("正在运行 git diff --name-only", active.steps.single().codexCaption)
+        assertEquals("正在运行 git diff\n--name-only", active.steps.single().codexDetail)
+        val done = command.copy(status = "completed")
+        val thinking = waiting.copy(phase = "thinking", activity = listOf(done))
+        assertEquals(CodexProgress.Phase.Thinking, codex(thinking).phase)
+        assertEquals("已运行 git diff --name-only", codex(thinking).steps.single().codexCaption)
+        val replying = thinking.copy(phase = "answering", messageId = "r", text = "收到")
+        assertNull(codex(replying).phase)
+        assertNull(ChatProgress.running(replying.copy(phase = "idle"), ProjectAgent.codex))
+        assertTrue(codex(Live(2, "thinking", turnId = 2)).steps.isEmpty())
     }
 
-    @Test fun longCommandAppearsAfterDelayAndPausingInterruptsItImmediately() {
-        val timing = CodexProgressTiming()
-        val waiting = Live(1, "working")
-        val step = Live.Activity("a", "git diff", "in_progress", "execute")
-        val tool = waiting.copy(activity = listOf(step))
-        timing.receive(waiting, null, 0)
-        timing.receive(tool, waiting, 3000)
-        timing.advance(tool, 3200)
-        assertEquals("正在运行 git diff", timing.progress(tool)?.title)
-        val paused = tool.copy(activity = listOf(step.copy(status = "paused")))
-        timing.receive(paused, tool, 3300)
-        assertEquals("paused", timing.progress(paused)?.motionId)
-        assertNull(timing.deadline)
-        val compact = waiting.copy(compaction = "in_progress")
-        timing.receive(compact, paused, 3400)
-        assertEquals("compact", timing.progress(compact)?.motionId)
+    @Test fun codexKeepsParallelStepsAndPlanWithoutRepeatingTheHeadline() {
+        val search = Live.Activity("a", "rg -n clock", "in_progress", "execute")
+        val read = Live.Activity("b", "Read /work/Chat.kt", "in_progress", "read")
+        val plan = listOf(Live.PlanStep("定位文件", "completed"), Live.PlanStep("检查代码", "in_progress"))
+        val live = Live(1, "thinking", activity = listOf(search, read), plan = plan)
+        val progress = codex(live)
+        assertEquals(listOf(search, read), progress.groupedSteps(emptyList())[null])
+        assertEquals(listOf("search", "reading"), progress.steps.map { it.motionId })
+        assertEquals("正在读取 /work/Chat.kt", read.codexCaption)
+        assertEquals("已读取 /work/Chat.kt", read.copy(status = "completed").codexCaption)
+        assertEquals("已读取 /work/Chat.kt", read.copy(status = "completed").codexDetail)
+        val details = requireNotNull(progress.details)
+        assertEquals("执行计划（1/2）", details.title)
+        assertEquals(plan, details.plan)
+        assertTrue(details.steps.isEmpty())
+        assertNull(progress.phase)
+        for (status in listOf("pending", "paused")) {
+            val waiting = live.copy(activity = listOf(search.copy(status = status)))
+            assertNull(codex(waiting).phase)
+            assertEquals(status, codex(waiting).steps.single().status)
+        }
+        assertEquals(CodexProgress.Phase.Compacting, codex(live.copy(compaction = "in_progress")).phase)
+        val planOnly = codex(live.copy(phase = "answering", activity = null))
+        assertTrue(planOnly.groupedSteps(emptyList()).isEmpty())
+        assertEquals(plan, planOnly.details?.plan)
+    }
+
+    @Test fun codexGroupsToolsBeforeAssistantRepliesAcrossHistoryAndTailPages() {
+        val messages = List(12) { Message("m$it", if (it % 2 == 0) "user" else "assistant", "正文") }
+        val pages = TranscriptPages(messages.size)
+        val earlier = messages[pages.history(0).last].id
+        val later = messages[pages.tail.last].id
+        val first = Live.Activity("a", "git status", "completed", "execute", earlier)
+        val second = Live.Activity("b", "git diff", "failed", "execute", earlier)
+        val third = Live.Activity("c", "Read file", "cancelled", "read", later)
+        val userAnchor = first.copy(id = "d", beforeMessageId = messages.first().id)
+        val active = Live.Activity("e", "git log", "in_progress", "execute")
+        val steps = listOf(first, second, third, userAnchor, active)
+        val groups = codex(Live(1, "working", activity = steps)).groupedSteps(messages)
+        assertEquals(mapOf(earlier to listOf(first, second), later to listOf(third), null to listOf(userAnchor, active)), groups)
+    }
+
+    @Test fun missingReplyKeepsToolsInTheTailUntilItsPreviewOrHistoryAppears() {
+        val step = Live.Activity("a", "git diff", "completed", "execute", "r")
+        val live = Live(1, "answering", activity = listOf(step), promptMessageId = "q", messageId = "r", text = "结果")
+        val progress = codex(live)
+        val buffer = ReplyBuffer().apply { receive(live, null, 0, false) }
+        val rows = mutableListOf<Message>()
+        buffer.overlay(rows) { false }
+        assertEquals(mapOf(null to listOf(step)), progress.groupedSteps(rows))
+        rows.add(Message("q", "user", "检查"))
+        buffer.overlay(rows) { false }
+        val expected = mapOf("r" to listOf(step))
+        assertEquals(expected, progress.groupedSteps(rows))
+        val saved = listOf(rows.first(), Message("r", "assistant", "结果已保存"))
+        buffer.reconcile(saved, 1)
+        assertEquals(expected, progress.groupedSteps(saved))
     }
 
     @Test fun completedTurnCollectsEveryStepAndKeepsTheResultAndDuration() {
@@ -203,14 +203,31 @@ class ChatTurnTest {
         )) {
             val turn = TurnStatus().apply { receive(event, working, 4000) }
             val progress = requireNotNull(ChatProgress.finished(event, turn.completion))
-            assertEquals("$title · 用时 3 秒", progress.title)
+            assertEquals("$title · 3 项操作 · 用时 3 秒", progress.title)
             assertEquals(steps, progress.steps)
             assertEquals(event.thought, progress.thought)
             assertEquals(event.plan, progress.plan)
             assertTrue(progress.hasDetails)
             assertFalse(progress.hasLivePreview)
             assertFalse(progress.live)
+            assertNull(progress.motionId)
+            val agy = requireNotNull(ChatProgress.finished(event, turn.completion, ProjectAgent.antigravity))
+            assertEquals("$title · 用时 3 秒", agy.title)
+            assertEquals(turn.completion?.motionId, agy.motionId)
+            assertEquals(steps, agy.steps)
         }
+    }
+
+    @Test fun codexSummaryUsesLocalDurationWhenTheHostOmitsIt() {
+        val before = Live(1, "idle", turnId = 1)
+        val working = Live(2, "working", turnId = 2)
+        val idle = Live(3, "idle", turnId = 2, outcome = "completed",
+            activity = listOf(Live.Activity("a", "git diff", "completed", "execute")))
+        val turn = TurnStatus()
+        turn.receive(working, before, 1000)
+        turn.receive(idle, working, 3550)
+        assertEquals("已完成 · 1 项操作 · 用时 2 秒", ChatProgress.finished(idle, turn.completion)?.title)
+        assertEquals("已完成 · 用时 2 秒", ChatProgress.finished(idle.copy(activity = null), turn.completion)?.title)
     }
 
     @Test fun idleDetailsWithoutAResultUseANeutralSummary() {
@@ -221,7 +238,9 @@ class ChatTurnTest {
         val plan = listOf(Live.PlanStep("检查", "completed"))
         assertEquals(plan, ChatProgress.finished(idle.copy(plan = plan), null)?.plan)
         val steps = listOf(Live.Activity("a", "Read file", "completed", "read", "answer"))
-        assertEquals(steps, ChatProgress.finished(idle.copy(activity = steps), null)?.steps)
+        val progress = requireNotNull(ChatProgress.finished(idle.copy(activity = steps), null))
+        assertEquals(steps, progress.steps)
+        assertEquals("本轮已结束 · 1 项操作 · 用时不足 1 秒", progress.title)
     }
 
     @Test fun deltaKeepsOnlyUnchangedVersions() {

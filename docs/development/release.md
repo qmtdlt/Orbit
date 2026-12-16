@@ -1,6 +1,24 @@
 # 手动发布 Orbit
 
-[工作流](../../.github/workflows/release.yml) 只接受手动触发。一次运行从远端 main 的同一提交构建桌面端、Android 和 Core，全部成功后生成一个正式 Release 并设为 Latest。推送分支、标签、合并 PR 都不会启动它。单独说“发布安卓”仍按 AGENTS.md 走 Google Drive。
+[工作流](../../.github/workflows/release.yml) 只接受手动触发。所选平台从远端 main 同一提交构建，统一使用本次版本号。全部成功后创建一个正式 Release，未选平台继续使用各自原来的版本和链接。推送分支、标签或合并 PR 都不会触发发布。单独说“发布安卓”仍按 AGENTS.md 走 Google Drive。
+
+## 选择发布范围
+
+在 [Run workflow](https://github.com/qmtdlt/Orbit/actions/workflows/release.yml) 选 main 并填写版本号。单独勾选全量，或多选下面六个平台。默认不勾选，空选或同时勾选全量和单项会在构建前停止。六项全选等效于全量。
+
+| 发布内容 | 命令行附加参数 | 包数 |
+| --- | --- | --- |
+| 全量 | `-f full=true` | 9 |
+| Android | `-f android=true` | 1 |
+| Windows 客户端 | `-f windows=true` | 1 |
+| macOS 客户端 | `-f macos=true` | 2 |
+| Windows Core | `-f core_windows=true` | 1 |
+| macOS Core | `-f core_macos=true` | 2 |
+| Linux Core | `-f core_linux=true` | 2 |
+
+“桌面端”包含 Windows 和 macOS 客户端，“Core”包含三个系统的 Core。macOS 和 Linux 每项均包含两种架构。新增功能依赖新版 Core 时，发布前核对旧版兼容性和用户指定的范围。只选 Android 时跳过全部桌面端、Core 和 Apple 公证，不需要 Apple 凭据。未选 Android 时不读取安卓签名配置。
+
+所有正式版共享递增的三段版本号。只有全量版设置为 GitHub Latest。假设全量版为 0.6.0，随后只发 0.6.1 Android，再发 0.6.2 Core。官网会分别提供 0.6.1 的安卓、0.6.2 的主机和 0.6.0 的桌面端，Latest 仍是 0.6.0。
 
 ## macOS 签名与 Apple 公证
 
@@ -20,8 +38,8 @@
 1. 构建任务不接收 Apple 凭据。Intel 和 Apple 芯片分别使用独立的签名任务。以 `intermediate-` 开头的中间产物保留一天，不能作为正式下载包。
 2. [钥匙串脚本](../../.github/scripts/macos-keychain.py) 在临时钥匙串中导入证书，匹配指纹、Team ID 和证书类型，并用 notarytool 校验 Apple 凭据。任务结束时恢复钥匙串搜索列表并删除临时钥匙串。
 3. [签名脚本](../../.github/scripts/sign-macos.py) 检查应用标识、版本与架构，使用 Hardened Runtime 和安全时间戳签名。Desktop 保留相机和音频输入权限。Core 先签名内置的 Node.js（仅它开启 JIT）和 orbit-core，再签名菜单栏应用。新增嵌套可执行文件时须先配置签名。
-4. 签名 DMG 后向 Apple 提交整个镜像，等待 Accepted，再附加并验证票据，检查镜像完整性、挂载后的应用签名与架构，并通过 Gatekeeper 检查。Desktop 和 Core 各自生成一个 DMG，两个镜像均需附加票据。
-5. 每种架构应有 DMG 和 Core 两条 Accepted 记录。任一步失败都会阻止发布，不降级为临时签名。拒绝时根据日志中的提交 ID，在有授权的环境用 notarytool log 查看原因。仅凭 Secret 名称或静态检查无法确认公证已通过。
+4. 签名 DMG 后向 Apple 提交整个镜像，等待 Accepted，再附加并验证票据，检查镜像完整性、挂载后的应用签名与架构，并通过 Gatekeeper 检查。只为选中的 macOS 客户端或 Core 生成 DMG。
+5. 每个选中的 Mac 产品应有两种架构各一条 Accepted 记录，两个产品都选时共四条。任一步失败都会阻止发布，不降级为临时签名。拒绝时根据日志中的提交 ID，在有授权的环境用 notarytool log 查看原因。仅凭 Secret 名称或静态检查无法确认公证已通过。
 
 参考 [Apple 公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。
 
@@ -48,23 +66,24 @@ bash .github/scripts/setup-android-signing.sh
 
 ## 交给 Codex 或其他 Agent
 
-可直接说「触发 Orbit CI/CD，发布 0.5.2，完成后给我 Release 和各端下载链接」。下文版本号仅作示例。缺少版本号时先确认。使用有 Actions 写权限的 GitHub CLI 账号。
+可直接说「CI/CD 只发安卓 0.6.1」或「CI/CD 发布安卓和 Windows Core 0.6.1」。未限定平台时沿用全量，缺少版本号时先确认。下文版本号仅作示例。使用有 Actions 写权限的 GitHub CLI 账号。
 
-1. 核对远端提交、最新版本和运行队列。本地未推送的改动不会进入构建。用户要求包含这些改动时先按其授权范围同步。只用三段数字，每段 0 到 999，不带前导零，必须高于 Latest。已有同名标签、草稿或正在发布时先核对，避免重复触发。
+1. 核对远端提交、最新正式版、Latest 和运行队列。本地未推送的改动不会进入构建。用户要求包含这些改动时先按其授权范围同步。只用三段数字，每段 0 到 999，不带前导零，必须高于所有正式版，含局部版本。已有同名标签、草稿或正在发布时先核对，避免重复触发。
 
 ```bash
 export GH_REPO=qmtdlt/Orbit
-version=0.5.2
+version=0.6.1
 sha=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
 echo "$sha"
 gh release list --limit 10
+gh api "repos/$GH_REPO/releases/latest" --jq .tag_name
 gh run list --workflow release.yml --limit 5
 ```
 
-2. 确认后只触发一次。也可以在 [Actions 页面](https://github.com/qmtdlt/Orbit/actions/workflows/release.yml) 选择 Run workflow、main 并填写 version。两种方式选一种。
+2. 确认后只触发一次。下例仅发布安卓。若同时发布 Windows Core，在同一条命令后追加 `-f core_windows=true`。全量则把 `-f android=true` 换成 `-f full=true`。已通过页面触发时跳过第一条命令。
 
 ```bash
-gh workflow run release.yml --ref main -f version="$version"
+gh workflow run release.yml --ref main -f version="$version" -f android=true
 gh run list --workflow release.yml --event workflow_dispatch --branch main \
   --json databaseId,displayTitle,headSha,status,url --limit 5
 ```
@@ -78,9 +97,15 @@ gh release view "v$version" --json url,tagName,isDraft,assets \
   --jq '.url, .tagName, .isDraft, (.assets[] | [.name,.size,.url] | @tsv)'
 gh api "repos/$GH_REPO/releases/latest" --jq .tag_name
 gh api "repos/$GH_REPO/commits/v$version" --jq .sha
+gh release download "v$version" --pattern downloads.json --output -
+curl --fail --silent --show-error "https://raw.githubusercontent.com/$GH_REPO/orbit-downloads/downloads.json"
 ```
 
-4. 先核对两个 sign-macos 任务中的四条 Accepted 记录及票据验证结果，再核对 Latest 为本次标签、标签提交等于 headSha、10 个附件齐全且大小非零。回报运行及 Release 链接、提交、下载地址和签名限制。失败时用 `gh run view "$run" --log-failed` 定位。临时故障且没有同名标签或草稿时可用 `gh run rerun "$run" --failed`。上传或校验中断可能留下草稿，先检查其提交和附件，未经授权不要删除、覆盖或直接发布。修复代码后重新触发才会使用新提交。
+4. 核对标签提交等于 headSha、附件为所选安装包加两份清单且非空。只发 Android 共 3 个附件，全量共 11 个。按所选 Mac 产品核对 Accepted 和票据。全量的 Latest 应为本次标签，局部发布应与触发前相同。核对线上清单与 Release 快照、[官网下载区](https://qmtdlt.github.io/Orbit/#downloads) 的版本和目标地址，未选平台应与发布前一致。回报运行及 Release 链接、提交、下载地址、签名限制和官网同步情况。
+
+失败时用 `gh run view "$run" --log-failed` 定位。构建临时故障且没有同名标签或草稿时可用 `gh run rerun "$run" --failed`。若其间已有更晚运行的 Android 包发布，重新核对版本并新开运行，避免旧运行号导致安卓构建号回退。上传或校验中断可能留下草稿，先检查其提交和附件，未经授权不要删除、覆盖或直接发布。修复代码后重新触发才会使用新提交。
+
+如果只有 `downloads` 失败，Release 已上线，官网清单可能仍旧。核对当前最高正式版仍为该标签后，只重跑失败任务，勿重复创建 Release。清单分支需要允许仓库的工作流写入。若 GitHub 缓存尚未刷新，先核对分支中的文件，再等待公开地址更新。
 
 ## 产物和官网
 
@@ -93,27 +118,17 @@ gh api "repos/$GH_REPO/commits/v$version" --jq .sha
 | Windows x64 主机 | `Orbit-Core-windows-amd64.exe` |
 | Mac 主机 | `Orbit-Core-macos-arm64.dmg`、`Orbit-Core-macos-amd64.dmg` |
 | Linux 主机 | `Orbit-Core-linux-arm64.tar.gz`、`Orbit-Core-linux-amd64.tar.gz` |
-| 上述 9 个文件的 SHA-256 | `SHA256SUMS.txt` |
+| 九个安装包各自的版本、地址及 SHA-256 | `downloads.json` |
+| 本次新上传的安装包与下载清单的 SHA-256 | `SHA256SUMS.txt` |
 
 客户端需要另外连接 Core。Windows 和 Mac 的 [Core 安装包](orbit-core-mobile-reader.md#安装版-orbit-core) 独立于 Desktop，只有 Linux 仍分发命令行压缩包。Windows 包尚未配置代码签名。两种架构的 Mac 客户端和 Core 必须通过上面的签名与公证流程。
 
 iPhone 和 iPad 不参与此次工作流，也不上传 IPA 或归档。用户可按 [iOS 说明](orbit-ios.md) 在 Xcode 中选择自己的开发团队构建安装。后续可单独接入 TestFlight 或 App Store。
 
-桌面和 Android 客户端在构建时注入 version，Android 构建号为 1000 加工作流运行序号。保留工作流文件名以保持序号连续。发布前在草稿中逐项比对 GitHub 返回的 SHA-256，校验通过才更新 Latest。
+桌面和 Android 客户端在构建时注入 version，Android 构建号为 1000 加工作流运行序号。保留工作流文件名以保持序号连续。[发布脚本](../../.github/scripts/release.py) 要求本次文件与选择完全一致，逐项比对草稿中 GitHub 返回的 SHA-256 后才发布。
 
-官网和源码共用 qmtdlt/Orbit 的 Release。仓库已公开，官网不要嵌入 Token。发布首版后直接使用以下地址，其他附件替换末尾文件名即可。
+局部发布基于最高正式版的 `downloads.json`，按原标签核对各包的链接和摘要，只替换本次所选条目。首次迁移可从旧全量版的九个附件初始化，无需重新上传旧包。缺少完整基线时先发全量。请保留清单引用的历史 Release、标签和附件。
 
-```text
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-macOS-arm64.dmg
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-macOS-amd64.dmg
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Windows-amd64.exe
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Android.apk
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Core-windows-amd64.exe
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Core-macos-arm64.dmg
-https://github.com/qmtdlt/Orbit/releases/latest/download/Orbit-Core-macos-amd64.dmg
-https://api.github.com/repos/qmtdlt/Orbit/releases/latest
-```
+独立的 `downloads` 任务核对发布标签、提交和快照后，将同一文件写入 [orbit-downloads 分支](https://github.com/qmtdlt/Orbit/tree/orbit-downloads)。该分支首次创建时只有清单，后续仅快进更新，不改 main。首次上线需另行[部署官网](../../apps/orbit-web/README.md#发布官网)一次。此后官网直接读取[公开清单](https://raw.githubusercontent.com/qmtdlt/Orbit/orbit-downloads/downloads.json)，页面按实际九个下载链接生成校验文件。清单不可用时回退到 GitHub Latest 的完整安装包及对应校验文件。发布客户端不会触发 Pages。
 
-只下载时用固定链接。显示版本号时读取最后一个接口的 tag_name，并按 assets[].name 匹配 browser_download_url。没有正式版时隐藏下载按钮。当前官网仍保留配对指南。
-
-参考 [GitHub 手动运行工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) 和 [GitHub 托管构建环境](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
+参考 [GitHub 手动运行工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)、[Release 的 make_latest 设置](https://docs.github.com/en/rest/releases/releases#update-a-release)和[分支更新规则](https://docs.github.com/en/rest/git/refs#update-a-reference)。

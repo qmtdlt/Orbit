@@ -8,6 +8,34 @@ on:
         description: '正式版本号，例如 0.5.2（不带 v）'
         required: true
         type: string
+      full:
+        description: '全量发布（单独勾选此项，或在下方多选）'
+        type: boolean
+        default: false
+      android:
+        description: 'Android 手机和平板'
+        type: boolean
+        default: false
+      windows:
+        description: 'Windows 客户端'
+        type: boolean
+        default: false
+      macos:
+        description: 'macOS 客户端（Apple 芯片及 Intel）'
+        type: boolean
+        default: false
+      core_windows:
+        description: 'Windows Core'
+        type: boolean
+        default: false
+      core_macos:
+        description: 'macOS Core（Apple 芯片及 Intel）'
+        type: boolean
+        default: false
+      core_linux:
+        description: 'Linux Core（amd64 及 arm64）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,26 +52,27 @@ env:
   VERSION: ${{ inputs.version }}
   TAG: v${{ inputs.version }}
   GH_REPO: ${{ github.repository }}
+  RELEASE_INPUTS: ${{ toJSON(inputs) }}
 
 jobs:
   prepare:
     runs-on: ubuntu-24.04
+    outputs:
+      desktop_matrix: ${{ steps.plan.outputs.desktop_matrix }}
     steps:
-      - name: Check branch and version
+      - name: Require main
+        run: '[[ "$GITHUB_REF" == refs/heads/main ]] || { echo "Use main"; exit 1; }'
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Check targets, version and previous downloads
+        id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo 'Use main'; exit 1; }
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || exit 1
-          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
-          if grep -Fxq "refs/tags/$TAG" <<< "$tags"; then echo 'Tag exists'; exit 1; fi
-          releases=$(gh release list --limit 100 --json isLatest,tagName)
-          if jq -e 'any(.[]; .tagName == env.TAG)' <<< "$releases"; then echo 'Release exists'; exit 1; fi
-          latest=$(jq -r '.[] | select(.isLatest) | .tagName' <<< "$releases")
-          if [[ -n "$latest" ]]; then
-            printf '%s\n' "$latest" "$TAG" | sort -V -C -u || { echo "Must exceed $latest"; exit 1; }
-          fi
+        run: python3 -I .github/scripts/release.py prepare
       - name: Check Android signing configuration
+        if: inputs.full || inputs.android
         env:
           STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -52,6 +81,7 @@ jobs:
 
   core:
     needs: prepare
+    if: inputs.full || inputs.core_windows || inputs.core_linux
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -61,11 +91,18 @@ jobs:
         with:
           go-version-file: services/orbit-core/go.mod
           cache-dependency-path: services/orbit-core/go.sum
-      - working-directory: services/orbit-core
+      - name: Package Windows Core
+        if: inputs.full || inputs.core_windows
+        working-directory: services/orbit-core
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 nsis
           bash packaging/windows.sh
+      - name: Package Linux Core
+        if: inputs.full || inputs.core_linux
+        working-directory: services/orbit-core
+        run: |
+          mkdir -p dist
           for arch in amd64 arm64; do
             GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -o orbit-core ./cmd/orbit-core
             tar czf "dist/Orbit-Core-linux-$arch.tar.gz" orbit-core
@@ -78,6 +115,7 @@ jobs:
 
   core-macos:
     needs: prepare
+    if: inputs.full || inputs.core_macos
     runs-on: macos-26
     strategy:
       matrix:
@@ -101,22 +139,10 @@ jobs:
 
   desktop:
     needs: prepare
+    if: inputs.full || inputs.windows || inputs.macos
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            bundle: nsis
-            file: Orbit-Windows-amd64.exe
-          - os: macos-26
-            target: x86_64-apple-darwin
-            bundle: app
-            file: Orbit.app.zip
-          - os: macos-26
-            target: aarch64-apple-darwin
-            bundle: app
-            file: Orbit.app.zip
+      matrix: ${{ fromJSON(needs.prepare.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -150,7 +176,11 @@ jobs:
           if-no-files-found: error
 
   sign-macos:
-    needs: [core-macos, desktop]
+    needs: [prepare, core-macos, desktop]
+    # Either macOS build may be skipped. Never sign after a build error or cancellation.
+    if: >-
+      ${{ !cancelled() && !failure() && needs.prepare.result == 'success' &&
+          (inputs.full || inputs.macos || inputs.core_macos) }}
     runs-on: macos-26
     timeout-minutes: 95
     strategy:
@@ -170,10 +200,12 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts
       - uses: actions/download-artifact@v4
+        if: inputs.full || inputs.macos
         with:
           name: intermediate-${{ matrix.target }}
           path: incoming
       - uses: actions/download-artifact@v4
+        if: inputs.full || inputs.core_macos
         with:
           name: intermediate-mac-core-${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
           path: incoming
@@ -184,7 +216,10 @@ jobs:
           ORBIT_APPLE_ID: ${{ secrets.ORBIT_APPLE_ID }}
           ORBIT_APPLE_APP_PASSWORD: ${{ secrets.ORBIT_APPLE_APP_PASSWORD }}
         run: python3 -I .github/scripts/macos-keychain.py
-      - name: Sign, notarize and verify Desktop and Core
+      - name: Sign, notarize and verify selected applications
+        env:
+          SIGN_DESKTOP: ${{ inputs.full || inputs.macos }}
+          SIGN_CORE: ${{ inputs.full || inputs.core_macos }}
         run: python3 -I .github/scripts/sign-macos.py ${{ matrix.arch }}
       - name: Remove signing keychain
         if: always()
@@ -197,6 +232,7 @@ jobs:
 
   android:
     needs: prepare
+    if: inputs.full || inputs.android
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -233,33 +269,39 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [core, desktop, android, sign-macos]
+    needs: [prepare, core, core-macos, desktop, android, sign-macos]
+    # Ignore intentionally skipped jobs. The publisher also requires the exact file set.
+    if: ${{ !cancelled() && !failure() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: assets
-      - name: Publish complete release
-        working-directory: assets
+      - name: Verify and publish selected packages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          files=(Orbit-Android.apk Orbit-Windows-amd64.exe Orbit-macOS-{amd64,arm64}.dmg
-                 Orbit-Core-windows-amd64.exe Orbit-Core-macos-{amd64,arm64}.dmg
-                 Orbit-Core-linux-{amd64,arm64}.tar.gz)
-          for file in "${files[@]}"; do [[ -s "$file" ]]; done
-          sha256sum "${files[@]}" > SHA256SUMS.txt
-          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Orbit $TAG" \
-            --notes "Commit $GITHUB_SHA · $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-          Windows 未签名。macOS 客户端及 Core 已签名并通过 Apple 公证。Mac 请按芯片选择 arm64（Apple 芯片）或 amd64（Intel）。iOS 请从源码自行构建。" \
-            "${files[@]}" SHA256SUMS.txt
-          api=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)
-          gh api "$api" --jq '.assets[] | [.digest, .name] | @tsv' > remote
-          sha256sum "${files[@]}" SHA256SUMS.txt | awk '{print "sha256:" $1 "\t" $2}' > local
-          diff <(sort local) <(sort remote)
-          gh release edit "$TAG" --draft=false --latest
-          gh release view "$TAG" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+        run: python3 -I .github/scripts/release.py publish
+
+  downloads:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Update website download manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/release.py downloads

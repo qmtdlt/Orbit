@@ -1,6 +1,5 @@
 package com.qmtdlt.orbit
 
-import android.os.SystemClock
 import androidx.compose.runtime.*
 import java.io.File
 import java.io.IOException
@@ -130,24 +129,16 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
     private val liveConfirmed get() = confirmedNetwork == core.readGeneration && streamError == null
     val stoppableTurn get() = live?.activeTurn?.takeIf { liveConfirmed && live?.running == true && turn.stopping == null }
     val permissions get() = if (writer.lease == null) emptyList() else if (liveConfirmed) live?.permissions ?: writer.permissions else writer.permissions
-    internal val progressDeadline get() = turn.codexProgress.deadline
-    internal fun refreshProgress(deadline: Long) {
-        if (progressDeadline != deadline) return
-        live?.takeIf { it.running }?.let { turn.codexProgress.advance(it, SystemClock.elapsedRealtime()) }
-    }
-    val progress: ChatProgress? get() = when {
+    val progress: TranscriptProgress? get() = when {
         writer.lease == null || syncError != null || streamError != null || permissions.isNotEmpty() -> null
         pending != null && (agent != ProjectAgent.codex || live?.running != true) -> null
         core.modern && !liveConfirmed -> if (live == null) ChatProgress("正在同步状态…", "sync", "sync")
             else ChatProgress("正在重新连接…", "sync", "reconnect")
         turn.stopping != null -> ChatProgress("正在停止…", "stop", "stopping")
-        live?.running == true -> live?.let {
-            if (agent == ProjectAgent.codex) turn.codexProgress.progress(it)
-            else ChatProgress.running(it, agent)
-        }
+        live?.running == true -> live?.let { ChatProgress.running(it, agent) }
         awaitingStart != null -> ChatProgress("正在投递…", "send", "send")
         !core.modern && writer.state == "busy" && writer.waitingItems.isEmpty() -> ChatProgress("等待电脑回复…", "clock", "waitHost")
-        else -> ChatProgress.finished(live.takeIf { liveConfirmed }, turn.completion)
+        else -> ChatProgress.finished(live.takeIf { liveConfirmed }, turn.completion, agent)
     }
     private val currentReplySuggestion: String? get() {
         val suggestion = writer.suggestion ?: return null
@@ -413,7 +404,6 @@ class Chat(val core: Connection, val sessionID: String, createdWith: Map<String,
                         core.activity.ended(sessionID, completed, event.text.orEmpty())
                     previews.receive(event, previous, historyPass + 1, interrupted)
                     turn.receive(event, previous, now)
-                    if (agent == ProjectAgent.codex) turn.codexProgress.receive(event, previous, SystemClock.elapsedRealtime())
                     live = event
                     if (event.running && event.messageId != null && !event.text.isNullOrEmpty() &&
                         (previous == null || previous.messageId != event.messageId || previous.text != event.text))

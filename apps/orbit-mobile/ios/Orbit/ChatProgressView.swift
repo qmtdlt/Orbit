@@ -1,5 +1,66 @@
 import SwiftUI
 
+private let stepMotionSize = CGSize(width: 15, height: 12)
+
+struct CodexActivityRows: View {
+    let steps: [Live.Activity]
+    @Binding var expandedID: String?
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var motionEnabled: Bool { scenePhase == .active && !reduceMotion }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(steps) { step in
+                row(step)
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+
+    private func row(_ step: Live.Activity) -> some View {
+        let expanded = expandedID == step.id
+        let running = step.status == "in_progress"
+        return Button {
+            expandedID = expanded ? nil : step.id
+        } label: {
+            HStack(alignment: expanded ? .top : .center, spacing: 6) {
+                Group {
+                    if running {
+                        CodexMotionView(motion: step.presentation.motion, fallback: step.icon, active: motionEnabled)
+                            .frame(width: stepMotionSize.width, height: stepMotionSize.height)
+                    } else {
+                        Image(systemName: step.icon)
+                            .font(.caption)
+                    }
+                }
+                .frame(width: 16, height: 18)
+                .accessibilityHidden(true)
+                if expanded {
+                    Text(verbatim: step.codexDetail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                        .textSelection(.enabled)
+                } else {
+                    ProgressText(title: step.codexCaption, sweeping: running && motionEnabled)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.vertical, expanded ? 8 : 0)
+            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(step.status == "failed" ? Color.red : Color.secondary)
+        .accessibilityIdentifier("tool-activity-step-\(step.id)")
+        .accessibilityLabel(step.codexDetail)
+        .accessibilityValue(expanded ? "已展开" : "已折叠")
+        .accessibilityHint(expanded ? "收起操作" : "展开完整操作")
+    }
+}
+
 struct ChatProgressView: View {
     let progress: ChatProgress
     @Binding var expanded: Bool
@@ -10,15 +71,19 @@ struct ChatProgressView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var motionEnabled: Bool { scenePhase == .active && !reduceMotion }
     private var sweeping: Bool { progress.animated && motionEnabled }
-    private static let motionScale: CGFloat = 2 / 3
+    private static let motionScale: CGFloat = 1 / 3
     private static let motionSize = CGSize(width: 50 * motionScale, height: 40 * motionScale)
+    private var summaryTitle: String { progress.summaryTitle(antigravity: antigravity) }
+    private var staticResult: Bool { !antigravity && progress.isResult }
+    private var codexPhase: Bool { !antigravity && progress.live && !progress.hasDetails }
+    private var summaryMotionSize: CGSize { codexPhase ? stepMotionSize : Self.motionSize }
     private var railInset: CGFloat {
-        progress.motion != nil ? Self.motionSize.width / 2 : 9
+        progress.motion != nil && !staticResult ? summaryMotionSize.width / 2 : 9
     }
 
     private var accessibilitySummaryValue: String {
         var parts = [expanded ? "已展开" : "已折叠"]
-        if !progress.steps.isEmpty { parts.append("\(progress.steps.count) 项操作") }
+        if antigravity && !progress.steps.isEmpty { parts.append("\(progress.steps.count) 项操作") }
         if !progress.plan.isEmpty { parts.append("\(progress.plan.count) 项计划") }
         if progress.thought != nil { parts.append("含思考过程") }
         return parts.joined(separator: "，")
@@ -34,7 +99,7 @@ struct ChatProgressView: View {
                 Button { expanded.toggle() } label: { summary }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("tool-activity-summary")
-                    .accessibilityLabel(progress.title)
+                    .accessibilityLabel(summaryTitle)
                     .accessibilityValue(accessibilitySummaryValue)
                 if expanded {
                     details
@@ -51,20 +116,21 @@ struct ChatProgressView: View {
 
     private var summary: some View {
         HStack(spacing: 7) {
-            if let motion = progress.motion {
+            if let motion = progress.motion, !staticResult {
                 CodexMotionView(motion: motion, fallback: progress.icon,
                                 active: motionEnabled)
                     .id(turn)
-                    .frame(width: Self.motionSize.width, height: Self.motionSize.height)
+                    .frame(width: summaryMotionSize.width, height: summaryMotionSize.height)
                     .accessibilityHidden(true)
-            } else {
+            } else if !codexPhase {
                 Image(systemName: progress.icon)
                     .frame(width: 18)
                     .accessibilityHidden(true)
             }
-            ProgressText(title: progress.title, sweeping: sweeping)
+            ProgressText(title: summaryTitle, sweeping: sweeping)
                 .fontWeight(.medium)
-                .lineLimit(1)
+                .lineLimit(staticResult ? nil : 1)
+                .multilineTextAlignment(.leading)
             if progress.live && !progress.steps.isEmpty && !progress.title.hasPrefix("正在执行 ") {
                 Text("· \(progress.steps.count) 项")
                     .font(.caption)
@@ -80,7 +146,7 @@ struct ChatProgressView: View {
             Spacer(minLength: 0)
         }
         // Keep the same bottom anchor as tools appear and disappear.
-        .frame(minHeight: antigravity && !progress.hasDetails ? 24 : 44)
+        .frame(minHeight: codexPhase ? 36 : antigravity && !progress.hasDetails ? 24 : 44)
         .contentShape(Rectangle())
     }
 
@@ -128,7 +194,7 @@ struct ChatProgressView: View {
                     }
                 }
             }
-            if progress.showLiveSteps && !progress.steps.isEmpty {
+            if !progress.steps.isEmpty {
                 let recent = Array(progress.steps.suffix(3))
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(recent) { step in
@@ -227,7 +293,7 @@ struct ChatProgressView: View {
                         .foregroundStyle(stepColor(step.status))
                         .frame(width: 18)
                         .accessibilityHidden(true)
-                    ProgressText(title: step.caption, sweeping: sweeping && step.status == "in_progress")
+                    ProgressText(title: antigravity ? step.caption : step.codexDetail, sweeping: sweeping && step.status == "in_progress")
                         .foregroundStyle(step.status == "failed" ? Color.red : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -280,17 +346,23 @@ private struct TextHighlight: View {
     }
 }
 
-#Preview("聊天进度") {
+#Preview("Codex 工作过程") {
     let steps = [
         Live.Activity(id: "a", title: "git status --short --branch", status: "completed", kind: "execute"),
-        Live.Activity(id: "b", title: "git diff -- apps/orbit-mobile/ios/Orbit/Chat.swift", status: "in_progress", kind: "execute")
+        Live.Activity(id: "b", title: "Read src/Chat.swift", status: "completed", kind: "read")
     ]
-    VStack {
-        ChatProgressView(progress: .init(title: "正在思考…", icon: "sparkles", motion: .thinking, animated: true),
+    let current = [
+        Live.Activity(id: "c", title: "git diff -- apps/orbit-mobile/ios/Orbit/Chat.swift", status: "failed", kind: "execute"),
+        Live.Activity(id: "d", title: "rg -n ChatProgress Orbit", status: "in_progress", kind: "execute")
+    ]
+    VStack(alignment: .leading, spacing: 16) {
+        CodexActivityRows(steps: steps, expandedID: .constant(nil))
+        Text("已检查工作区，接下来核对进度显示。")
+        CodexActivityRows(steps: current, expandedID: .constant("c"))
+        Divider()
+        ChatProgressView(progress: .init(title: "正在思考…", icon: "sparkles", motion: .thinking, animated: true, live: true),
                          expanded: .constant(false))
-        ChatProgressView(progress: .init(title: "正在运行 git diff", icon: "terminal", motion: .tools, animated: true, steps: steps),
-                         expanded: .constant(true))
-        ChatProgressView(progress: .init(title: "已完成 · 用时 32 秒", icon: "checkmark.circle", motion: .done),
-                         expanded: .constant(false))
+        ChatProgressView(progress: .init(title: "已完成", icon: "checkmark.circle", motion: .done,
+                                         steps: steps, elapsedSeconds: 32), expanded: .constant(false))
     }.padding()
 }

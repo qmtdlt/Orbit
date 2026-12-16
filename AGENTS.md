@@ -20,7 +20,7 @@ Orbit Core 在主机上运行 Codex 或 Antigravity，桌面端和移动端连�
 
 ## 手动发布 GitHub Release
 
-仅在用户明确要求触发 CI/CD 或发布 GitHub Release 时，按 [发布手册](docs/development/release.md) 执行。确认版本号和远端 main 提交，手动触发 release.yml，跟踪至结束，核对 Latest、标签和附件并回报链接。普通提交、推送和下方的安卓网盘发布均不触发此流程。
+仅在用户明确要求触发 CI/CD 或发布 GitHub Release 时，按 [发布手册](docs/development/release.md) 执行。确认版本号、发布范围和远端 main 提交，手动触发 release.yml。未限定平台时沿用全量，指定平台时只勾选相应项，可多选。跟踪至结束，核对标签、附件和官网下载清单并回报链接。只有全量更新 Latest，局部发布保留其他平台的原链接。普通提交、推送和下方的安卓网盘发布均不触发此流程。
 
 ## 安卓交付
 

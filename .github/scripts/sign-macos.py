@@ -1,4 +1,4 @@
-"""Sign Orbit Desktop and Core. Only export verified files to release/."""
+"""Sign the selected Mac apps. Only export verified files to release/."""
 import json
 import os
 from pathlib import Path
@@ -117,10 +117,17 @@ def package(work, name, identifier, archive, filename):
     run("ditto", dmg, Path("release") / filename)
 
 
+apps = []
+if os.environ["SIGN_DESKTOP"] == "true":
+    apps.append(("Orbit", "com.qmtdlt.orbit.desktop", "incoming/Orbit.app.zip",
+                 f"Orbit-macOS-{suffix}.dmg"))
+if os.environ["SIGN_CORE"] == "true":
+    apps.append(("Orbit Core", "com.qmtdlt.orbit.core", f"incoming/Orbit-Core-{suffix}.app.zip",
+                 f"Orbit-Core-macos-{suffix}.dmg"))
+if not apps:
+    raise SystemExit("No macOS application selected")
+
 Path("release").mkdir()
-with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
-    package(Path(folder), "Orbit", "com.qmtdlt.orbit.desktop",
-            "incoming/Orbit.app.zip", f"Orbit-macOS-{suffix}.dmg")
-with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
-    package(Path(folder), "Orbit Core", "com.qmtdlt.orbit.core",
-            f"incoming/Orbit-Core-{suffix}.app.zip", f"Orbit-Core-macos-{suffix}.dmg")
+for app in apps:
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+        package(Path(folder), *app)

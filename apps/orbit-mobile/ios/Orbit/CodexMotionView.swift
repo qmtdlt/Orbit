@@ -79,7 +79,7 @@ struct CodexMotionView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            symbol.frame = CGRect(x: bounds.midX - 9, y: bounds.midY - 9, width: 18, height: 18)
+            symbol.frame = bounds
             sprite.frame = bounds
         }
 

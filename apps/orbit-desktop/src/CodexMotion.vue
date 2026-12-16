@@ -113,15 +113,15 @@ watch(
 .codex-motion {
   position: relative;
   display: inline-block;
-  width: 50px;
-  height: 40px;
+  width: 25px;
+  height: 20px;
   flex: none;
   overflow: hidden;
   contain: strict;
 }
 .codex-motion.small {
-  width: calc(100px / 3);
-  height: calc(80px / 3);
+  width: calc(50px / 3);
+  height: calc(40px / 3);
 }
 .codex-motion > span {
   position: absolute;

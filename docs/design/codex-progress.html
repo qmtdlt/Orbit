@@ -1,0 +1,994 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Orbit · Codex 工作进度预览</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --ink:#000; --paper:#fff; --muted:#737379; --accent:#ab4a0a;
+  --soft:#f2f2f7; --rail:rgba(0,0,0,.075); --line:rgba(0,0,0,.19);
+  --bubble:rgba(255,149,0,.18); --green:#299748; --selected:#fff;
+  font:17px/1.35 system-ui,-apple-system,"PingFang SC",sans-serif;
+  -webkit-font-smoothing:antialiased; -webkit-text-size-adjust:100%;
+}
+@media(prefers-color-scheme:dark){
+  :root { --ink:#fff; --paper:#000; --muted:#99999f; --accent:#ff9f0a;
+    --soft:#1c1c1e; --rail:rgba(255,255,255,.12); --line:rgba(255,255,255,.25);
+    --green:#34c759; --selected:#39393d }
+}
+* { box-sizing:border-box; -webkit-tap-highlight-color:transparent }
+html,body { height:100% }
+body { margin:0; color:var(--ink); background:var(--soft) }
+button { appearance:none; background:none; border:0; color:inherit; font:inherit; cursor:pointer;
+  margin:0; padding:0; text-align:inherit; -webkit-user-select:none; user-select:none }
+button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+button:active { opacity:.6 }
+svg,canvas { display:block; flex:none }
+svg { width:1em; height:1em; stroke:currentColor; stroke-width:1.85; fill:none;
+  stroke-linecap:round; stroke-linejoin:round }
+#demo { width:100%; margin:auto; background:var(--paper); padding-bottom:env(safe-area-inset-bottom) }
+#demo.interactive { display:flex; flex-direction:column; height:100%; min-height:360px; overflow:hidden }
+#demo:not(.interactive) nav,#demo:not(.interactive) footer,#demo:not(.interactive) .tabs { display:none }
+#demo:not(.interactive) main { overflow:visible }
+#demo:not(.interactive) .step::before { content:'›_'; font:600 13px monospace; width:16px; flex:none }
+summary { cursor:pointer; list-style:none }
+summary::-webkit-details-marker { display:none }
+details[open] .text { white-space:pre-wrap; overflow-wrap:anywhere }
+@media(min-width:600px) {
+  body { display:flex }
+  #demo { width:404px; max-height:884px; border-radius:28px;
+    box-shadow:0 12px 48px #0001,0 0 0 1px var(--rail) }
+}
+#demo.ios { font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif }
+nav,header,footer { flex:none }
+nav { display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:calc(7px + env(safe-area-inset-top)) 12px 7px;
+  font-size:13px; background:var(--soft); border-bottom:1px solid var(--rail) }
+nav button { display:flex; align-items:center; justify-content:center; min-height:32px }
+#platform { gap:4px; font-size:14px; font-weight:600; min-width:76px; justify-content:flex-start }
+#platform svg { color:var(--muted); font-size:14px }
+#stages { display:flex; padding:2px; background:var(--rail); border-radius:10px; flex:1; max-width:230px }
+#stages button { flex:1; border-radius:8px; white-space:nowrap; color:var(--muted) }
+#stages button[aria-pressed=true] { background:var(--selected); color:var(--ink); font-weight:600;
+  box-shadow:0 1px 3px #0001 }
+#replay { width:33px; color:var(--accent); font-size:20px }
+header { padding:0 10px; display:flex; align-items:center; height:58px; gap:9px }
+header .circle { width:44px; height:44px; border-radius:50%; border:1px solid var(--rail); display:grid;
+  place-items:center; flex:none; font-size:22px }
+header .title { min-width:0; flex:1; font-weight:600; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+header small { display:block; font-size:12px; line-height:16px; font-weight:400; color:var(--muted) }
+.ios header .circle { height:40px; width:40px; box-shadow:0 1px 6px #0001 }
+.ios header { padding:0 15px; height:54px }
+main { flex:1; min-height:0; overflow-y:auto; padding:12px 21px 35px; overscroll-behavior:contain;
+  overflow-anchor:none; scrollbar-width:none }
+main::-webkit-scrollbar { width:0 }
+main > * + * { margin-top:22px }
+.prompt { width:fit-content; max-width:88%; margin-left:auto; padding:10px 15px; border-radius:22px;
+  background:var(--bubble); line-height:23px }
+.answer { line-height:26px; overflow-wrap:anywhere }
+.answer code { font: .93em ui-monospace,Menlo,monospace; background:var(--rail); border-radius:4px; padding:1px 3px }
+.actions { display:flex; align-items:center; color:var(--muted); height:44px; margin-top:8px;
+  font-size:17px; gap:27px; padding:0 13px }
+.actions small { font-size:12px; margin-left:-10px }
+.ios .actions { gap:23px; padding:0 11px }
+.step,.phase,.summary,.record { width:100%; display:flex; align-items:center; min-height:36px; gap:6px;
+  font-size:15px; line-height:21px; color:var(--muted) }
+.step > svg, .summary > svg,.record > svg { width:16px; height:18px }
+.ios .step > svg { padding:1px }
+.step .text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+.step[aria-expanded=true] { align-items:flex-start; padding:8px 0 }
+.step[aria-expanded=true] .text, .record { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text }
+canvas { width:15px; height:12px }
+.step canvas { margin-inline:.5px }
+.step[aria-expanded=true] canvas { margin-top:4.5px }
+.phase,.summary,.current { font-weight:500 }
+.ios .current { font-weight:400 }
+@media(prefers-reduced-motion:no-preference) {
+  .current[aria-expanded=false] .text, .phase .text {
+    color:transparent; background-image:linear-gradient(100deg,var(--muted) 35%,var(--ink) 49%,var(--ink) 51%,var(--muted) 65%);
+    -webkit-background-clip:text; background-clip:text; background-size:300% 100%;
+    animation:sweep 1.35s linear infinite
+  }
+  @keyframes sweep { from { background-position:100% 0 } to { background-position:0 0 } }
+}
+.summary { min-height:44px; gap:7px }
+.summary svg:last-child { width:14px; height:14px }
+.summary[aria-expanded=true] svg:last-child { transform:rotate(90deg) }
+.details { border-left:1px solid var(--rail); margin-left:8px; padding:0 0 6px 12px }
+.record { align-items:flex-start; min-height:0; font-size:13px; line-height:18px }
+.record + .record { margin-top:6px }
+.ios .record.operation { font-size:15px; line-height:21px; margin-top:10px }
+.record svg.done { color:var(--green) }
+.record.now { color:var(--ink) }
+footer { padding:6px 11px }
+.composer { border:1px solid var(--line); border-radius:22px; padding:1px 2px }
+.hint { height:44px; padding:8px 12px; color:var(--muted); opacity:.64 }
+.tools { align-items:center; display:flex; gap:0; font-size:22px; height:44px }
+.tools > svg { width:44px; height:22px }
+.tools > svg:first-child { height:26px }
+.tools > span { font-size:15px; padding-left:4px; white-space:nowrap; flex:1; font-weight:500 }
+.tools em { font-style:normal; font-weight:400; color:var(--muted); margin-left:5px }
+.tools .shield { color:var(--accent) }
+.action { display:grid; place-items:center; width:28px; height:28px; margin:0 8px; flex:none; border-radius:50%;
+  color:var(--paper); background:var(--accent); font-size:19px }
+.action.idle { background:var(--rail); color:var(--muted) }
+.tabs { height:44px; flex:none; border-top:1px solid var(--rail); display:flex; align-items:center;
+  justify-content:center; gap:20px; color:var(--muted); font-size:24px }
+.tabs > span { width:66px; height:40px; border-radius:24px; display:grid; place-items:center }
+.tabs .selected { background:rgba(115,115,121,.14); color:var(--ink) }
+.ios .tabs { border:1px solid var(--rail); box-shadow:0 2px 8px #0001; margin:3px auto 8px;
+  border-radius:26px; height:50px; padding:4px }
+.ios .selected { color:var(--accent) }
+@media(max-width:355px) {
+  nav { gap:3px; padding-inline:6px; font-size:12px }
+  .tools > svg { width:36px }
+  .tools em { display:none }
+  header { gap:6px }
+  header .title { font-size:15px }
+}
+@media(max-height:580px) { .tabs { display:none } header { height:48px } }
+</style>
+</head>
+<body>
+<div id="demo">
+  <nav aria-label="预览控制">
+    <button id="platform" aria-label="切换安卓和 iOS"></button>
+    <div id="stages">
+      <button data-mode="run">执行中</button>
+      <button data-mode="think">思考中</button>
+      <button data-mode="done">已完成</button>
+    </div>
+    <button id="replay" aria-label="重播工作过程" title="重播工作过程"></button>
+  </nav>
+  <header aria-hidden="true">
+    <div class="circle" id="close">×</div>
+    <div class="title">排查 Mac 外网连接失败原因<small>MacBook Pro · Orbit</small></div>
+    <div class="circle" id="more">•••</div>
+  </header>
+  <!-- Keep the initial transcript readable before any scripts or artwork load. -->
+  <main id="chat" aria-label="示例对话">
+    <div class="prompt">Mac 上的 Core 应该是用 orbit 命令启动的，帮我确认一下。</div>
+    <div>
+      <div class="step">已运行 command -v orbit</div>
+      <div class="step">已运行 launchctl list | grep -i orbit</div>
+      <div class="step">已读取 scripts/start-orbit.sh</div>
+    </div>
+    <div class="answer">已确认 <code>orbit</code> 会启动 Core。接下来我会核对 Tailscale 的端口转发，看看手机从外网连进来时，请求发到了哪里。</div>
+    <div>
+      <details><summary class="step"><span class="text">已运行 ps -ax -o pid,command | grep orbit-core</span></summary></details>
+      <div class="step">已运行 tailscale status</div>
+      <div class="step">已运行 tailscale serve status</div>
+      <details><summary class="step current"><span class="text">正在运行 /usr/bin/log show --style compact --last 30m --predicate 'process == "Tailscale"'</span></summary></details>
+    </div>
+    <details>
+      <summary class="summary">☷  执行计划（2/3） ›</summary>
+      <div class="details">
+        <div class="record">✓ 确认 Orbit Core 启动方式</div>
+        <div class="record">✓ 检查 Tailscale 转发配置</div>
+        <div class="record now">◉ 核对端口和连接日志</div>
+      </div>
+    </details>
+  </main>
+  <footer aria-hidden="true">
+    <div class="composer">
+      <div class="hint">在 MacBook Pro 上工作</div>
+      <div class="tools"></div>
+    </div>
+  </footer>
+  <div class="tabs" aria-hidden="true"></div>
+</div>
+<script>
+'use strict';
+// The viewer is offline. Only the progress rows and the preview bar are interactive.
+const el = selector => document.querySelector(selector);
+const paths = {
+  swap:'M4 8h16l-4-4M20 16H4l4 4',
+  repeat:'M3 5v6h6M3 11a9 9 0 1 1 2 7',
+  close:'M6 6l12 12 M6 18L18 6',
+  more:'M5 12h.1M12 12h.1M19 12h.1',
+  terminal:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM2 8h20M6 11l3 3-3 3M12 17h5',
+  read:'M6 2h8l5 5v15H5V2h1M14 2v6h5M8 12h8M8 16h8',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
+  copy:'M9 8h10q2 0 2 2v10q0 2-2 2H9q-2 0-2-2V10q0-2 2-2ZM4 16q-2 0-2-2V4q0-2 2-2h10q2 0 2 2',
+  sound:'M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q7 7 0 14',
+  share:'M12 14V2m-4 4 4-4 4 4M7 10H4v12h16V10h-3',
+  add:'M5 12h14M12 5v14',
+  mic:'M9 5a3 3 0 1 1 6 0v7a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0M12 18v4',
+  bolt:'M14 2 5 14h6l-1 8 9-12h-6z',
+  shield:'M12 2 3 6v5q1 8 9 11 8-3 9-11V6ZM12 8v5m0 3h.1',
+  stop:'M6 6h12v12H6Z',
+  send:'M12 21V3m-7 7 7-7 7 7',
+  screen:'M5 3h14q3 0 3 3v8q0 3-3 3H5q-3 0-3-3V6q0-3 3-3ZM8 21h8',
+  chat:'M2 11Q2 2.5 12 2.5T22 11 12 19.5Q10 19.5 9 19L4 21 5 17Q2 15 2 11Z',
+  gear:'M10 2h4l1 3 2 1 3-.6 2 3.5-2 2v2l2 2-2 3.5-3-.6-2 1-1 3h-4l-1-3-2-1-3 .6-2-3.5 2-2v-2l-2-2L4 5.4 7 6l2-1ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
+  arrow:'M9 5l7 7-7 7',
+  ring:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0',
+  done:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
+  plan:'M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13'
+};
+function icon(id) {
+  const style = id==='more' ? 'stroke-width="4"' : id==='stop'||id==='chat' ? 'fill="currentColor"' : '';
+  return '<svg aria-hidden="true" class="'+id+'" viewBox="0 0 24 24"><path '+style+' d="'+paths[id]+'"/></svg>';
+}
+el('#close').innerHTML=icon('close');
+el('#more').innerHTML=icon('more');
+el('#replay').innerHTML=icon('repeat');
+el('.tabs').innerHTML=['screen','chat','gear'].map(x=>'<span class="'+(x==='chat'?'selected':'')+'">'+icon(x)+'</span>').join('');
+
+// Fixture data stays inside the preview. No commands or service calls are issued.
+const steps = [
+  ['terminal','已运行','command -v orbit'],
+  ['terminal','已运行','launchctl list | grep -i orbit'],
+  ['read','已读取','scripts/start-orbit.sh'],
+  ['terminal','已运行','ps -ax -o pid,command | grep orbit-core'],
+  ['terminal','已运行','tailscale status'],
+  ['terminal','已运行','tailscale serve status'],
+  ['terminal','已运行','/usr/bin/log show --style compact --last 30m\n  --predicate \'process == "Tailscale"\''],
+  ['terminal','已运行','lsof -nP -iTCP -sTCP:LISTEN | grep orbit']
+];
+const plan=['确认 Orbit Core 启动方式','检查 Tailscale 转发配置','核对端口和连接日志'];
+const chat=el('#chat'), demo=el('#demo');
+let ios=/iPhone|iPad/.test(navigator.userAgent), mode='run', count=7, timer=0;
+const motion = id => '<canvas aria-hidden="true" width="150" height="120" data-motion="'+id+'"></canvas>';
+function answer(text, time='') {
+  return '<div class="answer">'+text+'<div class="actions" aria-hidden="true">'+
+    icon('copy')+icon('sound')+icon('share')+(time?'<small>'+time+'</small>':'')+'</div></div>';
+}
+function caption(i,active,full) {
+  const [kind,verb,title]=steps[i];
+  const action=active?(kind==='read'?'正在读取':'正在运行'):verb;
+  return action+' '+(full?title:title.replace(/\n/g,' '));
+}
+function group(start, end) {
+  if(start>=end) return '';
+  let content='';
+  for(let i=start;i<end;i++) {
+    const active=mode==='run' && i===count-1;
+    content+='<button class="step'+(active?' current':'')+'" data-step="'+i+'" aria-expanded="false">'+
+      (active?motion(steps[i][0]==='read'?'reading':'tools'):icon(steps[i][0]))+'<span class="text">'+caption(i,active,false)+'</span></button>';
+  }
+  return '<div>'+content+'</div>';
+}
+function summary(finished) {
+  const done=finished?3:count>5?2:count>2?1:0;
+  const label=finished?'已完成 · '+steps.length+' 项操作 · 用时 38 秒':'执行计划（'+done+'/3）';
+  const list=plan.map((title,i)=>'<div class="record '+(i===done?'now':'')+'">'+
+    icon(i<done?'done':'ring')+title+'</div>').join('');
+  const log=finished?steps.map((item,i)=>'<div class="record operation">'+icon(item[0])+
+    '<span>'+caption(i,false,true)+'</span></div>').join(''):'';
+  return '<section><button class="summary" aria-expanded="false">'+icon(finished?'done':'plan')+
+    '<span>'+label+'</span>'+icon('arrow')+'</button><div class="details" hidden>'+list+log+'</div></section>';
+}
+function draw(pin=true) {
+  const finished=mode==='done';
+  demo.classList.toggle('ios',ios);
+  el('#platform').innerHTML=(ios?'iOS':'Android')+icon('swap');
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+  el('.tools').innerHTML=icon('add')+'<span>Codex<em>高</em></span>'+icon('mic')+icon('bolt')+
+    icon('shield')+'<div class="action '+(finished?'idle':'')+'">'+icon(finished?'send':'stop')+'</div>';
+  let html='<div class="prompt">Mac 上的 Core 应该是用 orbit 命令启动的，帮我确认一下。</div>';
+  if (!finished) html+=group(0,Math.min(count,3));
+  if(count>3) html+=answer('已确认 <code>orbit</code> 会启动 Core。接下来我会核对 Tailscale 的端口转发，看看手机从外网连进来时，请求发到了哪里。');
+  if(finished) {
+    html+=answer('找到了。Core 在本机正常运行，但 Tailscale 只恢复了一个转发端口。手机连接的端口没有转发到 Core。','08:39');
+    html+=summary(true);
+  } else {
+    html+=group(3,count);
+    html+=summary(false);
+    if(mode==='think') html+='<div class="phase">'+motion('thinking')+'<span class="text">正在思考…</span></div>';
+  }
+  chat.innerHTML=html;
+  demo.classList.add('interactive');
+  if(pin) chat.scrollTop=chat.scrollHeight;
+  startMotion();
+}
+function stopReplay() {
+  clearInterval(timer); timer=0;
+  el('#replay').innerHTML=icon('repeat');
+  el('#replay').setAttribute('aria-label','重播工作过程');
+}
+function show(next) {
+  stopReplay();
+  mode=next;
+  count=next==='run'?7:steps.length;
+  draw();
+}
+el('#stages').onclick=e=>{ if(e.target.dataset.mode) show(e.target.dataset.mode) };
+el('#platform').onclick=()=>{ ios=!ios; draw(false) };
+el('#replay').onclick=()=>{
+  if(timer) {stopReplay(); return}
+  mode='run';count=1;draw();
+  el('#replay').innerHTML=icon('stop');
+  el('#replay').setAttribute('aria-label','暂停演示');
+  timer=setInterval(()=>{
+    if(mode==='think') return show('done');
+    if(count===steps.length) mode='think'; else count++;
+    draw();
+  },1500);
+};
+chat.onclick=e=>{
+  const button=e.target.closest('button');
+  if(!button) return;
+  stopReplay();
+  const opening=button.getAttribute('aria-expanded')!=='true';
+  if(button.matches('.summary')) {
+    button.setAttribute('aria-expanded',opening);
+    button.nextElementSibling.hidden=!opening;
+  } else {
+    const top=button.getBoundingClientRect().top;
+    for (const row of chat.querySelectorAll('.step')) {
+      const expanded=row===button && opening;
+      row.setAttribute('aria-expanded',expanded);
+      row.querySelector('.text').textContent=caption(+row.dataset.step,row.matches('.current'),expanded);
+    }
+    chat.scrollTop+=button.getBoundingClientRect().top-top;
+  }
+  if(opening) {
+    const bounds=chat.getBoundingClientRect();
+    const target=button.matches('.summary')?button.parentElement:button;
+    const frame=target.getBoundingClientRect();
+    if(frame.bottom>bounds.bottom-8) chat.scrollTop+=Math.min(frame.top-bounds.top-8,frame.bottom-bounds.bottom+8);
+  } else if(button.matches('.summary')) chat.scrollTop=chat.scrollHeight;
+};
+chat.addEventListener('touchmove',()=>{if(timer)stopReplay()},{passive:true});
+chat.addEventListener('wheel',()=>{if(timer)stopReplay()},{passive:true});
+
+// Embedded drawing functions use the same 160 × 128 scene as the native 24 fps art.
+const scenes={};
+scenes.bench=(()=>{
+// 160 × 128. The work surface is at y=119, the top of the workpiece is at y=104.
+const duration=6
+const tau=2*Math.PI
+const rad=deg=>deg*Math.PI/180
+const round=n=>Math.round(n*100)/100
+const ease=v=>v<=0?0:v>=1?1:v*v*(3-2*v)
+const pulse=(t,a,b,c,d)=>ease((t-a)/(b-a))-ease((t-c)/(d-c))
+const blows=[[.66,.75],[1.38,1],[3.64,.78],[4.48,1]]
+const arc=(cx,cy,angle)=>{
+  const sn=Math.sin(rad(angle)),cs=Math.cos(rad(angle))
+  return (x,y)=>[cx+x*cs-y*sn,cy+x*sn+y*cs]
+}
+function pose(t){
+  const breath=Math.sin(t*tau/3+.08)
+  const turn=pulse(t,1.77,2.21,2.27,2.53)+.75*pulse(t,4.93,5.20,5.26,5.55)
+  const crank=pulse(t,2.28,2.56,2.63,3.13)+.9*pulse(t,5.28,5.55,5.64,5.96)
+  let cock=0,down=0,rebound=0,nod=0,ring=0,hit=0,streak=0
+  for(const [at,power] of blows){
+    const d=t-at
+    cock+=power*pulse(d,-.58,-.29,-.245,-.09)
+    const v=(d+.245)/.245
+    const attack=v<=0?0:v>=1?1:v**1.68
+    down+=attack-ease((d-.055)/.34)
+    rebound+=power*pulse(d,.02,.14,.14,.30)
+    nod+=power*pulse(d,-.17,.055,.055,.34)
+    ring+=power*(pulse(d,-.03,.06,.06,.17)-.48*pulse(d,.16,.225,.225,.33))
+    hit+=power*pulse(d,-.045,.012,.11,.26)
+    streak+=power*pulse(d,-.19,-.109,-.062,-.005)
+  }
+  const wx=101,wy=106
+  const wrench=arc(wx,wy,30+1.2*breath-5.5*turn+7.4*crank+1.3*ring)
+  const [rx,ry]=wrench(0,-34)
+  const rest=-1+2.4*breath-10*cock+2*turn
+  const hammerAngle=rest*(1-down)+90*down-10*rebound
+  const swing=Math.max(0,Math.sin(2*rad(hammerAngle)))
+  const fraction=Math.max(0,hammerAngle/90)
+  const hx=(30+1.05*breath+1.5*cock)*(1-fraction)+39*fraction-14.5*swing
+  const hy=(69.5+1.3*breath-8*cock+2.5*turn)*(1-fraction)+89*fraction+6.8*swing
+  const hammer=arc(hx,hy,hammerAngle)
+  const x=82+1*breath-1.2*cock+2.1*nod-2.7*turn+1.85*crank+.8*swing
+  const y=35+1.1*breath-2.8*cock+4.6*nod+2.6*turn+1.5*crank
+  return {x,y,hx,hy,rx,ry,hammer,wrench,hit,streak,swing,cock,fraction,crank,turn}
+}
+function draw(t,small=false){
+  const {x,y,hx,hy,rx,ry,hammer:H,wrench:W,hit,streak,swing,cock,fraction,crank,turn}=pose(t)
+  const layers=[]
+  const line=small?4.65:3.85, detail=small?4.0:3
+  const path=(d,stroke=line,fill='black',ink='white')=>layers.push({tag:'path',stroke,fill,ink,attrs:{d:d.flat().map(v=>typeof v==='number'?round(v):v).join(' ')}})
+  const open=(d,w=detail)=>path(d,w,'none')
+  const circle=(cx,cy,r,stroke=line,fill='black')=>layers.push({tag:'circle',stroke,fill,ink:stroke?'white':'none',attrs:{cx:round(cx),cy:round(cy),r:round(r)}})
+  const s=(a,b)=>[a+.56*(x-82),b+.6*(y-35)]
+  const f=(u,v)=>[rx+u,ry+v]
+  // The shoulder line and neckline follow the round head, as in the thinking pose.
+  path(['M',s(35,86),'C',s(37,70),s(42,63),s(55,59),'Q',s(81,51),s(106,59),
+    'C',s(126,65),137,84,139,101,'Q',139,117,128,118,'H',43,
+    'Q',22,118,s(35,86),'Z'])
+  if(!small)open(['M',s(52,88),'Q',s(53,99),51,117],line)
+  if(!small) open(['M',s(62,57),'C',s(67,71),s(93,72),s(99,57)])
+  circle(x,y,25,small?5:4.3)
+  // The far arm bends into the wrench grip.
+  const elbowX=134+crank*2-turn*2
+  path(['M',f(-4,12),'Q',f(4,1),f(11,2),
+    'C',elbowX+11,91,elbowX+12,112,elbowX+2,116,
+    'C',elbowX-13,123,elbowX-21,100,f(-4,12),'Z'])
+  if(!small)open(['M',f(0,19),'Q',f(5,9),f(17,8)])
+  // The elbow comes forward before the blow and follows through after impact.
+  const ey=103-9*cock+3*fraction
+  const a=29*fraction**3-24*swing-3*cock
+  const g=arc(hx,hy,a)
+  const d=(ey-hy)/Math.cos(rad(a))
+  const forearm=['M',g(-12,8),'Q',g(0,5),g(12,8),
+    'C',g(12,14),g(14,d-7),g(13,d),
+    'C',g(11,d+16),g(-12,d+16),g(-13,d),'Q',g(-14,d-4),g(-12,8),'Z']
+  path(forearm,small?9.5:8,'black','black')
+  path(forearm)
+  if(!small)open(['M',g(-12,15),'Q',g(0,12),g(12,15)],2.8)
+  // A compact block keeps the striking face and the pivot visibly separate.
+  path(['M',59,118,'V',110,'Q',59,104,65,104,'H',104,'Q',112,104,112,110,'V',118])
+  // Open-end spanner. Its lower ring is anchored to the fastener.
+  const spanner=['M',W(-5,-6),'L',W(-5,-53),
+    'C',W(-16,-59),W(-19,-71),W(-8,-79),
+    'Q',W(-6,-80),W(-6,-77),'L',W(-6,-67),W(0,-63),W(6,-67),W(6,-77),
+    'Q',W(6,-80),W(8,-79),'C',W(19,-71),W(16,-59),W(5,-53),
+    'L',W(5,-6),'Z']
+  path(spanner,small?11:9.9,'black','black')
+  path(spanner,small?4.3:3.7)
+  circle(101,106,8.2,small?4.5:3.75)
+  if(!small)circle(101,106,2.65,0,'white')
+  const rightFist=['M',f(-5,11),'C',f(-15,7),f(-15,-9),f(-6,-12),
+     'Q',f(9,-16),f(12,-5),'Q',f(15,2),f(9,5),
+     'Q',f(0,6),f(-5,11),'Z']
+  path(rightFist)
+  if(!small)open(['M',f(-12,0),'Q',f(-7,-4),f(-2,-1)])
+  // The handle and striking head share a rigid transform.
+  path(['M',H(-4.7,-29),'L',H(-4.7,4),'Q',H(-4.7,7),H(0,7),
+    'Q',H(4.7,7),H(4.7,4),'L',H(4.7,-29),'Z'],small?4.3:3.6)
+  const head=['M',H(-16,-26),'Q',H(-16,-41),H(-4,-41),
+    'L',H(2,-41),'Q',H(6,-35),H(10,-40),
+    'L',H(13,-40),'Q',H(15,-40),H(15,-38),'L',H(15,-26),
+    'Q',H(15,-24),H(13,-24),'L',H(10,-24),
+    'Q',H(6,-29),H(2,-23),'L',H(-6,-23),
+    'Q',H(-7,-33),H(-16,-26),'Z']
+  path(head,small?10:8.7,'black','black')
+  path(head,small?4.3:3.8)
+  // The fingers sit on top of the handle.
+  path(['M',g(-10,10),'C',g(-17,3),g(-13,-11),g(-4,-12),
+    'C',g(6,-15),g(14,-7),g(13,0),'Q',g(12,5),g(9,9),
+    'Q',g(1,8),g(-10,10),'Z'])
+  if(!small)open(['M',g(12,-2),'Q',g(8,-5),g(3,-2)])
+  // Two short impact lines and a trailing arc. They disappear on the lift.
+  for(const [a,b,u,v] of [[85,100,91,96],[82,95,85,88]]){
+    open(['M',a,b,'L',a+(u-a)*hit,b+(v-b)*hit],(small?4.4:3.3)*hit)
+  }
+  open(['M',20,26,'Q',32,27,32+10*streak,29+12*streak],(small?3.9:3)*streak)
+  if(!small)open(['M',37,20,'L',37+8*streak,20+8*streak],2.6*streak)
+  open(['M',7,119,'H',152],small?4.5:3.7)
+  return layers
+}
+
+return draw;
+})();
+scenes.tools=(()=>{
+const bench=scenes.bench
+const duration=6
+const fps=25
+const PI=Math.PI, theta=PI/180, tau=2*PI
+const {sin,cos}=Math
+const clamp=x=>Math.max(0,Math.min(1,x))
+const ease=x=>{const u=clamp(x);return u*u*(3-2*u)}
+const gate=(t,a,b,c,d)=>ease((t-a)/(b-a))-ease((t-c)/(d-c))
+const round=x=>Math.round(x*100)/100
+const mix=(a,b,k)=>a+(b-a)*k
+// The choreographed contacts drive the cartoon noise as well as its graphic accents.
+const cues=[
+ [.44,'ding',.84],[.82,'zip',.54],[.92,'clank',1],[1.12,'pop',.72],
+ [1.4,'ding',.86],[1.6,'clank',.74],[1.8,'ding',.8],[1.94,'rattle',.6],
+ [2.08,'clank',.85],[2.24,'zip',.5],[2.4,'ding',.85],[2.56,'clank',.9],
+ [2.68,'ding',.8],[2.84,'pop',.85],[3.08,'twinkle',.6],
+ [3.36,'zip',.62],[3.52,'clank',.95],[3.68,'ding',.86],[3.84,'rattle',.68],
+ [4,'clank',.87],[4.12,'ding',.65],[4.24,'clank',.69],[4.36,'ding',.9],
+ [4.48,'rattle',.57],[4.64,'clank',1],[4.77,'zip',.53],[4.92,'pop',.84],
+ [5.28,'ding',.49],[5.48,'ding',.3],[5.64,'twinkle',.43]
+]
+// Timing sheet: head centre, hammer poll and angle, wrench jaws and angle.
+// The two tools change hands inside the cloud and come back on the wrong sides.
+const keys=[
+ [1.12,82,35,34,34,-6,134,43,29],
+ [1.23,75,31,25,25,-9,125,49,18],
+ [1.40,89,39,67,81,74,136,36,28],
+ [1.49,83,40,35,48,17,134,43,25],
+ [1.60,76,41,25,28,-18,96,81,-68],
+ [1.69,74,37,29,27,-14,130,50,18],
+ [1.80,89,39,61,80,72,134,30,28],
+ [1.93,93,45,29,48,-33,124,29,2],
+ [2.08,78,73,22,63,-56,94,83,-58],
+ [2.20,63,70,34,36,-28,134,61,47],
+ [2.35,71,57,81,75,12,114,72,11],
+ [2.44,79,43,129,39,10,30,44,-19],
+ [2.56,91,42,132,42,33,69,82,74],
+ [2.68,73,49,131,75,46,27,51,-42],
+ [2.78,80,49,128,56,35,33,37,-9],
+ [2.92,83,28,132,26,7,27,34,-23],
+ [3.03,81,36,128,33,16,30,40,-26],
+ [3.26,81,35,129,32,15,30,40,-26],
+ [3.38,90,32,131,26,17,25,30,-18],
+ [3.52,71,44,91,86,-73,24,51,-45],
+ [3.61,69,39,131,43,28,36,37,-11],
+ [3.68,83,40,134,30,9,57,76,67],
+ [3.82,92,50,120,32,34,24,60,-39],
+ [3.94,85,67,78,69,-52,45,31,-18],
+ [4.08,81,90,23,54,-44,125,70,71],
+ [4.20,83,61,37,27,-12,132,42,23],
+ [4.32,87,43,74,72,68,139,56,56],
+ [4.42,78,39,25,45,-31,123,49,18],
+ [4.53,78,42,26,31,-5,132,28,16],
+ [4.64,77,52,64,81,68,98,81,-69],
+ [4.77,84,59,21,49,-21,136,41,24],
+ [4.88,80,36,32,29,-2,135,45,30],
+ [5.0,82,34,30,37,0,132,47,29]
+]
+function pose(t){
+ const i=keys.findIndex(k=>k[0]>=t)
+ if(i<0)return keys[keys.length-1]
+ if(!i)return keys[0]
+ const a=keys[i-1],b=keys[i],u=ease((t-a[0])/(b[0]-a[0]))
+ return a.map((n,k)=>mix(n,b[k],u))
+}
+const local=(cx,cy,a=0,scale=1)=>{
+ const c=cos(a*theta)*scale,s=sin(a*theta)*scale
+ return (x,y)=>[cx+c*x-s*y,cy+s*x+c*y]
+}
+function draw(t,small=false){
+ const ly=[],w=small?4.9:3.9
+ const path=(d,stroke=w,fill='black',ink='white')=>ly.push({tag:'path',stroke:round(stroke),fill,ink,attrs:{d:d.flat().map(v=>typeof v==='number'?round(v):v).join(' ')}})
+ const line=(d,width=w)=>path(d,width,'none')
+ const dot=(cx,cy,r,stroke=w,fill='black')=>ly.push({tag:'circle',stroke:round(stroke),fill,ink:stroke?'white':'none',attrs:{cx:round(cx),cy:round(cy),r:round(r)}})
+ function star(x,y,size,angle,points=5){
+  const d=[]
+  for(let i=0;i<points*2;i++){
+   const a=angle*theta+i*PI/points,r=size*(i%2?.45:1)
+   d.push(i?'L':'M',x+r*cos(a),y+r*sin(a))
+  }
+  path([...d,'Z'],4.1,'black','black')
+  path([...d,'Z'],.8,'white')
+ }
+ function nut(x,y,a,r){
+  const p=local(x,y,a,r/8)
+  path(['M',p(-8,0),'L',p(-4,-7),p(4,-7),p(8,0),p(4,7),p(-4,7),'Z'],0,'white')
+  dot(x,y,r*.39,0,'black')
+ }
+ function rays(x,y,angle,strength){
+  if(strength<.03)return
+  const p=local(x,y,angle)
+  for(const s of [-1,1])line(['M',p(0,4*s),'L',p(-11*strength,(4+6*strength)*s)],(small?4.8:3.6)*strength)
+ }
+ // Unequal scallops rotate around an elastic ellipse. Adjacent lobes share a cusp.
+ function cloud(x,y,rx,ry,n,phase,pressure,stroke=w){
+  const d=[]
+  const step=tau/n,rot=phase
+  const point=(a,r)=>[x+rx*cos(a)*r,y+ry*sin(a)*r]
+  d.push('M',point(rot,.78))
+  for(let i=0;i<n;i++){
+   const a=rot+i*step, bump=1.078+.061*sin(3*a+pressure)+.036*cos(2*a-2*pressure)
+   d.push('C',point(a+.095*step,bump),point(a+.905*step,bump),point(a+step,.78))
+  }
+  path([...d,'Z'],stroke)
+ }
+ function smoke(x,y,r,angle){
+  if(r<2)return
+  if(r<6||small)dot(x,y,r,Math.min(w*.84,r))
+  else cloud(x,y,r,r*.98,5,angle,angle,3)
+ }
+ function tool(type,cx,cy,a,front=false){
+  const scale=front?1.04:1
+  const start=ly.length
+  const p=local(cx,cy,a,scale)
+  const sign=type==='hammer'?1:-1
+  const width=small?4.6:3.75
+  path(['M',p(-5,4),'L',p(-5,48),'Q',p(0,53),p(5,48),'L',p(5,4),'Z'],width)
+  if(type==='hammer'){
+   path(['M',p(-17,7),'Q',p(-17,-9),p(-4,-9),'L',p(2,-9),
+     'Q',p(6,-4),p(10,-8),'L',p(14,-8),'Q',p(16,-8),p(16,-6),
+     'L',p(16,6),'Q',p(16,9),p(14,9),'L',p(10,9),'Q',p(6,4),p(2,9),
+     'L',p(-6,9),'Q',p(-7,-1),p(-17,7),'Z'],w)
+  } else {
+   path(['M',p(-5,14),'C',p(-16,10),p(-20,-4),p(-8,-13),
+     'Q',p(-6,-14),p(-6,-11),'L',p(-6,-1),p(0,3),p(6,-1),p(6,-11),
+     'Q',p(6,-14),p(8,-13),'C',p(20,-4),p(16,10),p(5,14)],width)
+  }
+  // Mitt and sleeve point inwards, their axes lag slightly behind the tool.
+  const [hx,hy]=p(0,type==='hammer'?31:32)
+  const q=local(hx,hy,Math.atan2(hx-80,79-hy)/theta)
+
+  if(!front){ // Only the shaft pokes out above the far edge.
+    if(cy>62&&Math.abs(cx-80)<39){ly.splice(start);return}
+    const depth=clamp((82-cy)/52)
+    const end=20+18*depth
+    ly[start].attrs.d=['M',p(-5,4),'L',p(-5,end),p(5,end),p(5,4),'Z'].flat().map(n=>typeof n==='number'?round(n):n).join(' ')
+    const [tx,ty]=p(0,end-5)
+    const grip=local(tx,ty,Math.atan2(tx-80,83-ty)/theta)
+    if(Math.abs(tx-80)>26 && ty<93){
+      path(['M',grip(-8,3),'L',grip(-7,27),grip(7,27),grip(8,3),'Z'])
+      dot(tx,ty,9.5,w)
+    }
+    return
+  }
+
+  path(['M',q(-10,6),'Q',q(-14,21),q(0,22),'Q',q(13,22),q(11,6),'Z'])
+
+  path(['M',q(-11,8),'C',q(-17,-13),q(-2,-15),q(6,-10),
+    'Q',q(16,-6),q(10,8),'Q',q(0,4),q(-11,8),'Z'])
+  if(!small){
+   line(['M',q(11*sign,-3),'Q',q(7*sign,-5),q(3*sign,-2)],2.9)
+
+  }
+  {
+   const rim=ly.slice(start).filter(l=>l.fill==='black').map(l=>({...l,ink:'black',stroke:l.stroke+(small?6:5)}))
+   ly.splice(start,0,...rim)
+  }
+ }
+ const useBench=t<1.17||t>=4.95
+ if(useBench){
+   const time=t<1.17?1.5*t:5.64+.36*(t-4.95)/1.05
+   ly.push(...bench(time,small))
+ }
+ for(const [at,side] of [[.44,1],[.92,-1]]){
+   const u=(t-at)/.235
+   if(u>0&&u<1){
+     const size=sin(PI*ease(u))*(small?9:7)
+     star(74+side*(9+19*u),93-20*u,size,u*100)
+   }
+ }
+ if(t>=.92&&t<5.32){
+  const dive=gate(t,1.92,2.08,2.24,2.47)+gate(t,3.77,3.96,4.18,4.34)
+  const freeze=gate(t,2.83,3,3.26,3.46)
+  const appear=gate(t,.92,1.21,4.91,5.29)
+  const spin=1-freeze*.94
+  const rush=sin(t*tau*2.52)*spin,bop=cos(t*tau*4.9)*spin
+  const power=gate(t,4.42,4.62,4.69,4.91)
+  const phase=t*4.15 - 2.1*ease((t-2.82)/.65)
+  let cx=80+7*rush,cy=86-14*dive+1.1*bop
+  let rx=56+5*bop-6*dive+7*power,ry=31-2*bop+13*dive+3*power
+  const [,x,y,hx,hy,ha,wx,wy,wa]=pose(t)
+  const hammerFront=(t>1.18&&t<1.525)||(t>1.72&&t<2.205)||(t>2.41&&t<2.546)||(t>3.33&&t<3.78)||(t>4.03&&t<4.40)
+  const wrenchFront=(t>1.525&&t<1.72)||(t>2.205&&t<2.405)||(t>2.546&&t<2.814)||(t>3.78&&t<4.03)||(t>=4.40&&t<4.725)
+  if(!useBench){
+    // A neck behind the cloud grounds the head during the brief pause.
+    if(y<51)path(['M',x-33,y+40,'Q',x-32,y+16,x,y+17,'Q',x+32,y+16,x+33,y+40,'Z'])
+    if(!hammerFront)tool('hammer',hx,hy,ha)
+    if(!wrenchFront)tool('wrench',wx,wy,wa)
+    if(y<66){dot(x,y,25,small?10:8.5,'black'); ly[ly.length-1].ink='black';dot(x,y,25,small?5:4.3)}
+  }
+  // Dust skitters across the worktop, then gathers into a rolling cloud.
+  if(appear>0){
+   const r=appear
+   cy=mix(105,cy,r)
+   cloud(cx,cy,rx*r,ry*r,small?7:8,phase,6*phase,Math.min(w,r*10))
+   const faceOn=hammerFront||wrenchFront
+   const side=faceOn?((hammerFront?hx:wx)<cx?1:-1):0
+   const spinX=local(cx+side*17,cy-2,14*rush,r)
+   const a=6*sin(12*t)*spin
+   if(r>.4){
+     if(!faceOn){
+       line(['M',spinX(-29,5),'C',spinX(-18,-17+a),spinX(10,-8),spinX(26,-9-a*.3)],small?4.1:3.3)
+       line(['M',spinX(18,4-a),'Q',spinX(10,13),spinX(-11,10)],small?3.9:3)
+     }else if(!small){
+       line(['M',spinX(-9*side,11),'Q',spinX(17*side,12+a),spinX(14*side,-9)],3.1)
+     }
+   }
+  }
+  // A couple of lingering satellite puffs on the outside of the action.
+  if(!useBench)line(['M',7,119,'H',152],small?4.5:3.7)
+  for(let i=0;i<12;i++){
+   const side=i%2?1:-1
+   const at=1.02+i*.316
+   const u=(t-at)/.44
+   if(u<=0||u>=1||freeze>.65)continue
+   smoke(80+side*(44+27*u),103-26*u+8*sin(2*PI*u),sin(PI*u)*(i%3?7.1:9.2),u*2)
+  }
+  for(const at of [.92,4.92]){
+   const u=(t-at)/.39
+   if(u>=0&&u<1)for(const sign of [-1,1])smoke(80+sign*(20+53*u),103-13*sin(PI*u),sin(PI*u)*15,sign*u)
+  }
+  if(!useBench){
+    // Outgoing strokes chase the flailing tools. Negative space around the
+    // head keeps these fast accents distinct from the permanent outline.
+    if(!small){
+      for(const [start,side] of [[1.32,-1],[1.51,1],[1.73,-1],[2.48,1],[3.46,1],[4.23,-1],[4.57,1]]){
+        const u=(t-start)/.175
+        if(u<0||u>1)continue
+        const q=local(80+side*55,41+u*15,0),k=Math.sin(PI*u)
+        line(['M',q(8*side,-12),'Q',q(-5*side,-9),q(-13*side,3)],k*3.1)
+        line(['M',q(10*side,-6),'Q',q(3*side,-4),q(0,1)],k*2.6)
+      }
+    }
+    if(hammerFront)tool('hammer',hx,hy,ha,true)
+    if(wrenchFront)tool('wrench',wx,wy,wa,true)
+    rays(x-28,y-13,39,gate(t,2.89,2.96,3.18,3.28))
+    if(dive>.45){
+      star(80+23*sin(t*12),13+2*cos(t*11),8*dive,t*270)
+      if(!small){
+        const dir=rush>0?-1:1, h=local(dir<0?11:149,75+9*bop,(dir<0?0:180))
+        line(['M',h(2,-18),'Q',h(-5,-6),h(0,9)],2.8)
+      }
+    }
+    for(const [at,fx,fy,angle] of [[1.4,86,96,-45],[1.6,74,94,41],[1.8,80,96,30],[2.56,88,94,-21],[3.52,71,96,50],[4.32,91,98,-7],[4.64,80,78,5]]){
+      const u=(t-at+.02)/.22
+      if(u<0||u>=1)continue
+      const k=Math.sin(Math.PI*Math.pow(u,.65))
+      star(fx,fy-6*u,k*(small?10:12),angle+28*u,6)
+    }
+  }
+ }
+ if(t>4.99){
+   const u=t-4.99
+   const y=u<.29?110-76*Math.sin(PI*u/.29):u<.49?110-27*Math.sin(PI*(u-.29)/.2):110
+   if(u<.6)nut(117+u*59,y,32+u*620,7.5*(1-ease((u-.49)/.11)))
+   rays(49,22,28,gate(t,5.24,5.32,5.48,5.62))
+ }
+ return ly
+}
+
+return draw;
+})();
+scenes.reading=(()=>{
+// All drawings share the 160 × 128 profile of Orbit's search animation.
+const duration=5
+const pi=Math.PI, round=x=>Math.round(x*100)/100
+function ramp(t,a,b){
+  const f=Math.min(1,Math.max(0,(t-a)/(b-a)))
+  return f*f*(3-2*f)
+}
+const beat=(t,a,b,c,d)=>ramp(t,a,b)-ramp(t,c,d)
+const mix=(a,b,f)=>a+(b-a)*f
+
+// The book, head and shoulders have separate timing. Keep both hands in book space.
+function pose(t){
+  const breathe=Math.sin(t*4*pi/duration)
+  const first=beat(t,.04,.42,1,1.30)*.43+beat(t,.54,.94,1,1.30)*.57
+  const second=beat(t,1.75,2.19,3.68,3.96)*.24+beat(t,2.28,2.71,3.68,3.96)*.26
+              +beat(t,2.75,3.42,3.68,3.96)*.5
+  const deep=beat(t,2.75,3.48,3.72,4.01)
+  const up=beat(t,1.02,1.32,1.45,1.75)+beat(t,3.69,3.95,3.95,4.26)
+  const press=beat(t,3.16,3.53,3.61,3.78)
+  const lean=first*.40+second
+  const hx=54+24*lean+3*press-5.8*up-.9*breathe
+  const hy=35+18*lean+2.8*press-4.9*up+.75*breathe
+  const sx=35+13*lean+3*press-2.8*up, sy=62+8.5*lean-2*up+.45*breathe
+  const firstFlip=t<2.5
+  const z=firstFlip?(t-1.09)/.75:(t-4.08)/.66
+  const pick=beat(z,-.1,.24,.385,.89)
+  const push=beat(z,.21,.425,.49,.88)
+  const snap=beat(z,.68,.88,.89,1.12)
+  const heave=beat(z,.05,.34,.38,.72)
+  const dx=-4*deep+1.5*pick+.65*breathe
+  const dy=1.0*breathe-6*deep+1.6*heave+1.65*snap+1.1*up
+  const tilt=(-2.6*lean-3*deep+3*heave+1.6*snap+1.2*breathe)*pi/180
+  const c=Math.cos(tilt),s=Math.sin(tilt)
+  const B=(u,v)=>[104+dx+(u-104)*c-(v-109)*s,109+dy+(u-104)*s+(v-109)*c]
+  return {hx,hy,sx,sy,lean,B,z,pick,push,snap}
+}
+
+// Upper corner and two tangents of a flexible sheet seen beyond the book cover.
+// The bottom edge lags the corner as the paper springs over the binding.
+const curls=[
+  // phase, gutter tangent, corner tangent, top corner, edge centre, near corner, free edge controls
+  [0,   109,59,100,55, 85,57,   85,57, 85,57,    82,67,81,82],
+  [.15, 110,57, 97,53, 89,47,   85,52, 84,56,    82,62,79,78],
+  [.34, 112,50,103,45, 98,34,   90,38, 85,45,    82,56,85,63],
+  [.51, 117,48,109,42,116,26,  105,24, 94,31,    91,44,100,59],
+  [.62, 114,49,121,41,130,30,  118,24,106,26,    99,39,103,48],
+  [.77, 119,54,138,50,145,39,  140,35,130,34,   122,43,106,42],
+  [.9,  121,57,138,51,148,46,  144,44,142,43,   133,47,118,52],
+  [1,   126,55,136,52,147,49,  147,49,147,49,   140,60,133,70]
+]
+function curl(z){
+  const f=Math.max(0,Math.min(1,z))
+  const k=curls.findIndex((r,i)=>i>0 && r[0]>=f)
+  const a=curls[k-1], b=curls[k], u=(f-a[0])/(b[0]-a[0])
+  return a.slice(1).map((v,i)=>{
+    const j=i+1, p=curls[Math.max(k-2,0)][j],n=curls[Math.min(k+1,curls.length-1)][j]
+    const v1=b[j]
+    return mix(v,v1,u*u*(3-2*u))+(u*(1-u)*((1-u)*(v1-p)-u*(n-v)))/2
+  })
+}
+
+function draw(t,small=false){
+ t=t%duration
+ const {hx,hy,sx,sy,lean,B,z,pick,push,snap}=pose(t)
+ const layers=[]
+ const w=small?4.8:4.05,detail=small?3.85:3.1
+ const path=(d,stroke=w,fill='black',ink='white')=>layers.push({tag:'path',stroke,fill,ink,attrs:{d:d.flat().map(v=>typeof v==='number'?round(v):v).join(' ')}})
+ const open=(d,width=detail)=>path(d,width,'none')
+ const circle=(x,y,r,stroke)=>layers.push({tag:'circle',stroke,fill:'black',ink:'white',attrs:{cx:round(x),cy:round(y),r}})
+ const S=(u,v)=>[sx+u,sy+v]
+ // Curved back, shoulder seam and the far arm, behind the book.
+ path(['M',11,119,'C',10,85,S(-19,-3),S(13,-8),'L',S(24,-6),
+       'C',S(32,3),S(32,14),B(85,81),'L',B(124,76),B(132,91),B(85,95),
+       'Q',69,98,66,119,'Z'])
+ if(!small)open(['M',S(1,-5),'Q',S(11,6),S(26,2)])
+ circle(hx,hy,25,small?5:4.35)
+
+ // Page turn. Its leading edge rises from the reader's right and falls on the left.
+ const [a,b,c,d,x,y,midX,midY,nearX,nearY,e,f,g,h]=curl(z)
+ const free=beat(z,-.1,0,1,1.1)
+ const F=(u,v)=>B(mix(117,u,free),mix(68,v,free))
+ const turn=beat(z,0,.13,.9,1)
+ const leaf=['M',B(117,68),'C',F(a,b),F(c,d),F(x,y),
+        'Q',F(midX,midY),F(nearX,nearY),'C',F(e,f),F(g,h),F(106,98),'Z']
+ path(leaf,turn*(small?4.4:3.55),'black')
+ // A short arc in the wake of the sheet indicates the flick.
+ const flick=beat(z,.39,.51,.58,.76)
+ const ax=Math.max(nearX+3,99), ay=nearY-9
+ if(!small)open(['M',B(ax,ay),'q',-6*flick,1.6*flick,-10*flick,6.5*flick],3*flick)
+ // The open edges of the pages and the tilted back cover.
+ path(['M',B(81,70),'L',B(85,57),'Q',B(102,54),B(117,68),
+    'Q',B(129,52),B(147,49),'L',B(144,66),B(116,85),'Z'],small?3.65:3.35)
+ const cover=['M',B(81,64),'C',B(95,62),B(109,68),B(116,76),
+    'Q',B(130,59),B(151,56),'L',B(139,96),
+    'Q',B(121,98),B(106,110),'Q',B(104,112),B(101,110),
+    'Q',B(88,103),B(69,104),'Z']
+ path(cover,small?4.55:4)
+ open(['M',B(116,76),'Q',B(111,95),B(104,110)],small?4.2:3.5)
+ // Far hand wraps around the outside of the second cover.
+ path(['M',B(142,78),'C',B(152,77),B(154,93),B(143,99),
+        'C',B(135,103),B(128,98),B(130,92),'Q',B(130,90),B(135,88),
+        'C',B(129,85),B(133,78),B(142,78),'Z'],small?4.6:3.7)
+ if(!small)open(['M',B(134,88),'L',B(140,86)],2.8)
+
+ // A bent sleeve resting on the desk. Wrist rises and rolls to release the page.
+ const [gx,gy]=B(75+6*pick+8.5*push,89-25*pick-2*push+2*snap)
+ const ex=33+3*lean+6*pick+7*push, ey=106-7*pick-6*push
+ const angle=Math.atan2(gy-ey,gx-ex), ux=Math.cos(angle),uy=Math.sin(angle)
+ const A=(u,v)=>[gx+u*ux-v*uy,gy+u*uy+v*ux]
+ const E=(u,v)=>[ex+u*ux-v*uy,ey+u*uy+v*ux]
+ path(['M',ex-11,ey,'C',ex-13,ey-13,S(-14,2),S(2,3),
+       'Q',S(17,2),S(15,17),'L',ex+11,ey,'Q',ex,ey+15,ex-11,ey,'Z'])
+ path(['M',A(-9,-9),'Q',A(-6,0),A(-9,10),
+       'C',A(-13,12),E(4,12),E(0,12),
+       'C',E(-15,12),E(-14,-11),E(-1,-11),'Q',A(-14,-11),A(-9,-9),'Z'])
+ if(!small)open(['M',A(-14,-10),'Q',A(-12,1),A(-15,10)],2.8)
+ path(['M',A(-8,-8),'C',A(-4,-13),A(6+4*pick,-13),A(10+4*pick,-8),
+       'Q',A(12+5*pick,-4),A(9+3*pick,-2),
+       'C',A(16,6),A(7,12),A(-8,9),'Q',A(-5,0),A(-8,-8),'Z'])
+ if(!small)open(['M',A(9+3*pick,-2),'Q',A(5,-4),A(1,-1)],2.8)
+ // A tiny recoil after leaning close, with two short motion marks.
+ const blink=beat(t,3.77,3.91,4,4.17)
+ for(const [i,j,m,n] of [[-26,-14,-7,-6],[-30,-3,-9,-1]])
+   open(['M',hx+i,hy+j,'l',m*blink,n*blink],blink*(small?4.8:3.7))
+ open(['M',6,119,'H',155],small?4.6:3.8)
+ return layers
+}
+
+return draw;
+})();
+scenes.thinking=(()=>{
+// 160 × 128, six seconds. The shoulders follow the lean while both elbows stay on the desk.
+const duration = 6
+const tau = Math.PI * 2
+const rad = n => n * Math.PI / 180
+const round = n => Math.round(n * 100) / 100
+const ease = v => v < 0 ? 0 : v > 1 ? 1 : v*v*(3-2*v)
+function motion(t) {
+  const ramp = (a,b) => ease((t-a)/(b-a))
+  const hold = (a,b,c,d) => ramp(a,b)-ramp(c,d)
+  const pulse = (a,b,c) => hold(a,b,b,c)
+  const breath = Math.sin(t*tau/3-.6)
+  const tap = hold(.15,.31,.355,.55) + hold(.57,.735,.78,1.08)
+  const hover = hold(.84,1.54,2.42,3.14)
+  const settle = hold(1.04,2.65,3.2,3.96)
+  const sink = hold(2.54,2.91,3.19,3.55)
+  const bounce = pulse(3.32,3.76,4.07) - .46*pulse(4.02,4.23,4.55)
+  const sway = pulse(4.21,4.92,5.9)
+  const weight = .72*settle + .28*sink
+  const x = 83 + 7*settle + 1.5*sink - 3*bounce - 2*sway + .85*breath
+  const y = 36 + 9.5*weight - 3.8*bounce + 1.4*sway + 1.15*breath
+  const roll = rad(-5 - 13*weight + 3*bounce + 1.3*breath)
+  const hand = (u,v) => [x+Math.cos(roll)*u-Math.sin(roll)*v,y+Math.sin(roll)*u+Math.cos(roll)*v]
+  const flick = pulse(3.31,3.74,4.05) - .54*pulse(4,4.21,4.49) + .21*pulse(4.41,4.61,4.9)
+  const angle = rad(-33 + tap*3.5 + 6*hover - 1*weight + 5*flick - 2*breath)
+  const gx = 65 + 1.6*hover + 1.2*weight + .8*breath
+  const gy = 118 - 22*Math.cos(angle) - (1-tap)*(5.4+2*hover+1.8*flick+.65*breath-.4*weight)
+  const pen = (u,v) => [gx+Math.cos(angle)*u-Math.sin(angle)*v, gy+Math.sin(angle)*u+Math.cos(angle)*v]
+  return {x,y,hand,pen,gx,gy}
+}
+function draw(t,small=false){
+  const {x,y,hand:h,pen:p,gx,gy}=motion(t)
+  const layers=[]
+  const line=small?4.85:4.05, detail=small?4:3.1
+  const path=(d,stroke=line,fill='black',ink='white')=>layers.push({tag:'path',stroke,fill,ink,attrs:{d:d.flat().map(v=>typeof v==='number'?round(v):v).join(' ')}})
+  const dot=(cx,cy,r,stroke=0,fill='white')=>layers.push({tag:'circle',stroke,fill,ink:stroke?'white':'none',attrs:{cx:round(cx),cy:round(cy),r:round(r)}})
+  const open=(d,w=detail)=>path(d,w,'none')
+  const g=(a,b)=>[gx+a,gy+b]
+  const dx=(x-83)*.44,dy=(y-36)*.53
+  const s=(a,b)=>[a+dx,b+dy]
+  // Continuous silhouette of shoulders, sweater and upper arms.
+  path(['M',15,104,'C',15,91,22,78,s(33,67),
+    'C',s(41,58),s(51,56),s(65,55),
+    'Q',s(84,51),s(98,60),'C',s(109,66),127,94,128,108,
+    'Q',134,120,115,118,'L',39,118,'Q',15,118,15,104,'Z'])
+  if(!small)open(['M',s(41,77),'Q',s(39,87),33,98],line)
+  open(['M',s(90,85),'Q',s(94,97),94,118],line)
+  if(!small)open(['M',s(60,56),'C',s(64,69),s(81,74),s(92,60)],detail)
+  dot(x,y,25,small?5:4.3,'black')
+  // A cupped hand follows the chin. Only its end points determine the moving cuff.
+  path(['M',h(16,36),'C',h(15,31),h(3,29),h(4,22),
+    'C',h(5,17),h(11,19),h(14,19),
+    'C',h(19,17),h(18,9),h(23,7),
+    'C',h(29,4),h(34,10),h(33,17),
+    'Q',h(32,24),h(31,32),'Z'])
+  if(!small)open(['M',h(27,7),'Q',h(28,10),h(26,14)],2.75)
+  const [lx,ly]=h(11,34),[rx,ry]=h(35,29)
+  path(['M',lx,ly,'C',lx-1,ly-4,rx-2,ry-4,rx,ry,
+    'C',rx+1,ry+6,142,96,139,109,
+    'C',136,122,114,122,110,109,
+    'C',107,99,lx+2,ly+13,lx,ly,'Z'])
+  if(!small)open(['M',lx+2,ly+6,'Q',lx+9,ly+1,rx+2,ry+6],detail)
+  // A long, folded left sleeve lies along the desk.
+  const barrel=['M',p(-4.1,-24),'C',p(-4.1,-29),p(4.1,-29),p(4.1,-24),
+     'L',p(4.1,12),p(0,22),p(-4.1,12),'Z']
+  path(barrel,small?4.1:3.5)
+  if(!small){
+    open(['M',p(-4,-18),'L',p(4,-18)],2.9)
+    open(['M',p(-4,12),'L',p(4,12)],2.5)
+  }
+  path(['M',g(-15,-3),'C',g(-9,-12),g(0,-13),g(7,-9),
+    'C',g(13,-6),g(13,2),g(8,7),'Q',g(4,12),g(-13,9),'Z'])
+  if(!small)open(['M',g(11,-4),'Q',g(7,-6),g(2,-2)],detail)
+  path(['M',23,98,'C',29,94,g(-15,-10),g(-11,-7),
+    'Q',g(-7,-2),g(-6,10),
+    'C',g(-6,14),31,122,22,116,'Q',15,113,15,104],line)
+  if(!small)open(['M',g(-18,-7),'Q',g(-14,2),g(-14,13)],detail)
+  open(['M',7,119,'H',152],small?4.4:3.7)
+  for(let i=0;i<3;i++){
+    const u=t-i*.205
+    const a=ease((u-.66)/.32)-ease((t-3.02-.13*i)/.23)
+    const pop=Math.sin(Math.PI*ease((u-.77)/.39))
+    const drift=Math.sin((u-.86)*tau/1.89)
+    dot(119+12*i+dx,27-6.5*i-2*pop+1.3*drift+dy*.45,(2.9+i*.53+(small?.35:0))*(a+.13*pop))
+  }
+  for(const [x1,y1,x2,y2,delay] of [[43,30,31,27,0],[48,21,41,11,.065]]){
+    const s=ease((t-3.53-delay)/.18),e=ease((t-3.80-delay)/.27)
+    const a=x2-x1,b=y2-y1
+    open(['M',x1+a*e,y1+b*e,'L',x1+a*s,y1+b*s],round((small?4.7:3.8)*(s-e)))
+  }
+  return layers
+}
+
+return draw;
+})();
+let tick=0;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)');
+function startMotion() {
+  cancelAnimationFrame(tick);
+  const canvas=chat.querySelector('canvas');
+  if(!canvas) return;
+  const ctx=canvas.getContext('2d'), id=canvas.dataset.motion;
+  const color=getComputedStyle(canvas.parentElement).color;
+  const start=performance.now();
+  let previous=-1;
+  ctx.scale(150/160,120/128);
+  ctx.lineJoin=ctx.lineCap='round';
+  ctx.fillStyle=ctx.strokeStyle=color;
+  function frame(now) {
+    const index=Math.max(0,Math.floor((now-start)*24/1000));
+    if(!reduce.matches) tick=requestAnimationFrame(frame);
+    if(previous===index) return;
+    previous=index;
+    const t=reduce.matches?({thinking:2.2,reading:1.54,tools:.68})[id]:index/24%(id==='reading'?5:6);
+    ctx.clearRect(0,0,160,128);
+    for(const {tag,attrs,fill,stroke,ink} of scenes[id](t,true)) {
+      const path=new Path2D(attrs.d||'');
+      if(tag==='circle') path.arc(attrs.cx,attrs.cy,attrs.r,0,2*Math.PI);
+      if(fill!=='none') {
+        ctx.globalCompositeOperation=fill==='black'?'destination-out':'source-over';
+        ctx.fill(path);
+      }
+      if(stroke>0 && ink!=='none') {
+        ctx.globalCompositeOperation=ink==='black'?'destination-out':'source-over';
+        ctx.lineWidth=stroke;
+        ctx.stroke(path);
+      }
+    }
+  }
+  frame(start);
+}
+if (reduce.addEventListener) {
+  reduce.addEventListener('change',startMotion);
+  matchMedia('(prefers-color-scheme:dark)').addEventListener('change',startMotion);
+}
+draw();
+</script>
+</body>
+</html>

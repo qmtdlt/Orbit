@@ -5,12 +5,13 @@
 - [index.html](index.html) 包含页面文案、PC、平板、手机三种布局和内联 Tabler 图标。图标遵循文件内的 MIT 许可。
 - [site.css](site.css) 控制页面布局，[devices.css](devices.css) 控制三端外观和应用界面。
 - [site.js](site.js) 负责设备和助手切换、放大和配对指南。
+- [downloads.js](downloads.js) 读取公开下载清单，按平台更新安装包链接、版本和校验文件。
 - [story.js](story.js) 和 [story.css](story.css) 控制带配音的四幕演示。[desktop-apps.css](desktop-apps.css) 负责开场的 Codex 和 Antigravity 桌面界面。[pairing.css](pairing.css) 负责首次配对。[connection.css](connection.css) 控制第三幕的镜头移动和连接路径。[mobile-details.css](mobile-details.css) 负责快捷提示词轮盘和最近截图特写。
 - [assets](assets/) 存放来自 [Orbit Desktop](../orbit-desktop/src/assets/) 的三个图标、首屏背景和 [中文旁白](assets/orbit-zh.mp3)。
 
 ## 发布官网
 
-官网由当前仓库的 GitHub Pages 托管，默认地址为 https://qmtdlt.github.io/Orbit/ 。[部署工作流](../../.github/workflows/pages.yml) 只接受手动触发，推送和客户端 Release 都不会更新官网。页面使用相对路径，保留地址末尾的斜杠。部署内容仅包含 index.html、根目录的 CSS、JS 和 assets 下的 PNG、WebP、MP3。新增资源类型或子目录时同步修改工作流。
+官网由当前仓库的 GitHub Pages 托管，默认地址为 https://qmtdlt.github.io/Orbit/ 。[部署工作流](../../.github/workflows/pages.yml) 只接受手动触发。首次上线下载清单功能需要部署一次官网。此后发布安装包会更新独立的下载清单，无需重新部署页面。页面使用相对路径，保留地址末尾的斜杠。部署内容仅包含 index.html、根目录的 CSS、JS 和 assets 下的 PNG、WebP、MP3。新增资源类型或子目录时同步修改工作流。
 
 首次启用前，先将工作流和官网文件合入 main。当前免费套餐只支持公开仓库使用 Pages。不得自动变更仓库可见性或购买套餐。在 [Pages 设置](https://github.com/qmtdlt/Orbit/settings/pages) 中选择 GitHub Actions。管理员也可先查询配置，仅在尚未启用且套餐支持时执行下面的 POST。
 
@@ -50,7 +51,9 @@ Mac、Windows、Linux 三台示例主机的名称、系统图标和 Codex、Anti
 
 末幕的轮盘展示四条自定义提示词，分别用于部署到 iPhone、部署到 iPad、提交推送代码和发布安卓版本。轮盘滑到「帮我提交推送代码」后，输入框和最近截图镜头都显示这条草稿。更改示例文字时，修改 index.html 中的 `#dial-shot` 即可。
 
-[下载区](https://qmtdlt.github.io/Orbit/#downloads) 分客户端和 Core 主机端。所有安装包及校验文件使用 GitHub 的 `releases/latest/download/文件名` 固定链接，无须 API、Token 或重新部署官网。发布时保持[附件名称](../../docs/development/release.md#产物和官网)不变，修改名称时同时更新 index.html。iPhone 和 iPad 只提供源码构建说明。首次连接步骤依据 [iPhone 与 iPad 配对说明](../../docs/development/orbit-ios.md) 和 [桌面端说明](../orbit-desktop/README.md)。
+[下载区](https://qmtdlt.github.io/Orbit/#downloads) 分客户端和 Core 主机端。页面从 [orbit-downloads 分支](https://raw.githubusercontent.com/qmtdlt/Orbit/orbit-downloads/downloads.json) 读取九个安装包的版本、固定标签地址和 SHA-256，无需 Token。所有条目通过校验后一起显示，校验文件由浏览器按当前九个安装包生成。单次 Release 附带的校验文件仅覆盖该次上传的文件。首次生成清单前、网络异常、清单无效或禁用脚本时，页面会说明情况并沿用最近全量版的 `releases/latest/download/文件名` 链接及其校验文件。GitHub 缓存可能导致新清单稍后才可见。
+
+修改[附件名称](../../docs/development/release.md#产物和官网)时同步更新页面、发布脚本、[契约](../../packages/orbit-contracts/schemas/downloads.schema.json)和[示例](../../packages/orbit-contracts/fixtures/downloads.json)。iPhone 和 iPad 只提供源码构建说明。首次连接步骤依据 [iPhone 与 iPad 配对说明](../../docs/development/orbit-ios.md) 和 [桌面端说明](../orbit-desktop/README.md)。
 
 ## 背景素材
 

@@ -262,27 +262,35 @@ final class ChatFlowTests: XCTestCase {
         app.buttons["发送"].tap()
         XCTAssertTrue(app.scrollViews.staticTexts["Hello Orbit"].waitForExistence(timeout: 10))
         let summary = app.scrollViews.buttons["tool-activity-summary"]
-        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        let runningStep = app.scrollViews.buttons["tool-activity-step-files"]
+        let finishedStep = app.scrollViews.buttons["tool-activity-step-status"]
+        XCTAssertTrue(runningStep.waitForExistence(timeout: 5))
+        let statusDone = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", "已运行 git status --short --branch"), object: finishedStep)
+        XCTAssertEqual(XCTWaiter.wait(for: [statusDone], timeout: 5), .completed)
         XCTAssertFalse(firstReply.exists)
-        XCTAssertEqual(summary.label, "正在运行 git diff")
-        let finishedStep = app.staticTexts["已运行 git status --short --branch"]
-        XCTAssertFalse(finishedStep.exists)
-        summary.tap()
-        XCTAssertTrue(finishedStep.waitForExistence(timeout: 5))
+        XCTAssertFalse(summary.exists)
+        XCTAssertTrue(runningStep.label.hasPrefix("正在运行 git diff --name-only"))
+        XCTAssertLessThan(finishedStep.frame.midY, runningStep.frame.midY)
+        runningStep.tap()
+        XCTAssertEqual(runningStep.value as? String, "已展开")
         let activities = XCTAttachment(screenshot: app.screenshot())
         activities.name = "Orbit Tool Activity"
         activities.lifetime = .keepAlways
         add(activities)
-        summary.tap()
+        runningStep.tap()
+        XCTAssertEqual(runningStep.value as? String, "已折叠")
         XCTAssertFalse(app.buttons["立即插队"].exists)
         XCTAssertFalse(app.staticTexts["发送键将加入队列"].exists)
         input.tap()
         input.typeText("Immediate follow-up")
-        XCTAssertTrue(summary.label.hasPrefix("正在运行 git diff"))
+        XCTAssertTrue(runningStep.label.hasPrefix("正在运行 git diff"))
         XCTAssertTrue(app.staticTexts["补充当前任务"].exists)
         send.tap()
         XCTAssertTrue(app.staticTexts["已收到即时补充"].waitForExistence(timeout: 15))
-        XCTAssertTrue(summary.label.hasPrefix("正在思考"))
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(progress.label.hasPrefix("正在思考"))
+        XCTAssertTrue(runningStep.label.hasPrefix("已运行 git diff"))
 
         func queueDraft(_ text: String) -> XCUIElement {
             send.press(forDuration: 0.8)
@@ -429,7 +437,7 @@ final class ChatFlowTests: XCTestCase {
         let transcript = app.scrollViews["chat-transcript"]
         let image = transcript.buttons["查看聊天图片"].firstMatch
         let reply = transcript.staticTexts["我来检查图片和执行记录。"]
-        let tool = transcript.buttons["tool-activity-summary"].firstMatch
+        let tool = transcript.buttons["tool-activity-step-status"]
         let latest = app.buttons["回到最新消息"]
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(image.waitForExistence(timeout: 10))
@@ -542,13 +550,19 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
         let answers = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "持续输出"))
         let answer = answers.firstMatch
-        let tool = transcript.buttons["tool-activity-summary"].firstMatch
+        let steps = transcript.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "tool-activity-step-"))
+        let tool = steps.matching(NSPredicate(format: "label BEGINSWITH %@", "正在运行")).firstMatch
         app.buttons["发送"].tap()
 
         // No gestures until the history-only suffix replaces the live preview.
         XCTAssertTrue(answer.waitForExistence(timeout: 10))
         let viewport = transcript.frame
         func visible() -> Bool {
+            // This fixture appends ten tools to the same reply. The bottom
+            // follows the last tool until the result replaces the live rows.
+            if let last = steps.allElementsBoundByIndex.last, last.exists {
+                return last.isHittable && (0...180).contains(viewport.maxY - last.frame.maxY)
+            }
             guard answer.exists, answer.isHittable else { return false }
             let frame = answer.frame
             let gap = viewport.maxY - frame.maxY
@@ -558,7 +572,7 @@ final class ChatFlowTests: XCTestCase {
         var sawTool = false
         let deadline = Date().addingTimeInterval(20)
         while Date() < deadline {
-            XCTAssertTrue(visible(), "The live reply left the bottom of the transcript.")
+            XCTAssertTrue(visible(), "The latest activity left the bottom of the transcript.")
             let label = answer.label
             if label.hasSuffix("历史已同步") { break }
             previews.insert(label)
@@ -568,6 +582,10 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(previews.count, 2)
         XCTAssertTrue(answer.label.hasSuffix("历史已同步"))
         XCTAssertEqual(answers.count, 1)
+        let summary = transcript.buttons["tool-activity-summary"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertTrue(summary.label.contains("10 项操作"))
+        XCTAssertEqual(steps.count, 0)
         XCTAssertFalse(app.buttons["回到最新消息"].exists)
         let lost = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !visible() }, object: nil)
         lost.isInverted = true

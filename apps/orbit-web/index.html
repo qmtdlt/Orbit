@@ -32,6 +32,7 @@
   <link rel="stylesheet" href="pairing.css">
   <link rel="stylesheet" href="desktop-apps.css">
   <script src="site.js" defer></script>
+  <script src="downloads.js" defer></script>
   <script src="story.js" defer></script>
 </head>
 <body>
@@ -383,8 +384,9 @@ terminal.options.theme = theme</pre>
     <section id="downloads" class="wrap block downloads" aria-labelledby="download-title">
       <div class="download-heading">
         <h2 id="download-title">下载 Orbit</h2>
-        <a href="https://github.com/qmtdlt/Orbit/releases/latest" target="_blank" rel="noopener">GitHub 最新正式版 <svg aria-hidden="true"><use href="#arrow-up-right"/></svg></a>
+        <a href="https://github.com/qmtdlt/Orbit/releases" target="_blank" rel="noopener">GitHub 所有版本 <svg aria-hidden="true"><use href="#arrow-up-right"/></svg></a>
       </div>
+      <p id="download-fallback">当前提供最近一次完整发布的安装包。各平台的后续更新可在 GitHub 查看。</p>
       <div class="download-jump">
         <a href="#client-downloads">客户端 <svg aria-hidden="true"><use href="#arrow-down"/></svg></a>
         <a href="#core-downloads">Core 主机端 <svg aria-hidden="true"><use href="#arrow-down"/></svg></a>
@@ -435,7 +437,7 @@ terminal.options.theme = theme</pre>
       </div>
       <div class="download-help">
         <button data-guide aria-haspopup="dialog">安装后如何配对？<svg aria-hidden="true"><use href="#chevron-right"/></svg></button>
-        <a href="https://github.com/qmtdlt/Orbit/releases/latest/download/SHA256SUMS.txt">SHA-256 校验文件 <svg aria-hidden="true"><use href="#download"/></svg></a>
+        <a id="download-checksums" href="https://github.com/qmtdlt/Orbit/releases/latest/download/SHA256SUMS.txt">SHA-256 校验文件 <svg aria-hidden="true"><use href="#download"/></svg></a>
       </div>
     </section>
     <section id="faq" class="wrap block faq" aria-labelledby="faq-title">

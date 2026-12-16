@@ -273,103 +273,95 @@ final class ChatTurnTests: XCTestCase {
              canSetGoal: nil, canListPlugins: nil)
     }
 
-    func testRunningToolsWinOverLatestCompletion() {
+    func testAntigravityRunningToolsWinOverLatestCompletion() {
         let running = Live.Activity(id: "a", title: "git diff", status: "in_progress", kind: "execute")
         let done = Live.Activity(id: "b", title: "git status", status: "completed", kind: "execute")
         let other = Live.Activity(id: "c", title: "Chat.swift", status: "in_progress", kind: "read")
-        let single = ChatProgress.running(snapshot("thinking", steps: [running, done]))
+        let single = ChatProgress.antigravity(snapshot("thinking", steps: [running, done]))
         XCTAssertEqual(single?.title, "正在运行 git diff")
         XCTAssertEqual(single?.animated, true)
-        XCTAssertEqual(ChatProgress.running(snapshot("working", steps: [running, other, done]))?.title, "正在执行 2 项操作")
-        XCTAssertEqual(ChatProgress.running(snapshot("thinking", steps: [done]))?.title, "正在思考…")
-        XCTAssertEqual(ChatProgress.running(snapshot("answering", steps: [done]))?.title, "正在处理…")
-        let reply = snapshot("answering", reply: "r", text: "正在输出正文")
-        XCTAssertEqual(ChatProgress.running(reply, reply: .streaming)?.title, "正在回复…")
-        XCTAssertNil(ChatProgress.running(reply, reply: .hidden))
-        XCTAssertEqual(ChatProgress.running(snapshot("answering", steps: [other]))?.title, "正在读取 Chat.swift")
-        XCTAssertNil(ChatProgress.running(snapshot("idle", steps: [running])))
+        XCTAssertEqual(ChatProgress.antigravity(snapshot("working", steps: [running, other, done]))?.title, "正在执行 2 项操作")
+        XCTAssertEqual(ChatProgress.antigravity(snapshot("thinking", steps: [done]))?.title, "正在思考…")
+        XCTAssertNil(ChatProgress.antigravity(snapshot("answering", steps: [done])))
+        XCTAssertEqual(ChatProgress.antigravity(snapshot("answering", steps: [other]))?.title, "正在读取 Chat.swift")
+        XCTAssertNil(ChatProgress.antigravity(snapshot("idle", steps: [running])))
     }
 
-    func testShortCommandKeepsReadableResultAndDoesNotRepeatOnIdlePoll() {
-        let start = ContinuousClock.now
-        var timing = CodexProgressTiming()
-        let waiting = snapshot("answering", reply: "r", text: "已收到")
-        timing.receive(waiting, after: nil, now: start)
-        XCTAssertEqual(timing.progress(for: waiting)?.title, "正在处理…")
-        let active = Live.Activity(id: "a", title: "git diff", status: "in_progress", kind: "execute")
-        let done = Live.Activity(id: "a", title: "git diff", status: "completed", kind: "execute")
-        let tool = snapshot("answering", steps: [active])
-        let end = snapshot("answering", steps: [done])
-        timing.receive(tool, after: waiting, now: start + .milliseconds(1360))
-        timing.receive(end, after: tool, now: start + .milliseconds(1460))
-        XCTAssertEqual(timing.progress(for: end)?.steps, [done])
-        XCTAssertEqual(timing.progress(for: end)?.title, "正在处理…")
-        XCTAssertEqual(timing.deadline, start + .seconds(2))
-        timing.advance(end, now: start + .seconds(2))
-        XCTAssertEqual(timing.progress(for: end)?.title, "已运行 git diff")
-        timing.receive(end, after: end, now: start + .seconds(3))
-        XCTAssertEqual(timing.deadline, start + .seconds(4))
-        timing.advance(end, now: start + .seconds(4))
-        XCTAssertEqual(timing.progress(for: end)?.title, "正在处理…")
-        XCTAssertNil(timing.deadline)
+    func testCodexShowsQuickCommandsImmediatelyAndOnlyOnce() {
+        let active = Live.Activity(id: "a", title: "git diff --stat", status: "in_progress", kind: "execute")
+        let done = Live.Activity(id: "a", title: "git diff --stat", status: "completed", kind: "execute")
+        let other = Live.Activity(id: "b", title: "rg Orbit", status: "in_progress", kind: "execute")
+        let running = TranscriptProgress(codex: snapshot("thinking", steps: [active, other]), messages: [])
+        XCTAssertEqual(running.tail, [active, other])
+        XCTAssertNil(running.status)
+        XCTAssertNil(running.summary)
+        XCTAssertEqual(other.presentation.motion, .search)
+        let finished = TranscriptProgress(codex: snapshot("thinking", steps: [done]), messages: [])
+        XCTAssertEqual(finished.tail, [done])
+        XCTAssertEqual(finished.status?.motion, .thinking)
+        XCTAssertEqual(finished.tail.first?.codexCaption, "已运行 git diff --stat")
+        XCTAssertTrue(TranscriptProgress(codex: snapshot("working", turn: 2), messages: []).tail.isEmpty)
     }
 
-    func testProgressTracksTextDeltasAndEndsImmediately() {
-        let start = ContinuousClock.now
-        var timing = CodexProgressTiming()
-        let thinking = snapshot("thinking")
-        timing.receive(thinking, after: nil, now: start)
-        XCTAssertEqual(timing.progress(for: thinking)?.title, "正在思考…")
-        let reply = snapshot("answering", reply: "r", text: "收到")
-        timing.receive(reply, after: thinking, now: start + .seconds(3))
-        XCTAssertEqual(timing.progress(for: reply)?.title, "正在回复…")
-        let longer = snapshot("answering", reply: "r", text: "收到消息")
-        timing.receive(longer, after: reply, now: start + .seconds(4))
-        timing.advance(longer, now: start + .seconds(5))
-        XCTAssertEqual(timing.progress(for: longer)?.title, "正在回复…")
-        timing.advance(longer, now: start + .seconds(6))
-        XCTAssertEqual(timing.progress(for: longer)?.title, "正在处理…")
-        let idle = snapshot("idle", outcome: "completed")
-        timing.receive(idle, after: longer, now: start + .milliseconds(6100))
-        XCTAssertNil(timing.progress(for: idle))
-        XCTAssertNil(timing.deadline)
+    func testCodexAnchorsMoveFromTailToRepliesWithoutChangingHistory() {
+        let first = Live.Activity(id: "a", title: "git diff", status: "completed", kind: "execute", beforeMessageId: "intro")
+        let second = Live.Activity(id: "b", title: "ls", status: "failed", kind: "execute", beforeMessageId: "intro")
+        let third = Live.Activity(id: "c", title: "cat README", status: "completed", kind: "execute", beforeMessageId: "r")
+        let last = Live.Activity(id: "d", title: "git status", status: "pending", kind: "execute")
+        let event = snapshot("answering", reply: "r", text: "继续", steps: [first, second, third, last])
+        let intro = Message(id: "intro", role: "assistant", text: "准备检查")
+        let user = Message(id: "r", role: "user", text: "问题")
+        let missing = TranscriptProgress(codex: event, messages: [intro, user])
+        XCTAssertEqual(missing.before, ["intro": [first, second]])
+        XCTAssertEqual(missing.tail, [third, last])
+        XCTAssertTrue(missing.contains(step: third.id))
+        let rows = [intro, Message(id: "r", role: "assistant", text: "继续")]
+        let anchored = TranscriptProgress(codex: event, messages: rows)
+        XCTAssertEqual(anchored.before, ["intro": [first, second], "r": [third]])
+        XCTAssertEqual(anchored.tail, [last])
+        XCTAssertTrue(anchored.contains(step: third.id))
+        XCTAssertNil(anchored.status)
+        XCTAssertEqual(rows.map(\.id), ["intro", "r"])
     }
 
-    func testFastToolAfterLongSilenceAndNewTurn() {
-        let start = ContinuousClock.now
-        var timing = CodexProgressTiming()
-        let waiting = snapshot("working")
-        let tool = snapshot("working", steps: [.init(id: "a", title: "cd src && ls", status: "in_progress", kind: "execute")])
-        let done = snapshot("working", steps: [.init(id: "a", title: "cd src && ls", status: "completed", kind: "execute")])
-        timing.receive(waiting, after: nil, now: start)
-        timing.receive(tool, after: waiting, now: start + .seconds(11))
-        XCTAssertEqual(timing.progress(for: tool)?.title, "正在处理…")
-        timing.receive(done, after: tool, now: start + .milliseconds(11100))
-        XCTAssertEqual(timing.progress(for: done)?.title, "已运行命令")
-        let next = snapshot("thinking", turn: 2)
-        timing.receive(next, after: done, now: start + .milliseconds(11200))
-        XCTAssertEqual(timing.progress(for: next)?.title, "正在思考…")
-        XCTAssertEqual(timing.progress(for: next)?.steps, [])
+    func testCodexFooterDefersToVisibleToolsOrStreamingTextAndKeepsPlan() {
+        let working = TranscriptProgress(codex: snapshot("working"), messages: [])
+        XCTAssertEqual(working.status?.title, "正在处理…")
+        XCTAssertNil(working.status?.motion)
+        let waiting = Live.Activity(id: "a", title: "git diff", status: "paused", kind: "execute")
+        XCTAssertNil(TranscriptProgress(codex: snapshot("thinking", steps: [waiting]), messages: []).status)
+        var event = snapshot("answering", reply: "r", text: "正在输出正文")
+        event.plan = [.init(content: "检查", status: "completed"), .init(content: "修改", status: "in_progress")]
+        let streaming = TranscriptProgress(codex: event, messages: [])
+        XCTAssertNil(streaming.status)
+        XCTAssertEqual(streaming.summary?.title, "执行计划（1/2）")
+        XCTAssertEqual(streaming.summary?.plan, event.plan)
+        XCTAssertEqual(streaming.summary?.steps, [])
+        event.compaction = "in_progress"
+        XCTAssertEqual(TranscriptProgress(codex: event, messages: []).status?.motion, .compact)
     }
 
     func testToolSummaryLeavesArgumentsAndPathsInDetails() {
         let command = Live.Activity(id: "a", title: "git diff --name-only\n-- apps/Orbit/Chat.swift", status: "in_progress", kind: "execute")
         XCTAssertEqual(command.summary, "正在运行 git diff")
+        XCTAssertEqual(command.codexCaption, "正在运行 git diff --name-only -- apps/Orbit/Chat.swift")
+        XCTAssertEqual(command.codexDetail, "正在运行 git diff --name-only\n-- apps/Orbit/Chat.swift")
+        let read = Live.Activity(id: "r", title: "Read src/Chat.swift", status: "completed", kind: "read")
+        XCTAssertEqual(read.codexCaption, "已读取 src/Chat.swift")
+        XCTAssertEqual(read.codexDetail, "已读取 src/Chat.swift")
+        XCTAssertEqual(read.caption, "已完成 Read src/Chat.swift")
         XCTAssertEqual(command.caption, "正在运行 git diff --name-only\n-- apps/Orbit/Chat.swift")
         let file = Live.Activity(id: "b", title: #"C:\Sources\Chat.swift"#, status: "in_progress", kind: "edit")
         XCTAssertEqual(file.summary, "正在编辑 Chat.swift")
     }
 
-    func testToolDetailsAreCollectedOnlyAtTheTurnResult() {
+    func testCodexResultCollapsesAllGroupsWithCountAndDuration() {
         let first = Live.Activity(id: "a", title: "git diff", status: "completed", kind: "execute", beforeMessageId: "intro")
         let second = Live.Activity(id: "b", title: "Chat.swift", status: "completed", kind: "read", beforeMessageId: "reply")
-        let active = Live.Activity(id: "c", title: "README", status: "in_progress", kind: "edit")
         let last = Live.Activity(id: "c", title: "README", status: "completed", kind: "edit")
-        let working = snapshot("working", steps: [first, second, active])
-        XCTAssertEqual(ChatProgress.running(working)?.steps, [active])
         let steps = [first, second, last]
         let answer = snapshot("answering", reply: "reply", steps: steps)
-        XCTAssertEqual(ChatProgress.running(answer)?.title, "正在处理…")
+        XCTAssertNil(TranscriptProgress(codex: answer, messages: []).status)
         for outcome in ["completed", "failed", "stopped"] {
             var turn = TurnStatus()
             let idle = snapshot("idle", reply: "reply", outcome: outcome, elapsed: 4300, steps: steps)
@@ -379,7 +371,11 @@ final class ChatTurnTests: XCTestCase {
             XCTAssertEqual(row?.hasDetails, true)
             XCTAssertEqual(row?.hasLivePreview, false)
             XCTAssertEqual(row?.motion, outcome == "completed" ? .done : outcome == "failed" ? .failed : .stopped)
-            XCTAssertTrue(row?.title.hasSuffix("用时 4 秒") == true)
+            let label = outcome == "completed" ? "已完成" : outcome == "failed" ? "执行失败" : "已停止"
+            XCTAssertEqual(row?.summaryTitle(antigravity: false), label + " · 3 项操作 · 用时 4 秒")
+            let inline = TranscriptProgress(codex: idle, messages: [])
+            XCTAssertTrue(inline.before.isEmpty && inline.tail.isEmpty)
+            XCTAssertFalse(inline.contains(step: first.id))
         }
     }
 
@@ -410,12 +406,12 @@ final class ChatTurnTests: XCTestCase {
         XCTAssertNil(status.completion)
         let done = snapshot("idle", outcome: "completed", elapsed: 720)
         status.receive(done, after: initial, now: now)
-        XCTAssertEqual(status.completion?.title, "已完成 · 用时不足 1 秒")
+        XCTAssertEqual(status.completion?.summaryTitle(antigravity: false), "已完成 · 用时不足 1 秒")
         status.receive(done, after: done, now: now.addingTimeInterval(10))
         XCTAssertEqual(status.completion?.animated, false)
         let next = snapshot("idle", turn: 2, outcome: "stopped", elapsed: 32500)
         status.receive(next, after: done, now: now)
-        XCTAssertEqual(status.completion?.title, "已停止 · 用时 32 秒")
+        XCTAssertEqual(status.completion?.summaryTitle(antigravity: false), "已停止 · 用时 32 秒")
         status.receive(snapshot("working", turn: 3), after: next, now: now)
         XCTAssertNil(status.completion)
     }
@@ -482,7 +478,7 @@ final class ChatTurnTests: XCTestCase {
         var thinking = snapshot("thinking", steps: [done])
         thinking.thought = "**检查流式状态**\n\n正在核对 Antigravity 的更新事件。"
         thinking.plan = plan
-        let running = ChatProgress.running(thinking)
+        let running = ChatProgress.antigravity(thinking)
         XCTAssertEqual(running?.title, "正在思考…")
         XCTAssertEqual(running?.hasLivePreview, true)
         XCTAssertEqual(running?.thoughtSnippet?.heading, "检查流式状态")
@@ -495,7 +491,7 @@ final class ChatTurnTests: XCTestCase {
         var turn = TurnStatus()
         turn.receive(idle, after: thinking, now: Date())
         let finished = turn.result(for: idle)
-        XCTAssertEqual(finished?.title, "已完成 · 用时 5 秒")
+        XCTAssertEqual(finished?.summaryTitle(antigravity: true), "已完成 · 用时 5 秒")
         XCTAssertEqual(finished?.thought, thinking.thought)
         XCTAssertEqual(finished?.plan, plan)
         XCTAssertEqual(finished?.steps, [done])
@@ -506,7 +502,7 @@ final class ChatTurnTests: XCTestCase {
         thoughtOnly.thought = "直接给出分析结论。"
         turn.receive(thoughtOnly, after: thinking, now: Date())
         let noTools = turn.result(for: thoughtOnly)
-        XCTAssertEqual(noTools?.title, "已完成 · 用时 2 秒")
+        XCTAssertEqual(noTools?.summaryTitle(antigravity: true), "已完成 · 用时 2 秒")
         XCTAssertEqual(noTools?.thought, "直接给出分析结论。")
         XCTAssertEqual(noTools?.hasDetails, true)
     }

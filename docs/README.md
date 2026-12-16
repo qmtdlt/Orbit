@@ -4,7 +4,7 @@
 
 [安卓真机部署与网盘发布](operations/android.md) · 区分装到指定手机和上传私有安装包。
 
-[手动发布 GitHub Release](development/release.md) · 各端打包、签名、Agent 触发命令和官网下载地址。
+[手动发布 GitHub Release](development/release.md) · 多选平台、签名、触发命令和官网下载清单。
 
 [Orbit 架构方案 v1.3](architecture/orbit-architecture.html) 是当前设计基线。第 08 节说明远程连接拓扑，第 13 节列出开发阶段。[ADR 0002](decisions/0002-tailscale.md) 确定通过 Tailscale 配对和远程访问。[ADR 0003](decisions/0003-lan-routing.md) 补充原生 iOS 客户端的局域网优先策略。
 

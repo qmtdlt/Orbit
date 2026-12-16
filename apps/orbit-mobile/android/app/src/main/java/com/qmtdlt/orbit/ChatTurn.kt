@@ -4,6 +4,24 @@ import androidx.compose.runtime.*
 
 private data class ActivitySummary(val title: String, val motionId: String)
 val Live.Activity.summary: String get() = describe().title
+internal val Live.Activity.motionId get() = describe().motionId
+internal val Live.Activity.codexCaption get() = codexDetail.lineSequence().joinToString(" ")
+internal val Live.Activity.codexDetail: String get() {
+    val action = if (status != "completed") verb else when (kind) {
+        "read" -> "已读取"
+        "edit" -> "已编辑"
+        "search" -> "已搜索"
+        "fetch" -> "已获取"
+        else -> verb
+    }
+    val name = title.trim()
+    val subject = when {
+        kind == "read" && (name.startsWith("Read ") || name.startsWith("Reading ")) -> name.substringAfter(' ')
+        kind == "edit" && (name.startsWith("Edit ") || name.startsWith("Editing ")) -> name.substringAfter(' ')
+        else -> name
+    }
+    return "$action $subject".trim()
+}
 
 private fun Live.Activity.describe(): ActivitySummary {
     val name = title.trim()
@@ -47,11 +65,50 @@ private fun elapsedSuffix(milliseconds: Long?): String = when (val seconds = mil
     else -> " · 用时 $seconds 秒"
 }
 
+sealed interface TranscriptProgress
+
+// Codex steps are live annotations on the transcript, never messages or history.
+internal class CodexProgress(live: Live) : TranscriptProgress {
+    val steps = live.activity.orEmpty()
+    val plan = live.plan.orEmpty()
+    val details = when {
+        plan.isEmpty() && live.thought.isNullOrBlank() -> null
+        else -> {
+            val done = plan.count { it.status == "completed" }
+            val label = if (plan.isEmpty()) "工作详情" else "执行计划（$done/${plan.size}）"
+            ChatProgress(label, "list", null, live = true, thought = live.thought, plan = plan)
+        }
+    }
+    enum class Phase(val title: String, val motionId: String?) {
+        Thinking("正在思考…", "thinking"), Compacting("正在压缩上下文…", "compact"), Working("正在处理…", null)
+    }
+    val phase = when {
+        live.compaction == "in_progress" -> Phase.Compacting
+        steps.any { it.status == "in_progress" || it.status == "pending" || it.status == "paused" } -> null
+        live.phase == "thinking" -> Phase.Thinking
+        live.phase == "answering" -> null
+        else -> Phase.Working
+    }
+
+    // An anchor can arrive before its reply, including across a history page boundary.
+    // Keep it in the tail until the matching assistant row is actually present.
+    fun groupedSteps(messages: List<Message>): Map<String?, List<Live.Activity>> {
+        if (steps.isEmpty()) return emptyMap()
+        val anchors = steps.mapNotNullTo(mutableSetOf()) { it.beforeMessageId }
+        for (message in messages.asReversed()) {
+            if (anchors.isEmpty()) break
+            if (message.role == "assistant") anchors.remove(message.id)
+        }
+        return steps.groupBy { it.beforeMessageId?.takeUnless(anchors::contains) }
+    }
+}
+
 data class ChatProgress(
-    val title: String, val icon: String, val motionId: String, val animated: Boolean = false, val live: Boolean = false,
+    private val label: String, val icon: String, val motionId: String?, val animated: Boolean = false, val live: Boolean = false,
     val steps: List<Live.Activity> = emptyList(), val thought: String? = null, val plan: List<Live.PlanStep> = emptyList(),
-    val showLiveSteps: Boolean = false
-) {
+    val showLiveSteps: Boolean = false, val elapsedMs: Long? = null
+) : TranscriptProgress {
+    val title get() = label + elapsedSuffix(elapsedMs)
     val hasDetails get() = steps.isNotEmpty() || !thought.isNullOrBlank() || plan.isNotEmpty()
     val hasLivePreview get() = live && showLiveSteps && hasDetails
     data class ThoughtSnippet(val heading: String?, val body: String)
@@ -65,15 +122,16 @@ data class ChatProgress(
             else ThoughtSnippet(heading(paragraphs.getOrNull(paragraphs.size - 2)), lines.takeLast(4).joinToString("\n"))
     }
     companion object {
-        fun running(live: Live, agent: ProjectAgent = ProjectAgent.codex, streaming: Boolean = false): ChatProgress? {
+        fun running(live: Live, agent: ProjectAgent): TranscriptProgress? {
             if (!live.running) return null
+            if (agent == ProjectAgent.codex) return CodexProgress(live)
             // Once a reply has started, its preceding steps belong only to the final summary.
             val steps = live.activity.orEmpty().filter { it.beforeMessageId == null }
             val active = steps.filter { it.status == "in_progress" }
             val waiting = steps.lastOrNull { it.status in listOf("paused", "pending") }
             fun make(title: String, icon: String, motionId: String, animate: Boolean = true) =
                 ChatProgress(title, icon, motionId, animate, true, steps, live.thought?.trim()?.ifEmpty { null },
-                    live.plan.orEmpty(), agent == ProjectAgent.antigravity)
+                    live.plan.orEmpty(), showLiveSteps = true)
             return when {
                 live.compaction == "in_progress" -> make("正在压缩上下文…", "gear", "compact")
                 active.size > 1 -> make("正在执行 ${active.size} 项操作", "stack", "parallel")
@@ -83,99 +141,26 @@ data class ChatProgress(
                 }
                 waiting != null -> make(waiting.summary, "clock", waiting.status, false)
                 live.phase == "thinking" -> make("正在思考…", "sparkles", "thinking")
-                live.phase == "answering" && agent == ProjectAgent.antigravity -> null
-                live.phase == "answering" && streaming -> make("正在回复…", "reply", "working")
+                live.phase == "answering" -> null
                 else -> make("正在处理…", "gear", "working")
             }
         }
 
-        fun finished(live: Live?, completion: ChatProgress?): ChatProgress? {
-            if (live == null || live.phase != "idle") return completion
-            if (live.activity.isNullOrEmpty() && live.thought.isNullOrBlank() && live.plan.isNullOrEmpty()) return completion
-            val result = completion ?: ChatProgress("本轮已结束${elapsedSuffix(live.elapsedMs)}", "clock", "ended")
-            return result.copy(steps = live.activity.orEmpty(), thought = live.thought, plan = live.plan.orEmpty())
+        fun finished(live: Live?, completion: ChatProgress?, agent: ProjectAgent = ProjectAgent.codex): ChatProgress? {
+            val codex = agent == ProjectAgent.codex
+            val summary = if (codex) completion?.copy(motionId = null) else completion
+            if (live == null || live.phase != "idle") return summary
+            if (live.activity.isNullOrEmpty() && live.thought.isNullOrBlank() && live.plan.isNullOrEmpty()) return summary
+            val result = summary ?: ChatProgress("本轮已结束", "clock", if (codex) null else "ended")
+            val steps = live.activity.orEmpty()
+            val count = if (codex && steps.isNotEmpty()) " · ${steps.size} 项操作" else ""
+            return result.copy(label = result.label + count, elapsedMs = live.elapsedMs ?: result.elapsedMs,
+                steps = steps, thought = live.thought, plan = live.plan.orEmpty())
         }
-    }
-}
-
-// Only the collapsed headline is paced. Expanded details always use the latest live snapshot.
-internal class CodexProgressTiming {
-    private val dwell = 2_000L
-    private var shown by mutableStateOf<ChatProgress?>(null)
-    private var holdUntil = 0L
-    private var replyUntil = 0L
-    private var toolReady: Long? = null
-    private var recent: Live.Activity? = null
-    var deadline by mutableStateOf<Long?>(null)
-        private set
-
-    fun receive(event: Live, previous: Live?, now: Long) {
-        val newTurn = event.startsNewTurn(previous)
-        if (newTurn || !event.running) {
-            shown = null
-            holdUntil = 0
-            replyUntil = 0
-            toolReady = null
-            recent = null
-            deadline = null
-        }
-        if (!event.running) return
-        if (event.phase != "answering") replyUntil = 0
-        else if (previous != null && !event.text.isNullOrEmpty() &&
-            (event.messageId != previous.messageId || event.text != previous.text)) replyUntil = now + dwell
-
-        val steps = event.activity.orEmpty()
-        if (!newTurn && steps != previous?.activity.orEmpty()) {
-            fun finished(step: Live.Activity) = when (step.status) {
-                "completed", "failed", "cancelled" -> true
-                else -> false
-            }
-            val seen = previous?.activity.orEmpty().filter(::finished).mapTo(mutableSetOf()) { it.id }
-            steps.lastOrNull { finished(it) && it.id !in seen }?.let { recent = it }
-        }
-        if (steps.none { it.status == "in_progress" }) toolReady = null
-        else if (toolReady == null) toolReady = if (newTurn) now else now + 200
-        advance(event, now)
-    }
-
-    fun advance(event: Live, now: Long) {
-        var next = ChatProgress.running(event, streaming = now < replyUntil) ?: return
-        if (next.motionId in listOf("pending", "paused", "compact")) {
-            holdUntil = 0
-            recent = null
-            deadline = null
-            shown = next
-            return
-        }
-        val ready = maxOf(holdUntil, toolReady ?: 0L)
-        if (now < ready) {
-            deadline = ready
-            return
-        }
-        val completion = recent.takeIf { toolReady == null }
-        if (completion != null) {
-            next = ChatProgress(completion.summary, completion.kind ?: "tool", "working", animated = true, live = true)
-        }
-        recent = null
-        if (next.title != shown?.title || completion != null) holdUntil = now + dwell
-        shown = next
-        // Keep an existing wake-up across text deltas and check the latest expiry when it fires.
-        deadline = when {
-            now < holdUntil -> holdUntil
-            now < replyUntil -> deadline?.takeIf { it > now } ?: replyUntil
-            else -> null
-        }
-    }
-
-    fun progress(event: Live): ChatProgress? {
-        if (!event.running) return null
-        return (shown ?: ChatProgress.running(event))?.copy(steps = event.activity.orEmpty(),
-            plan = event.plan.orEmpty(), thought = event.thought)
     }
 }
 
 class TurnStatus {
-    internal val codexProgress = CodexProgressTiming()
     private var started: Long? = null
     var completion by mutableStateOf<ChatProgress?>(null)
     var stopping by mutableStateOf<Long?>(null)
@@ -188,16 +173,16 @@ class TurnStatus {
         }
         if (event.phase != "idle" || (previous?.running != true && !changed && (event.outcome == null || event.outcome == previous?.outcome))) return
         val stopped = event.outcome == "stopped" || (event.outcome == null && stopping != null)
-        val elapsed = elapsedSuffix(event.elapsedMs ?: started?.let { now - it })
+        val elapsed = event.elapsedMs ?: started?.let { now - it }
         completion = when {
-            event.compaction == "cancelled" -> ChatProgress("已取消压缩$elapsed", "stop", "cancelled")
-            event.compaction == "failed" -> ChatProgress("上下文压缩失败$elapsed", "error", "failed")
-            stopped -> ChatProgress("已停止$elapsed", "stop", "stopped")
-            event.outcome == "failed" -> ChatProgress("执行失败$elapsed", "error", "failed")
-            event.compaction == "completed" -> ChatProgress("已压缩上下文$elapsed", "check", "done")
-            event.outcome == null && event.turnId != null -> ChatProgress("本轮已结束$elapsed", "clock", "ended")
-            else -> ChatProgress("已完成$elapsed", "check", "done")
-        }
+            event.compaction == "cancelled" -> ChatProgress("已取消压缩", "stop", "cancelled")
+            event.compaction == "failed" -> ChatProgress("上下文压缩失败", "error", "failed")
+            stopped -> ChatProgress("已停止", "stop", "stopped")
+            event.outcome == "failed" -> ChatProgress("执行失败", "error", "failed")
+            event.compaction == "completed" -> ChatProgress("已压缩上下文", "check", "done")
+            event.outcome == null && event.turnId != null -> ChatProgress("本轮已结束", "clock", "ended")
+            else -> ChatProgress("已完成", "check", "done")
+        }.copy(elapsedMs = elapsed)
         started = null
         stopping = null
     }

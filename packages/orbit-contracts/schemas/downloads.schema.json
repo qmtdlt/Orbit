@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orbit 官网下载清单",
+  "type": "object",
+  "required": ["schemaVersion", "packages"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "packages": {
+      "type": "object",
+      "required": [
+        "Orbit-Android.apk",
+        "Orbit-Windows-amd64.exe",
+        "Orbit-macOS-arm64.dmg",
+        "Orbit-macOS-amd64.dmg",
+        "Orbit-Core-windows-amd64.exe",
+        "Orbit-Core-macos-arm64.dmg",
+        "Orbit-Core-macos-amd64.dmg",
+        "Orbit-Core-linux-amd64.tar.gz",
+        "Orbit-Core-linux-arm64.tar.gz"
+      ],
+      "maxProperties": 9,
+      "additionalProperties": { "$ref": "#/$defs/package" }
+    }
+  },
+  "$defs": {
+    "package": {
+      "type": "object",
+      "required": ["version", "url", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){2}$"
+        },
+        "url": {
+          "type": "string",
+          "description": "发布和读取时须核对 URL 中的标签等于 v 加上本条 version，末段等于本条在 packages 中的文件名。",
+          "pattern": "^https://github\\.com/qmtdlt/Orbit/releases/download/v(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){2}/Orbit-[A-Za-z0-9-]+\\.(apk|exe|dmg|tar\\.gz)$"
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

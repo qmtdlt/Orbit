@@ -391,13 +391,6 @@ private struct OutgoingMessage {
     var canLoadCodexTools: Bool { writer.state == "available" && core.modern && !sessionID.hasPrefix("agy-") }
     var finishedAt: [String: Date] = [:]
     private var turn = TurnStatus()
-    private var codexProgress = CodexProgressTiming()
-    fileprivate var progressDeadline: ContinuousClock.Instant? { codexProgress.deadline }
-
-    fileprivate func refreshProgress() {
-        guard let live, live.running, !isAntigravity else { return }
-        codexProgress.advance(live, now: .now)
-    }
     private var previews = ReplyBuffer()
     private var confirmedNetwork: Int?
     private var awaitingStart: String?
@@ -492,27 +485,27 @@ private struct OutgoingMessage {
         guard liveConfirmed, live?.running == true, turn.stopping == nil else { return nil }
         return live?.activeTurn
     }
-    var progress: ChatProgress? {
+    func progress(in messages: [Message]) -> TranscriptProgress {
         guard writer.lease != nil, syncError == nil, streamError == nil,
-              permissions.isEmpty, pending == nil || (!isAntigravity && live?.running == true) else { return nil }
+              permissions.isEmpty, pending == nil || (!isAntigravity && live?.running == true) else { return .init() }
         if core.modern && !liveConfirmed {
-            return ChatProgress(title: live == nil ? "正在同步状态…" : "正在重新连接…",
-                                icon: "arrow.triangle.2.circlepath", motion: live == nil ? .sync : .reconnect)
+            return .init(ChatProgress(title: live == nil ? "正在同步状态…" : "正在重新连接…",
+                                      icon: "arrow.triangle.2.circlepath", motion: live == nil ? .sync : .reconnect))
         }
-        if turn.stopping != nil { return ChatProgress(title: "正在停止…", icon: "stop.circle", motion: .stopping) }
+        if turn.stopping != nil {
+            return .init(ChatProgress(title: "正在停止…", icon: "stop.circle", motion: .stopping))
+        }
         if let live, live.running {
-            if !isAntigravity { return codexProgress.progress(for: live) }
-            var current = ChatProgress.running(live, reply: .hidden)
-            current?.showLiveSteps = true
-            return current
+            if isAntigravity { return .init(ChatProgress.antigravity(live)) }
+            return .init(codex: live, messages: messages)
         }
         if awaitingStart != nil {
-            return ChatProgress(title: "正在投递…", icon: "paperplane", motion: .send)
+            return .init(ChatProgress(title: "正在投递…", icon: "paperplane", motion: .send))
         }
         if !core.modern && writer.state == "busy" && writer.waitingItems.isEmpty {
-            return ChatProgress(title: "等待电脑回复…", icon: "clock", motion: .waitHost)
+            return .init(ChatProgress(title: "等待电脑回复…", icon: "clock", motion: .waitHost))
         }
-        return liveConfirmed ? turn.result(for: live) : turn.completion
+        return .init(liveConfirmed ? turn.result(for: live) : turn.completion)
     }
 
     private var currentReplySuggestion: String? {
@@ -938,9 +931,6 @@ private struct OutgoingMessage {
                     }
                     previews.receive(event, after: previous, generation: historyPass + 1, stopping: interrupted)
                     turn.receive(event, after: previous, now: now)
-                    if !isAntigravity {
-                        codexProgress.receive(event, after: previous, now: .now)
-                    }
                     live = event
                     if event.running, let id = event.messageId, let text = event.text, !text.isEmpty,
                        previous?.messageId != id || previous?.text != text {
@@ -1013,7 +1003,6 @@ private struct OutgoingMessage {
             commandSheet = nil
             sideChat = nil
             live = nil
-            codexProgress = CodexProgressTiming()
             streamError = nil
             streamDisconnected = false
             turn = TurnStatus()
@@ -2624,6 +2613,7 @@ private struct LatestMessageButton: View {
 struct FollowChatEdge: ViewModifier {
     let showingTools: Bool
     let proxy: ScrollViewProxy
+    var resumeLive: (() -> Void)? = nil
     @State private var metrics: TranscriptScrollMetrics?
     @State private var following = true
     @State private var userScrolling = false
@@ -2673,8 +2663,10 @@ struct FollowChatEdge: ViewModifier {
                 jumpToEnd()
             }
             .overlay(alignment: .bottom) {
-                if !following && !userScrolling && metrics?.awayFromBottom == true {
+                // New output can move offscreen during inspection without a drag.
+                if (!following || resumeLive != nil) && !userScrolling && metrics?.awayFromBottom == true {
                     LatestMessageButton {
+                        resumeLive?()
                         following = true
                         // Otherwise entering follow mode schedules the jump above.
                         if showingTools || !idle { jumpToEnd() }
@@ -2693,6 +2685,7 @@ private struct LegacyFollowChatEdge: ViewModifier {
     let showingTools: Bool
     let proxy: ScrollViewProxy
     let revision: Int
+    let resumeLive: (() -> Void)?
     @State private var follow = true
 
     func body(content: Content) -> some View {
@@ -2705,6 +2698,7 @@ private struct LegacyFollowChatEdge: ViewModifier {
             .overlay(alignment: .bottom) {
                 if !follow {
                     LatestMessageButton {
+                        resumeLive?()
                         follow = true
                         proxy.scrollTo(TranscriptTarget.end, anchor: .bottom)
                     }
@@ -2749,6 +2743,7 @@ private struct Transcript: View {
     let maxColumnWidth: CGFloat
     private enum DetailGroup { case working, result }
     @State private var expandedGroup: DetailGroup?
+    @State private var expandedStepID: String?
     @AppStorage("orbit.autoRead") private var autoRead = false
     @Environment(\.scenePhase) private var phase
     @State private var narration = ReplyNarration()
@@ -2767,7 +2762,7 @@ private struct Transcript: View {
                               localData: chat.pending.flatMap { m.id == "sending/" + $0.requestId && $0.pictures.indices.contains(index) ? $0.pictures[index].data : nil })
         }
     }
-    private func rows(_ messages: ArraySlice<Message>, width: CGFloat) -> some View {
+    private func rows(_ messages: ArraySlice<Message>, width: CGFloat, progress: TranscriptProgress) -> some View {
         ForEach(messages) { m in
             VStack(alignment: .leading, spacing: 0) {
                 if m.role == "user" {
@@ -2795,6 +2790,10 @@ private struct Transcript: View {
                         }
                     }
                 } else {
+                    if m.role == "assistant", let steps = progress.before[m.id] {
+                        CodexActivityRows(steps: steps, expandedID: $expandedStepID)
+                            .padding(.bottom, 22)
+                    }
                     VStack(alignment: .leading, spacing: 8) {
                         messageImages(m)
                         if !m.text.isEmpty {
@@ -2813,14 +2812,37 @@ private struct Transcript: View {
         }
     }
 
+    private func closeProgressDetails() {
+        expandedStepID = nil
+        expandedGroup = nil
+    }
+
+    @ViewBuilder private func footer(_ progress: TranscriptProgress, group: DetailGroup?) -> some View {
+        if !progress.tail.isEmpty {
+            CodexActivityRows(steps: progress.tail, expandedID: $expandedStepID)
+        }
+        if let summary = progress.summary {
+            ChatProgressView(progress: summary, expanded: Binding(
+                get: { group != nil && expandedGroup == group },
+                set: { expandedGroup = $0 ? group : nil }
+            ), antigravity: chat.isAntigravity, turn: chat.live?.turn)
+        }
+        if let status = progress.status {
+            ChatProgressView(progress: status, expanded: .constant(false), turn: chat.live?.turn)
+        }
+    }
+
     var body: some View {
         GeometryReader { size in
             ScrollViewReader { proxy in
                 let messages = chat.messages
-                let progress = chat.progress
-                let group: DetailGroup? = progress?.hasDetails == true
-                    ? (progress?.live == true ? .working : .result) : nil
-                let showingTools = group != nil && expandedGroup == group
+                let progress = chat.progress(in: messages)
+                let group: DetailGroup? = progress.summary?.hasDetails == true
+                    ? (progress.summary?.live == true ? .working : .result) : nil
+                let showingSummary = group != nil && expandedGroup == group
+                let showingTools = showingSummary || progress.contains(step: expandedStepID)
+                let resumeLive: (() -> Void)? = showingTools && !chat.isAntigravity && chat.live?.running == true
+                    ? closeProgressDetails : nil
                 let pages = TranscriptPages(count: messages.count)
                 // Constrain the text while keeping the scroll view full-width.
                 let columnWidth = min(size.size.width, maxColumnWidth)
@@ -2828,21 +2850,16 @@ private struct Transcript: View {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         ForEach(0..<pages.historyCount, id: \.self) { page in
                             VStack(alignment: .leading, spacing: 22) {
-                                rows(messages[pages.history(page)], width: columnWidth)
+                                rows(messages[pages.history(page)], width: columnWidth, progress: progress)
                             }
                         }
                         // The scroll target and the live rows are one lazy item.
                         // A separate spacer could outlive all the visible text.
                         VStack(alignment: .leading, spacing: 22) {
-                            rows(messages[pages.tail], width: columnWidth)
-                            if let progress {
-                                ChatProgressView(progress: progress, expanded: Binding(
-                                    get: { showingTools },
-                                    set: { expandedGroup = $0 ? group : nil }
-                                ), antigravity: chat.isAntigravity, turn: chat.live?.turn)
-                                    .padding(.horizontal, 21)
-                                    .frame(width: columnWidth, alignment: .leading)
-                            }
+                            rows(messages[pages.tail], width: columnWidth, progress: progress)
+                            footer(progress, group: group)
+                                .padding(.horizontal, 21)
+                                .frame(width: columnWidth, alignment: .leading)
                         }
                         .frame(width: columnWidth, alignment: .leading)
                         .padding(.bottom, 35)
@@ -2866,21 +2883,15 @@ private struct Transcript: View {
                 .onChange(of: group) { _, _ in expandedGroup = nil }
                 .accessibilityIdentifier("chat-transcript")
                 if #available(iOS 18.0, *) {
-                    transcript.modifier(FollowChatEdge(showingTools: showingTools, proxy: proxy))
+                    transcript.modifier(FollowChatEdge(showingTools: showingTools, proxy: proxy, resumeLive: resumeLive))
                 } else {
                     transcript.modifier(LegacyFollowChatEdge(showingTools: showingTools, proxy: proxy,
-                                                             revision: chat.revision))
+                                                             revision: chat.revision, resumeLive: resumeLive))
                 }
             }
         }
-        .onChange(of: chat.live?.turn) { _, _ in expandedGroup = nil }
-        .task(id: chat.progressDeadline) {
-            guard let deadline = chat.progressDeadline else { return }
-            do { try await Task.sleep(until: deadline, clock: .continuous) }
-            catch { return }
-            guard !Task.isCancelled, chat.progressDeadline == deadline else { return }
-            chat.refreshProgress()
-        }
+        .onChange(of: chat.live?.turn) { _, _ in closeProgressDetails() }
+        .onChange(of: chat.live?.running) { _, _ in expandedStepID = nil }
         .onAppear { visible = true; resetSpeech() }
         .onReceive(chat.replyUpdates) { update in
             guard visible, autoRead, phase == .active else { return }

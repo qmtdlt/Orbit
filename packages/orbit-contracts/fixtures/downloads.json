@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "packages": {
+    "Orbit-Android.apk": {
+      "version": "0.6.1",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.1/Orbit-Android.apk",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "Orbit-Windows-amd64.exe": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Windows-amd64.exe",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "Orbit-macOS-arm64.dmg": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-macOS-arm64.dmg",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "Orbit-macOS-amd64.dmg": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-macOS-amd64.dmg",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "Orbit-Core-windows-amd64.exe": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-windows-amd64.exe",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "Orbit-Core-macos-arm64.dmg": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-macos-arm64.dmg",
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "Orbit-Core-macos-amd64.dmg": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-macos-amd64.dmg",
+      "sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+    },
+    "Orbit-Core-linux-amd64.tar.gz": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-linux-amd64.tar.gz",
+      "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+    },
+    "Orbit-Core-linux-arm64.tar.gz": {
+      "version": "0.6.0",
+      "url": "https://github.com/qmtdlt/Orbit/releases/download/v0.6.0/Orbit-Core-linux-arm64.tar.gz",
+      "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+    }
+  }
+}

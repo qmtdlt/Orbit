@@ -33,8 +33,31 @@ enum CodexMotion: String {
 }
 
 extension Live.Activity {
-    // The collapsed row describes the action. Command arguments, paths and
-    // line breaks stay available in the expanded public tool title.
+    var codexCaption: String {
+        codexDetail.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
+    var codexDetail: String {
+        var action = verb
+        if status == "completed" {
+            switch kind {
+            case "read": action = "已读取"
+            case "edit": action = "已编辑"
+            case "search": action = "已搜索"
+            case "fetch": action = "已获取"
+            default: break
+            }
+        }
+        var name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == "read" || kind == "edit" {
+            let prefixes = kind == "read" ? ["Read ", "Reading "] : ["Edit ", "Editing "]
+            if let prefix = prefixes.first(where: { name.hasPrefix($0) }) { name.removeFirst(prefix.count) }
+        }
+        return action.isEmpty ? name : action + " " + name
+    }
+
+    // The Antigravity preview uses a short summary. Codex keeps the public
+    // command and arguments in the row, including line breaks when expanded.
     var summary: String { presentation.title }
 
     var presentation: (title: String, motion: CodexMotion) {
@@ -98,19 +121,29 @@ struct ChatProgress: Equatable {
     var steps: [Live.Activity] = []
     var thought: String? = nil
     var plan: [Live.PlanStep] = []
-    var showLiveSteps = false
+    var elapsedSeconds: Int? = nil
+
+    var isResult: Bool {
+        switch motion {
+        case .done, .failed, .stopped, .ended, .cancelled: true
+        default: false
+        }
+    }
+
+    func summaryTitle(antigravity: Bool) -> String {
+        var label = title
+        if !antigravity && !live && !steps.isEmpty { label += " · \(steps.count) 项操作" }
+        if let seconds = elapsedSeconds {
+            label += seconds == 0 ? " · 用时不足 1 秒" : " · 用时 \(seconds) 秒"
+        }
+        return label
+    }
 
     var hasDetails: Bool {
         !steps.isEmpty || !(thought?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) || !plan.isEmpty
     }
 
-    var hasLivePreview: Bool {
-        live && (
-            !(thought?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            || !plan.isEmpty
-            || (showLiveSteps && !steps.isEmpty)
-        )
-    }
+    var hasLivePreview: Bool { live && hasDetails }
 
     var thoughtSnippet: ThoughtSnippet? {
         guard let raw = thought?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
@@ -137,9 +170,7 @@ struct ChatProgress: Equatable {
         return ThoughtSnippet(heading: heading, body: lines.suffix(4).joined(separator: "\n"))
     }
 
-    enum ReplyDisplay { case processing, streaming, hidden }
-
-    static func running(_ live: Live, reply: ReplyDisplay = .processing) -> Self? {
+    static func antigravity(_ live: Live) -> Self? {
         guard live.running else { return nil }
         // Older groups stay in the turn snapshot for the final disclosure.
         let steps = (live.activity ?? []).filter { $0.beforeMessageId == nil }
@@ -164,105 +195,65 @@ struct ChatProgress: Equatable {
         }
         switch live.phase {
         case "thinking": return Self(title: "正在思考…", icon: "sparkles", motion: .thinking, animated: true, live: true, steps: steps, thought: thought, plan: plan)
-        case "answering" where reply == .hidden: return nil
-        case "answering" where reply == .streaming:
-            return Self(title: "正在回复…", icon: "text.bubble", motion: .working, animated: true,
-                        live: true, steps: steps, thought: thought, plan: plan)
+        case "answering": return nil
         default: return Self(title: "正在处理…", icon: "gearshape", motion: .working, animated: true, live: true, steps: steps, thought: thought, plan: plan)
         }
     }
 }
 
-// Only pace the collapsed Codex headline. The disclosure always reflects
-// the latest snapshot, including operations completed between two polls.
-struct CodexProgressTiming {
-    typealias Instant = ContinuousClock.Instant
-    private static let dwell: Duration = .seconds(2)
-    private var shown: ChatProgress?
-    private var holdUntil: Instant?
-    private var replyUntil: Instant?
-    private var toolReady: Instant?
-    private var recent: Live.Activity?
-    private(set) var deadline: Instant?
+// Render live activities alongside, never inside, the saved message history.
+// A reply can arrive after its steps or move from the stream into history.
+struct TranscriptProgress {
+    var summary: ChatProgress?
+    private(set) var before: [String: [Live.Activity]] = [:]
+    private(set) var tail: [Live.Activity] = []
+    private(set) var status: ChatProgress?
 
-    mutating func receive(_ event: Live, after previous: Live?, now: Instant) {
-        let newTurn = event.startsNewTurn(after: previous)
-        if newTurn || !event.running { self = Self() }
-        guard event.running else { return }
-        let steps = event.activity ?? []
-        if event.phase != "answering" {
-            replyUntil = nil
-        } else if previous != nil, let text = event.text, !text.isEmpty,
-                  event.messageId != previous?.messageId || text != previous?.text {
-            replyUntil = now + Self.dwell
+    init(_ summary: ChatProgress? = nil) {
+        self.summary = summary
+    }
+
+    func contains(step id: String?) -> Bool {
+        guard let id else { return false }
+        return tail.contains { $0.id == id } || before.values.contains { steps in steps.contains { $0.id == id } }
+    }
+
+    init(codex live: Live, messages: [Message]) {
+        guard live.running else { return }
+        let steps = live.activity ?? []
+        var missing = Set(steps.compactMap(\.beforeMessageId))
+        // Usually all anchors are in the last few messages. Avoid indexing a
+        // whole conversation for every text delta.
+        for message in messages.reversed() {
+            if missing.isEmpty { break }
+            if message.role == "assistant" { missing.remove(message.id) }
         }
-        if !newTurn, steps != previous?.activity {
-            let finished = Set((previous?.activity ?? []).filter(Self.finished).map(\.id))
-            if let last = steps.last(where: { Self.finished($0) && !finished.contains($0.id) }) {
-                recent = last
+        for step in steps {
+            if let id = step.beforeMessageId, !missing.contains(id) {
+                before[id, default: []].append(step)
+            } else {
+                tail.append(step)
             }
         }
-        if steps.contains(where: { $0.status == "in_progress" }) {
-            // Let a very short command finish before announcing it.
-            if toolReady == nil { toolReady = newTurn ? now : now + .milliseconds(200) }
-        } else {
-            toolReady = nil
-        }
-        advance(event, now: now)
-    }
 
-    private static func finished(_ step: Live.Activity) -> Bool {
-        ["completed", "failed", "cancelled"].contains(step.status)
-    }
+        let plan = live.plan ?? []
+        let thought = live.thought?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !plan.isEmpty || thought?.isEmpty == false {
+            let done = plan.filter { $0.status == "completed" }.count
+            let label = plan.isEmpty ? "工作详情" : "执行计划（\(done)/\(plan.count)）"
+            summary = ChatProgress(title: label, icon: "checklist", live: true, thought: thought, plan: plan)
+        }
 
-    mutating func advance(_ event: Live, now: Instant) {
-        let streaming = replyUntil.map { now < $0 } ?? false
-        guard var next = ChatProgress.running(event, reply: streaming ? .streaming : .processing) else {
-            self = Self()
-            return
+        // The active rows and the streamed reply are already their own status.
+        if live.compaction == "in_progress" {
+            status = ChatProgress(title: "正在压缩上下文…", icon: ChatCommand.compact.icon, motion: .compact, animated: true, live: true)
+        } else if !steps.contains(where: { ["in_progress", "pending", "paused"].contains($0.status) }) {
+            if live.phase == "thinking" {
+                status = ChatProgress(title: "正在思考…", icon: "sparkles", motion: .thinking, animated: true, live: true)
+            } else if live.phase != "answering" {
+                status = ChatProgress(title: "正在处理…", icon: "gearshape", live: true)
+            }
         }
-        let urgent = next.motion == .pending || next.motion == .paused || next.motion == .compact
-        if urgent {
-            shown = next
-            holdUntil = nil
-            recent = nil
-            deadline = nil
-            return
-        }
-        if let holdUntil, now < holdUntil {
-            deadline = holdUntil
-            return
-        }
-        if let toolReady, now < toolReady {
-            deadline = toolReady
-            return
-        }
-        let completion = toolReady == nil ? recent : nil
-        if let step = completion {
-            next = ChatProgress(title: step.summary, icon: step.icon, motion: .working, animated: true, live: true)
-        }
-        recent = nil
-        if next.title != shown?.title || completion != nil {
-            holdUntil = now + Self.dwell
-        }
-        shown = next
-        // Wake once even when no further ACP events arrive. Text deltas
-        // extend replyUntil without starting a new timer for every token.
-        if let holdUntil, now < holdUntil {
-            deadline = holdUntil
-        } else if let replyUntil, now < replyUntil {
-            if (deadline ?? now) <= now { deadline = replyUntil }
-        } else {
-            deadline = nil
-        }
-    }
-
-    func progress(for event: Live) -> ChatProgress? {
-        guard event.running, var result = shown ?? ChatProgress.running(event) else { return nil }
-        result.steps = event.activity ?? []
-        result.plan = event.plan ?? []
-        result.thought = event.thought
-        return result
     }
 }
 
@@ -278,6 +269,7 @@ struct TurnStatus {
     func result(for live: Live?) -> ChatProgress? {
         guard let live, live.phase == "idle" else { return nil }
         var result = completion ?? ChatProgress(title: "本轮已结束", icon: "clock", motion: .ended)
+        if let ms = live.elapsedMs { result.elapsedSeconds = max(0, ms / 1000) }
         result.steps = live.activity ?? []
         result.thought = live.thought?.trimmingCharacters(in: .whitespacesAndNewlines)
         if result.thought?.isEmpty == true { result.thought = nil }
@@ -298,17 +290,17 @@ struct TurnStatus {
         let stopped = event.outcome == "stopped" || (event.outcome == nil && stopping != nil)
         let duration = event.elapsedMs.map { max(0, $0 / 1000) }
             ?? started.map { max(0, Int(now.timeIntervalSince($0))) }
-        let elapsed = duration.map { $0 == 0 ? " · 用时不足 1 秒" : " · 用时 \($0) 秒" } ?? ""
         if stopped {
-            completion = ChatProgress(title: "已停止" + elapsed, icon: "stop.circle",
+            completion = ChatProgress(title: "已停止", icon: "stop.circle",
                                       motion: event.compaction == "cancelled" ? .cancelled : .stopped)
         } else if event.outcome == "failed" {
-            completion = ChatProgress(title: "执行失败" + elapsed, icon: "exclamationmark.circle", motion: .failed)
+            completion = ChatProgress(title: "执行失败", icon: "exclamationmark.circle", motion: .failed)
         } else if event.outcome == nil && event.turnId != nil {
-            completion = ChatProgress(title: "本轮已结束" + elapsed, icon: "clock", motion: .ended)
+            completion = ChatProgress(title: "本轮已结束", icon: "clock", motion: .ended)
         } else {
-            completion = ChatProgress(title: "已完成" + elapsed, icon: "checkmark.circle", motion: .done)
+            completion = ChatProgress(title: "已完成", icon: "checkmark.circle", motion: .done)
         }
+        completion?.elapsedSeconds = duration
         started = nil
         stopping = nil
     }

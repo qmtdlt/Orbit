@@ -138,7 +138,7 @@ private object StatusArt {
     val tint = remember(muted) { ColorFilter.tint(muted) }
     Box(Modifier.size(iconSize.width, iconSize.height).onGloballyPositioned { visible = !it.boundsInWindow().isEmpty },
         contentAlignment = Alignment.Center) {
-        if (still == null) Glyph(fallback, size = 18, color = muted)
+        if (still == null) Glyph(fallback, size = minOf(18, iconSize.height.value.roundToInt()), color = muted)
         else Canvas(Modifier.matchParentSize()) {
             // Only drawing observes the changing frame. No transcript relayout or bitmap cropping.
             val strip = sheet

@@ -3,7 +3,6 @@
 package com.qmtdlt.orbit
 
 import android.content.Intent
-import android.os.SystemClock
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
@@ -81,7 +80,8 @@ private suspend fun jumpToEnd(state: LazyListState) {
     }
 }
 
-@Composable private fun BoxScope.FollowChatEdge(state: LazyListState, showingTools: Boolean, dismissKeyboard: () -> Unit) {
+@Composable private fun BoxScope.FollowChatEdge(state: LazyListState, showingTools: Boolean, dismissKeyboard: () -> Unit,
+                                               resumeLive: (() -> Unit)?) {
     val scope = rememberCoroutineScope()
     val dragged by state.interactionSource.collectIsDraggedAsState()
     var following by remember { mutableStateOf(true) }
@@ -109,7 +109,9 @@ private suspend fun jumpToEnd(state: LazyListState) {
         withFrameNanos { }
         if (!state.isScrollInProgress && metrics.needsAlignment) jumpToEnd(state)
     }
-    FollowChatOverlay(!following && !userScrolling && metrics.awayFromBottom) {
+    // A long command can put new output offscreen without a drag.
+    FollowChatOverlay((!following || resumeLive != null) && !userScrolling && metrics.awayFromBottom) {
+        resumeLive?.invoke()
         following = true
         scope.launch { jumpToEnd(state) }
     }
@@ -126,15 +128,17 @@ private suspend fun jumpToEnd(state: LazyListState) {
     var narration by remember { mutableStateOf(ReplyNarration()) }
     val messages = chat.messages
     val progress = chat.progress
-    val deadline = chat.progressDeadline
-    LaunchedEffect(chat, deadline) {
-        if (deadline == null) return@LaunchedEffect
-        delay(deadline - SystemClock.elapsedRealtime())
-        chat.refreshProgress(deadline)
-    }
+    val codex = progress as? CodexProgress
+    val summary = codex?.details ?: (progress as? ChatProgress)
+    val groups = codex?.groupedSteps(messages).orEmpty()
     val turn = chat.live?.let { it.turn ?: it.promptMessageId }
     // The result starts folded even when the user was inspecting the same turn's live steps.
-    var expanded by remember(turn, progress?.live, progress?.hasDetails) { mutableStateOf(false) }
+    var expanded by remember(chat, turn, summary?.live, summary?.hasDetails) { mutableStateOf(false) }
+    var selected by remember(chat, turn, codex != null) { mutableStateOf<String?>(null) }
+    val expandedStep = selected?.takeIf { id -> codex?.steps?.any { it.id == id } == true }
+    val renderSteps: @Composable (List<Live.Activity>) -> Unit = { steps ->
+        CodexSteps(steps, active, expandedStep) { selected = it }
+    }
     val pages = TranscriptPages(messages.size)
     val state = rememberLazyListState(initialFirstVisibleItemIndex = pages.historyCount, initialFirstVisibleItemScrollOffset = 1_000_000)
     fun resetSpeech() {
@@ -155,18 +159,27 @@ private suspend fun jumpToEnd(state: LazyListState) {
         LazyColumn(Modifier.fillMaxSize().testTag("chat-transcript").clickable(onClick = dismissKeyboard), state, contentPadding = PaddingValues(
             start = 21.dp, end = 21.dp, top = 12.dp, bottom = 35.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
             items(pages.historyCount, key = { "page-$it" }) { page ->
-                rows(messages, pages.history(page), chat, reader, dictating, preview)
+                rows(messages, pages.history(page), chat, reader, dictating, preview, groups, renderSteps)
             }
             item("tail") {
                 Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
-                    if (!pages.tail.isEmpty()) rows(messages, pages.tail, chat, reader, dictating, preview)
-                    if (progress != null) key(turn) {
-                        ChatProgressView(progress, expanded, active, chat.agent) { expanded = it }
+                    if (!pages.tail.isEmpty()) rows(messages, pages.tail, chat, reader, dictating, preview, groups, renderSteps)
+                    key(turn) {
+                        groups[null]?.let { renderSteps(it) }
+                        if (summary != null) ChatProgressView(summary, expanded, active, chat.agent) { expanded = it }
+                        codex?.phase?.let { CodexPhase(it, active) }
                     }
                 }
             }
         }
-        FollowChatEdge(state, expanded, dismissKeyboard)
+        val showingTools = expanded || expandedStep != null
+        val resumeLive: (() -> Unit)? = if (codex != null && showingTools) {
+            {
+                selected = null
+                expanded = false
+            }
+        } else null
+        FollowChatEdge(state, showingTools, dismissKeyboard, resumeLive)
     }
     reader.error?.let { Alert("无法朗读", it, { reader.error = null }) }
 }
@@ -178,12 +191,15 @@ private suspend fun jumpToEnd(state: LazyListState) {
     }
 }
 @Composable private fun rows(messages: List<Message>, range: IntRange, chat: Chat, reader: ReplyReader,
-                             dictating: Boolean, preview: (ProjectHTML) -> Unit) {
+                             dictating: Boolean, preview: (ProjectHTML) -> Unit,
+                             groups: Map<String?, List<Live.Activity>>,
+                             renderSteps: @Composable (List<Live.Activity>) -> Unit) {
     val clipboard = chat.core.store.clipboard
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
         for (i in range) {
             val message = messages[i]
             key(message.id) {
+                if (message.role == "assistant") groups[message.id]?.let { renderSteps(it) }
                 if (message.role == "user") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
                         Column(Modifier.fillMaxWidth(.88f), verticalArrangement = Arrangement.spacedBy(6.dp),
